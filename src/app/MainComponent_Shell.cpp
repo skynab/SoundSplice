@@ -94,7 +94,7 @@ void MainComponent::setUpShell()
     theme::setStyle(primaryActionButton_, theme::buttonStyle::primary);
     primaryActionButton_.onClick = [this]
     {
-        invokeCommand(activeWorkspace_ == layouts::Workspace::AudioEditing ? commands::saveProject
+        invokeCommand(activeWorkspace_ == layouts::Workspace::AudioEditing ? commands::saveFile
                                                                             : commands::exportAudio);
     };
     toolbar_.addAndMakeVisible(primaryActionButton_);

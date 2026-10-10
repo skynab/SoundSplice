@@ -1,0 +1,311 @@
+#include "MainComponentInternal.h"
+
+#include "app/ClipWindow.h"
+
+// Part of MainComponent (shared pieces in MainComponentInternal.h).
+// Saving the files open in the Waveform editor: Save writes one back over
+// the file it was opened from, Save As somewhere new, with every edit, the
+// trim and the clip's gain in it. Edits are kept non-destructively until
+// then (a sequence of blocks; see engine/SequenceAudioFormat.h), so saving
+// is the one step that changes a file the user owns.
+
+namespace soundsplice
+{
+namespace
+{
+    /** The formats Save writes in place. Anything else is saved as a WAV,
+        through Save As: an MP3 or an Ogg would lose quality every save. */
+    bool canSaveInPlace(const juce::File& file)
+    {
+        return file.hasFileExtension(".wav") || file.hasFileExtension(".aif") || file.hasFileExtension(".aiff")
+            || file.hasFileExtension(".flac");
+    }
+
+    /** Calls @p fn with every audio path of a clip or take in @p song, to
+        change. */
+    template <typename Fn>
+    void forEachClipPath(model::Song& song, Fn&& fn)
+    {
+        for (auto& track : song.tracks)
+            for (auto& clip : track.clips)
+            {
+                fn(clip.audioFile);
+                for (auto& take : clip.takes)
+                    fn(take.audioFile);
+            }
+    }
+
+    template <typename Fn>
+    void forEachClipPath(const model::Song& song, Fn&& fn)
+    {
+        for (const auto& track : song.tracks)
+            for (const auto& clip : track.clips)
+            {
+                fn(clip.audioFile);
+                for (const auto& take : clip.takes)
+                    fn(take.audioFile);
+            }
+    }
+}
+
+bool MainComponent::isWaveformFileModified(const model::Track& track) const
+{
+    // A file with no record - opened in a session before this one - has no
+    // known saved state, and reading it as changed would mark every file
+    // in a reopened project.
+    const auto saved = waveformSaved_.find(track.id);
+    if (saved == waveformSaved_.end())
+        return false;
+    return track.clips.size() != 1 || ! (track.clips.front() == saved->second);
+}
+
+void MainComponent::noteWaveformFileSaved(int trackId)
+{
+    for (const auto& track : history_.current().tracks)
+        if (track.id == trackId && ! track.clips.empty())
+            waveformSaved_[trackId] = track.clips.front();
+    updateOpenFilesPane();
+}
+
+/** File > Save File (cmd+S in the Waveform editor): the open file back over
+    the one it came from; or, with @p askWhere, or when there's nowhere it
+    can be written in place, to a file chosen. A clip from Multitrack shown
+    here isn't the editor's to save over, so it's saved as a copy. */
+void MainComponent::saveOpenFile(bool askWhere)
+{
+    const auto* clip = selectedAudioClip();
+    if (clip == nullptr)
+    {
+        showError("Open a file in the Waveform editor first");
+        return;
+    }
+
+    const auto& track = history_.current().tracks[(size_t) selectedTrackIndex_];
+    if (! track.waveformOnly)
+    {
+        exportOpenFile();
+        return;
+    }
+
+    const juce::File source(juce::String::fromUTF8(track.waveformSource.c_str()));
+    if (! askWhere && source != juce::File{} && canSaveInPlace(source))
+    {
+        writeOpenFileTo(source);
+        return;
+    }
+
+    auto start = source != juce::File{} ? source.getParentDirectory() : fileBrowser_.currentDirectory();
+    if (! start.isDirectory())
+        start = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+    const auto name = source != juce::File{} ? source.getFileNameWithoutExtension() : juce::String(track.name);
+
+    chooser_ = std::make_unique<juce::FileChooser>("Save " + name + " as...",
+                                                   start.getChildFile(name + ".wav"), "*.wav;*.aif;*.aiff;*.flac");
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this](const juce::FileChooser& fc)
+    {
+        auto file = fc.getResult();
+        if (file == juce::File{})
+            return;
+        if (! canSaveInPlace(file))
+            file = file.withFileExtension(".wav");
+        writeOpenFileTo(file);
+    });
+}
+
+/** Writes the open file's audio as it now sounds over @p target, and makes
+    the clip play @p target from then on: its window at the start of it and
+    its gain in it, so nothing is applied twice. Through a temporary file,
+    so a failed write leaves @p target as it was. One undo step, which
+    plays the audio from before the save again. */
+bool MainComponent::writeOpenFileTo(const juce::File& target)
+{
+    const auto* clip = selectedAudioClip();
+    ClipAudio   audio;
+    if (clip == nullptr || ! openSelectedClipAudio(audio) || audio.window.isEmpty())
+    {
+        showError("Could not read the file to save");
+        return false;
+    }
+
+    const double rate     = audio.sequence.sampleRate;
+    const auto   channels = readClipAudio(audio, 0, audio.window.length());
+    if (channels.empty() || rate <= 0.0)
+    {
+        showError("Could not read the file to save");
+        return false;
+    }
+
+    juce::AudioBuffer<float> buffer((int) channels.size(), (int) channels.front().size());
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        std::copy(channels[(size_t) ch].begin(), channels[(size_t) ch].end(), buffer.getWritePointer(ch));
+    buffer.applyGain(juce::Decibels::decibelsToGain(clip->gainDb));
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    auto* format = formats.findFormatForFileExtension(target.getFileExtension());
+    if (format == nullptr)
+    {
+        showError("Can't save as " + target.getFileExtension());
+        return false;
+    }
+
+    // At the depth the file had, so saving a 16-bit recording doesn't
+    // double its size; 24-bit for a new one. Float only where it was float.
+    int  bits      = 24;
+    bool floating  = false;
+    if (std::unique_ptr<juce::AudioFormatReader> was(formats.createReaderFor(target)); was != nullptr)
+    {
+        bits     = (int) was->bitsPerSample;
+        floating = was->usesFloatingPointData;
+    }
+    if (! format->getPossibleBitDepths().contains(bits))
+        bits = format->getPossibleBitDepths().contains(24) ? 24 : format->getPossibleBitDepths().getLast();
+
+    stopFilePlayback(false);
+
+    juce::TemporaryFile temp(target);
+    {
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(temp.getFile());
+        if (static_cast<juce::FileOutputStream*>(stream.get())->failedToOpen())
+        {
+            showError("Could not write into " + target.getParentDirectory().getFullPathName());
+            return false;
+        }
+        auto options = juce::AudioFormatWriterOptions{}
+                           .withSampleRate(rate)
+                           .withNumChannels(buffer.getNumChannels())
+                           .withBitsPerSample(bits);
+        if (floating && format->getPossibleBitDepths().contains(32))
+            options = options.withBitsPerSample(32).withSampleFormat(juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
+        auto writer = format->createWriterFor(stream, options);
+        if (writer == nullptr || ! writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()))
+        {
+            showError("Could not write " + target.getFileName());
+            return false;
+        }
+    }
+
+    // Whatever else plays the file as it was goes on playing it as it was.
+    if (target.existsAsFile() && ! keepBeforeOverwriting(target))
+        return false;
+
+    // Let go of the file before writing over it - Windows won't replace a
+    // file something has open, and a long clip is streamed from its file.
+    // The engine plays the kept copy from the next block; what it was
+    // reading is freed once the audio thread hands it back (pump).
+    syncEngineTracks();
+    engine_.forgetCachedAudio(target);
+    arrangementView_.forgetWaveform(target);
+    waveformPeaksKey_.clear();
+
+    bool replaced = false;
+    for (int attempt = 0; attempt < 20 && ! replaced; ++attempt)
+    {
+        replaced = temp.overwriteTargetFileWithTemporary();
+        if (! replaced)
+        {
+            juce::Thread::sleep(25);
+            engine_.pump();
+        }
+    }
+    if (! replaced)
+    {
+        showError("Could not save over " + target.getFileName() + " - is it open in another program?");
+        return false;
+    }
+
+    const int  trackIndex = selectedTrackIndex_;
+    const int  clipIndex  = selectedClipIndex_;
+    const auto path       = app::media::pathOf(target);
+    const auto name       = target.getFileNameWithoutExtension().toStdString();
+    history_.edit("Save " + target.getFileName().toStdString(), [=](model::Song& s)
+    {
+        auto& track = s.tracks[(size_t) trackIndex];
+        auto& saved = track.clips[(size_t) clipIndex];
+        saved           = rebasedToWindowStart(saved);
+        saved.audioFile = path;
+        saved.gainDb    = 0.0f;
+        track.waveformSource = path;
+        track.name           = name;
+    });
+
+    noteWaveformFileSaved(history_.current().tracks[(size_t) trackIndex].id);
+    syncEngineTracks();
+    refreshAudioEditorForSelected();
+    arrangementView_.setSong(history_.current());
+    showStatus("Saved " + target.getFullPathName());
+    return true;
+}
+
+/** Before @p target is written over: anything that plays it - a clip or a
+    take in any state the history holds, in either view, or an edit's
+    sequence reading stretches of it - is pointed at a copy of it as it
+    is, kept in the edits folder, so the save changes the file it was asked
+    to and nothing else - undoing the save included. Nothing is copied
+    when nothing reads it. */
+bool MainComponent::keepBeforeOverwriting(const juce::File& target)
+{
+    bool                    played = false;
+    juce::Array<juce::File> sequences;
+    history_.forEachState([&](const model::Song& song)
+    {
+        forEachClipPath(song, [&](const std::string& path)
+        {
+            if (path.empty())
+                return;
+            const auto audio = app::media::fileFromPath(path);
+            if (audio == target)
+                played = true;
+            else if (engine::sequencefile::isSequenceFile(audio)
+                     && engine::sequencefile::filesUsedBy(audio).contains(target))
+                sequences.addIfNotAlreadyThere(audio);
+        });
+    });
+
+    // Even when the only thing playing it is the clip being saved, a copy is
+    // kept: the save is an undo step, and undoing it has to play the audio
+    // from before.
+    if (! played && sequences.isEmpty())
+        return true;
+
+    const auto folder = audioDirectoryFor(editsDirectory());
+    folder.createDirectory();
+    const auto kept = folder.getNonexistentChildFile(target.getFileNameWithoutExtension() + " (before save)",
+                                                     target.getFileExtension());
+    if (! target.copyFileTo(kept))
+    {
+        showError("Could not keep a copy of " + target.getFileName() + " - nothing was saved");
+        return false;
+    }
+
+    for (const auto& sequenceFile : sequences)
+    {
+        auto loaded = engine::sequencefile::load(sequenceFile);
+        if (! loaded)
+            continue;
+        for (auto& span : loaded->spans)
+            if (engine::sequencefile::fileFromPath(span.file) == target)
+                span.file = engine::sequencefile::pathOf(kept);
+        if (! engine::sequencefile::save(sequenceFile, *loaded))
+        {
+            showError("Could not update " + sequenceFile.getFileName() + " - nothing was saved");
+            return false;
+        }
+        engine_.forgetCachedAudio(sequenceFile);
+    }
+
+    const auto keptPath = app::media::pathOf(kept);
+    history_.forEachStateMutable([&](model::Song& song)
+    {
+        forEachClipPath(song, [&](std::string& path)
+        {
+            if (! path.empty() && app::media::fileFromPath(path) == target)
+                path = keptPath;
+        });
+    });
+    return true;
+}
+
+} // namespace soundsplice

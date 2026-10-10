@@ -123,6 +123,12 @@ public:
         rather than a fixed guess. Message thread. */
     double probeDurationSeconds(const juce::File& file);
 
+    /** @p file has been written over: what's cached of it - decoded, streamed
+        or stretched - is dropped, so the next clip on it reads the new audio.
+        Tracks already playing it keep theirs until they're next synced.
+        Message thread. */
+    void forgetCachedAudio(const juce::File& file);
+
     /** Replaces a track's whole audio-clip list, decoding any file not
         already cached (see decodeOrGetCached — decoded audio is cached by
         path, so calling this again with the same files, even on other

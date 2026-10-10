@@ -97,6 +97,8 @@ TEST_CASE("A shared shortcut goes to its context-specific command first", "[gui]
 
     const std::vector<std::vector<commands::Id>> designedChains {
         { commands::deleteAudio, commands::deleteSelectedClip, commands::deleteTrack },
+        { commands::saveFile, commands::saveProject },
+        { commands::saveFileAs, commands::saveProjectAs },
     };
 
     std::map<KeyId, std::vector<commands::Id>> owners;

@@ -90,6 +90,13 @@ public:
 
     std::function<void(double)> onSeek; // beat position clicked
 
+    /** @p file has been written over: its waveform is read again. */
+    void forgetWaveform(const juce::File& file)
+    {
+        waveforms_.forget(file);
+        repaint();
+    }
+
     /** Ctrl (Cmd on a Mac) with the wheel over the timeline: zoom by
         @p notches (up is in) about content x @p anchorX. A plain wheel
         scrolls the viewport, as it does everywhere. */

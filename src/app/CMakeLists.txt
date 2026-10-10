@@ -47,6 +47,7 @@ target_sources(SoundSplice PRIVATE
   MainComponent_TimeSelection.cpp
   MainComponent_Tracks.cpp
   MainComponent_Transport.cpp
+  MainComponent_WaveformFiles.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp

@@ -180,6 +180,8 @@ void MainComponent::updateOpenFilesPane()
                      + ":" + juce::String(seconds - minutes * 60.0, 1).paddedLeft('0', 4);
         entry.colour = track.colour != 0 ? juce::Colour(track.colour) : juce::Colour(0xff5a6a80);
         entry.inMultitrack = ! track.waveformOnly;
+        if (track.waveformOnly && isWaveformFileModified(track))
+            entry.name = juce::String::fromUTF8("\xe2\x80\xa2 ") + entry.name; // a bullet: unsaved changes
         if (track.waveformOnly)
             entry.detail = "Waveform only  |  " + juce::String(minutes) + ":"
                          + juce::String(seconds - minutes * 60.0, 1).paddedLeft('0', 4);

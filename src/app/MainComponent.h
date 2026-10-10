@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 
@@ -545,6 +546,17 @@ private:
     void                   workspaceChanged(layouts::Workspace from);
     void                   addOpenFileToMultitrack(int clipId);
     void                   exportOpenFile();
+
+    // Saving a Waveform file - see MainComponent_WaveformFiles.cpp.
+    void                   saveOpenFile(bool askWhere);
+    bool                   writeOpenFileTo(const juce::File& target);
+    bool                   keepBeforeOverwriting(const juce::File& target);
+    bool                   isWaveformFileModified(const model::Track& track) const;
+    void                   noteWaveformFileSaved(int trackId);
+    // Each Waveform file's clip as it was opened or last saved, by track id:
+    // anything else is unsaved changes. Not in the document, so an undo back
+    // past a save reads as changed again, as it is.
+    std::map<int, model::Clip> waveformSaved_;
     double                 sessionPlayheadBeat_  = 0.0; // Multitrack's, kept while Waveform moves it
     int                    lastWaveformClipId_   = 0;   // the file Waveform showed last
     void                   toggleFilePlayback();

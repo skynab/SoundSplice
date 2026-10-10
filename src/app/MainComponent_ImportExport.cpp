@@ -278,6 +278,8 @@ void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBe
                                       : "Audio " + juce::String((int) s.tracks.size() + 1);
         model::addTrack(s, model::TrackType::Audio, name.toStdString());
         s.tracks.back().waveformOnly = forWaveform;
+        if (forWaveform)
+            s.tracks.back().waveformSource = path;
 
         model::Clip clip;
         clip.id          = model::allocateId(s);
@@ -289,6 +291,8 @@ void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBe
         newTrackIndex = (int) s.tracks.size() - 1;
     });
 
+    if (forWaveform)
+        noteWaveformFileSaved(history_.current().tracks[(size_t) newTrackIndex].id);
     selectTrackAndRefreshAll(newTrackIndex);
     showStatus(forWaveform ? "Opened " + file.getFileName()
                            : "Imported: " + file.getFileName() + "  (new track)");

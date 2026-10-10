@@ -175,3 +175,48 @@ TEST_CASE("A clip can't slip past either end of its file", "[app][clipwindow]")
     REQUIRE_THAT(slipClip(clip, -4.0, 0.0, kBpm).sourceOffsetSeconds, WithinAbs(7.0, 1e-9));
     REQUIRE_THAT(slipClip(clip, 4.0, 0.0, kBpm).sourceOffsetSeconds, WithinAbs(0.0, 1e-9));
 }
+
+TEST_CASE("A clip rebased onto its own audio keeps everything on the same audio", "[app][clipwindow]")
+{
+    model::Clip clip;
+    clip.sourceOffsetSeconds = 2.0;
+    clip.lengthBeats         = 8.0;
+    clip.envelope.addPoint(1.0, 0.5);
+    clip.envelope.addPoint(3.0, 1.0);
+    clip.envelope.addPoint(5.0, 2.0);
+    clip.spectralEdits.push_back({ 0.5, 1.5, 100.0, 200.0, -6.0f });  // before the window: gone
+    clip.spectralEdits.push_back({ 1.5, 4.0, 100.0, 200.0, -12.0f }); // across its start: clipped
+    clip.transcript.push_back({ "hello", 2.5, 3.0, 1.0f });
+    clip.takes.push_back({ "take.wav", 0.0, "Take 1" });
+
+    const auto rebased = rebasedToWindowStart(clip);
+
+    REQUIRE(rebased.sourceOffsetSeconds == 0.0);
+    REQUIRE(rebased.lengthBeats == clip.lengthBeats);
+    REQUIRE(rebased.takes.empty());
+
+    // The level at the old window's start, then the points after it, moved back.
+    const auto& points = rebased.envelope.points();
+    REQUIRE(points.size() == 3);
+    REQUIRE(points[0].seconds == 0.0);
+    REQUIRE(std::abs(points[0].gain - clip.envelope.gainAt(2.0)) < 1.0e-6f);
+    REQUIRE(std::abs(points[1].seconds - 1.0) < 1.0e-9);
+    REQUIRE(std::abs(points[2].seconds - 3.0) < 1.0e-9);
+
+    REQUIRE(rebased.spectralEdits.size() == 1);
+    REQUIRE(rebased.spectralEdits[0].startSeconds == 0.0);
+    REQUIRE(std::abs(rebased.spectralEdits[0].endSeconds - 2.0) < 1.0e-9);
+
+    REQUIRE(rebased.transcript.size() == 1);
+    REQUIRE(std::abs(rebased.transcript[0].start - 0.5) < 1.0e-9);
+}
+
+TEST_CASE("A clip already at the start of its file rebases to itself, less its takes", "[app][clipwindow]")
+{
+    model::Clip clip;
+    clip.envelope.addPoint(1.0, 0.5);
+    clip.transcript.push_back({ "hi", 0.0, 0.2, 1.0f });
+    auto rebased = rebasedToWindowStart(clip);
+    REQUIRE(rebased.envelope == clip.envelope);
+    REQUIRE(rebased.transcript == clip.transcript);
+}

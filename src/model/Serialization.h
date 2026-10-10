@@ -500,7 +500,7 @@ inline std::string serialize(const Song& song)
 
         // Only for a file open in the Waveform editor.
         if (track.waveformOnly)
-            out << "TRACKWAVEFORM 1\n";
+            out << "TRACKWAVEFORM 1 " << track.waveformSource << "\n";
 
         // Only for a track routed to a bus, and only its sends if it has any.
         if (track.outputBusId != 0)
@@ -1116,7 +1116,12 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
         }
 
         if (readTagged("TRACKWAVEFORM", rest))
+        {
+            // "1", then the file it came from, which may hold spaces.
             track.waveformOnly = std::atoi(rest.c_str()) != 0;
+            const auto space   = rest.find(' ');
+            track.waveformSource = space == std::string::npos ? std::string() : rest.substr(space + 1);
+        }
 
         if (readTagged("TRACKOUT", rest))
             track.outputBusId = std::atoi(rest.c_str());

@@ -50,6 +50,12 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
 
     switch (commandID)
     {
+        // The Waveform editor's file, while it's in front with one open.
+        case commands::saveFile:
+        case commands::saveFileAs:
+            info.setActive(activeWorkspace_ == layouts::Workspace::AudioEditing && hasAudio);
+            break;
+
         case commands::saveProject:
             info.setActive(hasUnsavedChanges() || projectFile_ == juce::File{});
             break;
@@ -425,6 +431,8 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
     {
         case commands::newProject:       newProject(); break;
         case commands::openProject:      openProject(); break;
+        case commands::saveFile:         saveOpenFile(false); break;
+        case commands::saveFileAs:       saveOpenFile(true); break;
         case commands::saveProject:      saveProject(); break;
         case commands::saveProjectAs:    saveProjectAs(); break;
         case commands::previewAudioFile: chooseFile(); break; // preview only - see chooseFile
@@ -874,6 +882,9 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
             menu.addSubMenu("New from Template", templates);
         }
         add(commands::openProject);
+        add(commands::saveFile);
+        add(commands::saveFileAs);
+        menu.addSeparator();
         add(commands::saveProject);
         add(commands::saveProjectAs);
         add(commands::saveAsTemplate);

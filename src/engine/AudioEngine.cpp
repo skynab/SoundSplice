@@ -194,6 +194,12 @@ std::shared_ptr<ClipData> AudioEngine::openStreamedClip(const juce::File& file)
     return clip;
 }
 
+void AudioEngine::forgetCachedAudio(const juce::File& file)
+{
+    audioDecodeCache_.erase(file.getFullPathName());
+    warpCache_.erase(file.getFullPathName());
+}
+
 std::shared_ptr<ClipData> AudioEngine::decodeOrGetCached(const juce::File& file)
 {
     const auto path = file.getFullPathName();

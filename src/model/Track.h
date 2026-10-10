@@ -94,6 +94,10 @@ struct Track
     // or export it. Add to Multitrack puts a copy of its clip on the timeline.
     bool              waveformOnly = false;
 
+    // On a Waveform-only track, the file it was opened from: where Save
+    // writes it. Empty for one with nowhere to save to yet (Save As asks).
+    std::string       waveformSource;
+
     // Where this track's output goes: a bus track by id, or 0 for the
     // master; and its sends to buses. See model/Routing.h for which
     // routings are allowed (no loops) and what an id that's gone means.

@@ -30,6 +30,9 @@ namespace soundsplice::commands
     context-specific command comes first and is enabled only in its context,
     and the general one takes the key everywhere else:
 
+      - Save File before Save Project, on cmd+S and cmd+shift+S alike: in the
+        Waveform editor the file open there is saved, in Multitrack the
+        project.
       - Delete Audio, then Delete Selected Clip, then Delete Track: the bare
         delete key removes the selected audio when there is a selection,
         otherwise a selected clip, and only then the track it's on.
@@ -230,6 +233,8 @@ enum Id : int
     speechEnhancement,
     transcribe,
     loadVideo,
+    saveFile,
+    saveFileAs,
 };
 
 /** One command's fixed description. */
@@ -249,6 +254,8 @@ inline const std::vector<Definition>& all()
     static const std::vector<Definition> table {
         { newProject,       "New Project",          "File", "Start an empty project, asking to save this one first.", { keys::newProject } },
         { openProject,      "Open Project...",      "File", "Open a saved project.", { keys::open } },
+        { saveFile,         "Save File",            "File", "Write the file open in the Waveform editor back to where it came from, with every edit.", { keys::save } },
+        { saveFileAs,       "Save File As...",      "File", "Write the file open in the Waveform editor to a new file.", { keys::saveAs } },
         { saveProject,      "Save Project",         "File", "Save the project over its file, or choose one the first time.", { keys::save } },
         { saveProjectAs,    "Save Project As...",   "File", "Save the project to a new file.", { keys::saveAs } },
         { projectInfo,      "Project Info...",      "File", "The title, artist, album, cover and the rest that exports carry as tags.", {} },

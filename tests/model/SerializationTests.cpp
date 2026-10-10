@@ -1010,3 +1010,16 @@ TEST_CASE("A track's own automation mode round-trips, and following the mix writ
     REQUIRE(restored == song);
     REQUIRE(restored.tracks[1].automationMode == -1);
 }
+
+TEST_CASE("A file open in the Waveform editor keeps where it came from", "[model][io]")
+{
+    Song original = makeSampleSong();
+    original.tracks.front().waveformOnly   = true;
+    original.tracks.front().waveformSource = "C:/My Music/a take with spaces.wav";
+
+    Song restored;
+    REQUIRE(deserialize(serialize(original), restored));
+    REQUIRE(restored.tracks.front().waveformOnly);
+    REQUIRE(restored.tracks.front().waveformSource == original.tracks.front().waveformSource);
+    REQUIRE(restored == original);
+}

@@ -99,6 +99,59 @@ inline std::vector<float> spliceWindow(const std::vector<float>& file, SampleWin
     return out;
 }
 
+/** @p clip as it is once the audio it plays has been written to a file of
+    its own, from the start of its window: the same clip on the timeline,
+    with its window now at the start of that file and everything kept in
+    seconds into the file - its volume curve, spectral edits and transcript
+    - moved back by the old offset to stay on the audio it was over. What
+    lay before the window goes; a volume curve keeps the level it had at
+    the window's start there. Its takes went with the old file, so it has
+    none. The caller sets the new file. */
+inline model::Clip rebasedToWindowStart(const model::Clip& clip)
+{
+    model::Clip out = clip;
+    const double offset = clip.sourceOffsetSeconds;
+    out.sourceOffsetSeconds = 0.0;
+    out.takes.clear();
+    out.activeTake = 0;
+    if (offset <= 0.0)
+        return out;
+
+    out.envelope.clear();
+    if (! clip.envelope.isEmpty())
+    {
+        bool before = false;
+        for (const auto& point : clip.envelope.points())
+            before = before || point.seconds < offset;
+        if (before)
+            out.envelope.addPoint(0.0, clip.envelope.gainAt(offset));
+        for (const auto& point : clip.envelope.points())
+            if (point.seconds >= offset)
+                out.envelope.addPoint(point.seconds - offset, point.gain);
+    }
+
+    out.spectralEdits.clear();
+    for (auto region : clip.spectralEdits)
+    {
+        if (region.endSeconds <= offset)
+            continue;
+        region.startSeconds = std::max(0.0, region.startSeconds - offset);
+        region.endSeconds  -= offset;
+        out.spectralEdits.push_back(region);
+    }
+
+    out.transcript.clear();
+    for (auto word : clip.transcript)
+    {
+        if (word.end <= offset)
+            continue;
+        word.start = std::max(0.0, word.start - offset);
+        word.end  -= offset;
+        out.transcript.push_back(word);
+    }
+    return out;
+}
+
 /** @p clip cut down to [fromSeconds, toSeconds), measured from the clip's
     start. The kept audio stays where it was on the timeline: the clip's start
     moves forward to meet it rather than the audio jumping back. */
