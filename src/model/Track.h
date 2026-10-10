@@ -88,6 +88,12 @@ struct Track
     int               folderParentId  = 0;
     bool              folderCollapsed = false;
 
+    // A file open in the Waveform editor rather than part of the arrangement:
+    // the editor works on it as a track with one clip, so every audio edit
+    // applies to it as to any clip, but Multitrack doesn't show, play, mix
+    // or export it. Add to Multitrack puts a copy of its clip on the timeline.
+    bool              waveformOnly = false;
+
     // Where this track's output goes: a bus track by id, or 0 for the
     // master; and its sends to buses. See model/Routing.h for which
     // routings are allowed (no loops) and what an id that's gone means.

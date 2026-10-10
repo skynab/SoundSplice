@@ -498,6 +498,10 @@ inline std::string serialize(const Song& song)
         if (track.folderParentId != 0 || track.folderCollapsed)
             out << "TRACKFOLDER " << track.folderParentId << " " << (track.folderCollapsed ? 1 : 0) << "\n";
 
+        // Only for a file open in the Waveform editor.
+        if (track.waveformOnly)
+            out << "TRACKWAVEFORM 1\n";
+
         // Only for a track routed to a bus, and only its sends if it has any.
         if (track.outputBusId != 0)
             out << "TRACKOUT " << track.outputBusId << "\n";
@@ -1110,6 +1114,9 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
             track.folderParentId  = parentId;
             track.folderCollapsed = collapsed != 0;
         }
+
+        if (readTagged("TRACKWAVEFORM", rest))
+            track.waveformOnly = std::atoi(rest.c_str()) != 0;
 
         if (readTagged("TRACKOUT", rest))
             track.outputBusId = std::atoi(rest.c_str());

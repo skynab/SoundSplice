@@ -125,8 +125,14 @@ void MainComponent::toggleRecording()
         // loop, which starts inside it so there is a loop to go round. Before
         // arming, which reads where the playhead is.
         audioTake_       = {};
-        audioTake_.range = app::recording::takeRange(timeSelection_, loopButton.getToggleState(),
-                                                     settings_.getBoolValue("punchRecording", false));
+        // In the Waveform editor a take is a new file of its own, never a
+        // take on the arrangement: no tracks armed there, no loop or punch
+        // round the arrangement's selection, and nothing of the song heard
+        // under it (engineMutes).
+        audioTake_.waveformFile = activeWorkspace_ == layouts::Workspace::AudioEditing;
+        if (! audioTake_.waveformFile)
+            audioTake_.range = app::recording::takeRange(timeSelection_, loopButton.getToggleState(),
+                                                         settings_.getBoolValue("punchRecording", false));
         if (const auto seek = app::recording::loopTakeSeek(audioTake_.range, playheadBeat()))
             seekToBeat(*seek);
 
@@ -136,7 +142,9 @@ void MainComponent::toggleRecording()
         // Which tracks the take goes onto: every armed audio track, each from
         // its own input, or - with none armed - the selected track if it can
         // hold audio, otherwise a new one.
-        const auto targets = app::recording::takeTargets(history_.current(), armedTrackIds_, selectedTrackIndex_);
+        const auto targets = audioTake_.waveformFile
+                                 ? std::vector<int> { -1 }
+                                 : app::recording::takeTargets(history_.current(), armedTrackIds_, selectedTrackIndex_);
 
         // The extra tracks first: they're armed alongside the main take, which
         // is what starts the transport.
@@ -246,7 +254,7 @@ void MainComponent::finishRecordingIfReady()
     const auto place = [&](const juce::File& take, int64_t takeStart, int trackIndex)
     {
         const double startBeats = takeStart >= 0 ? juce::jmax(0.0, uiTempoMap_.ppqFromSamples(takeStart)) : 0.0;
-        importAudioFileAtBeat(take, startBeats, trackIndex);
+        importAudioFileAtBeat(take, startBeats, trackIndex, audioTake_.waveformFile);
 
         const int takePasses = audioTake_.range.loop ? makeLoopTakesFromRecording(take, takeStart, latency) : 0;
         if (takePasses == 0)
@@ -667,9 +675,10 @@ void MainComponent::saveRecentInput()
 
     const auto& song         = history_.current();
     const bool  canHoldAudio = selectedTrackIndex_ >= 0 && selectedTrackIndex_ < (int) song.tracks.size()
-                            && song.tracks[(size_t) selectedTrackIndex_].type == model::TrackType::Audio;
+                            && song.tracks[(size_t) selectedTrackIndex_].type == model::TrackType::Audio
+                            && ! song.tracks[(size_t) selectedTrackIndex_].waveformOnly;
     importAudioFileAtBeat(file, juce::jmax(0.0, uiTempoMap_.ppqFromSamples(startedAt)),
-                          canHoldAudio ? selectedTrackIndex_ : -1);
+                          canHoldAudio ? selectedTrackIndex_ : -1); // a file of its own, in the Waveform editor
     compensateRecordingLatency(file, recordingLatencySamples());
     showStatus("Saved " + juce::String((double) kept.getNumSamples() / rate, 1) + " s of recent input");
 }

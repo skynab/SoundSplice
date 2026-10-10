@@ -234,6 +234,58 @@ void MainComponent::stopAtEndOfArrangement()
     showStatus("Reached the end of the arrangement");
 }
 
+/** The arrangement's time selection and razor areas are Multitrack's: in
+    the Waveform editor every edit is the open file's alone. */
+bool MainComponent::arrangementSelectionApplies() const
+{
+    return activeWorkspace_ != layouts::Workspace::AudioEditing;
+}
+
+/** Switching between the Waveform editor and Multitrack switches what's
+    edited and heard. Whatever was playing stops; the song engine goes
+    silent for Waveform, which plays the open file alone, and Multitrack gets
+    its mix back without the Waveform-only files; Multitrack's playhead is
+    put back where it was, since the Waveform editor's cursor moves it; and
+    each view shows its own selection - Multitrack has no lane for a
+    Waveform file, and Waveform goes back to the file it showed last. */
+void MainComponent::workspaceChanged(layouts::Workspace from)
+{
+    const bool toWaveform = activeWorkspace_ == layouts::Workspace::AudioEditing;
+    juce::ignoreUnused(from);
+
+    stopFilePlayback(false);
+    if (engine_.isPlaying() && ! audioTake_.running)
+        post(Cmd::SetPlaying, 0.0);
+
+    syncEngineTracks(); // engineMutes follows the view
+
+    const auto& song = history_.current();
+    if (toWaveform)
+    {
+        sessionPlayheadBeat_ = playheadBeat();
+        const auto* showing  = selectedAudioClip();
+        const bool  waveformFile = showing != nullptr && song.tracks[(size_t) selectedTrackIndex_].waveformOnly;
+        if (! waveformFile && lastWaveformClipId_ != 0 && app::OpenFiles::locate(song, lastWaveformClipId_).isValid())
+            showOpenFile(lastWaveformClipId_);
+        return;
+    }
+
+    if (selectedTrackIndex_ >= 0 && selectedTrackIndex_ < (int) song.tracks.size()
+        && song.tracks[(size_t) selectedTrackIndex_].waveformOnly)
+    {
+        if (const auto* showing = selectedAudioClip())
+            lastWaveformClipId_ = showing->id;
+
+        int first = -1;
+        for (int i = 0; i < (int) song.tracks.size() && first < 0; ++i)
+            if (! song.tracks[(size_t) i].waveformOnly)
+                first = i;
+        if (first >= 0)
+            selectTrackAndClip(first, -1);
+    }
+    seekToBeat(sessionPlayheadBeat_);
+}
+
 /** Whether the transport plays the open file rather than the song: in the
     Waveform view, with a file open in it. That view edits one file, and
     hearing everything else on the timeline under it - or nothing, when the

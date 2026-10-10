@@ -1092,6 +1092,9 @@ private:
     void rebuildRows()
     {
         trackOfRow_ = model::folderedit::visibleTrackIndices(song_);
+        // Files open only in the Waveform editor aren't part of the
+        // arrangement: no lane, as a track in a collapsed folder has none.
+        std::erase_if(trackOfRow_, [this](int track) { return song_.tracks[(size_t) track].waveformOnly; });
         rowOfTrack_.assign(song_.tracks.size(), -1);
         for (int row = 0; row < (int) trackOfRow_.size(); ++row)
             rowOfTrack_[(size_t) trackOfRow_[(size_t) row]] = row;

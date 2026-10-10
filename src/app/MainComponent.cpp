@@ -55,6 +55,12 @@ MainComponent::MainComponent(bool headless)
             toggleFilePlayback();
             return;
         }
+        // The Waveform editor plays only the open file, never the song.
+        if (activeWorkspace_ == layouts::Workspace::AudioEditing && ! audioTake_.running)
+        {
+            showStatus("Open a file to play it - Multitrack plays the song");
+            return;
+        }
         if (filePlayback_.active)
             stopFilePlayback(false);
 

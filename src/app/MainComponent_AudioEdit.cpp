@@ -44,6 +44,8 @@ void MainComponent::refreshAudioEditorForSelected()
     // Whatever the editor shows is open, however it got there.
     if (clip != nullptr)
         openFiles_.open(clip->id);
+    if (clip != nullptr && history_.current().tracks[(size_t) selectedTrackIndex_].waveformOnly)
+        lastWaveformClipId_ = clip->id;
     updateOpenFilesPane();
 
     if (clip == nullptr)
@@ -149,6 +151,14 @@ void MainComponent::updateOpenFilesPane()
     const auto& song = history_.current();
     openFiles_.prune(song);
 
+    // A file opened in the Waveform editor is open for as long as it exists:
+    // the list is the only way to it (it has no lane in Multitrack), so one
+    // brought back by an undo has to reappear here.
+    for (const auto& track : song.tracks)
+        if (track.waveformOnly)
+            for (const auto& clip : track.clips)
+                openFiles_.open(clip.id);
+
     std::vector<OpenFilesPane::Entry> entries;
     for (int id : openFiles_.clipIds())
     {
@@ -169,6 +179,10 @@ void MainComponent::updateOpenFilesPane()
         entry.detail = juce::String(track.name.empty() ? "Track" : track.name) + "  |  " + juce::String(minutes)
                      + ":" + juce::String(seconds - minutes * 60.0, 1).paddedLeft('0', 4);
         entry.colour = track.colour != 0 ? juce::Colour(track.colour) : juce::Colour(0xff5a6a80);
+        entry.inMultitrack = ! track.waveformOnly;
+        if (track.waveformOnly)
+            entry.detail = "Waveform only  |  " + juce::String(minutes) + ":"
+                         + juce::String(seconds - minutes * 60.0, 1).paddedLeft('0', 4);
         entries.push_back(std::move(entry));
     }
 
@@ -194,10 +208,16 @@ void MainComponent::showOpenFile(int clipId)
     with the clip selected and scrolled into view, at the zoom it was. */
 void MainComponent::showOpenFileInMultitrack(int clipId)
 {
-    const auto where = app::OpenFiles::locate(history_.current(), clipId);
+    auto where = app::OpenFiles::locate(history_.current(), clipId);
     if (! where.isValid())
     {
         updateOpenFilesPane();
+        return;
+    }
+
+    if (history_.current().tracks[(size_t) where.track].waveformOnly)
+    {
+        addOpenFileToMultitrack(clipId);
         return;
     }
 
@@ -432,11 +452,128 @@ bool MainComponent::relocateAudioFile(const juce::File& from, const juce::File& 
     return true;
 }
 
+/** Puts a copy of a Waveform file's clip on a new track in Multitrack, at
+    Multitrack's playhead, and shows it there. The Waveform file stays open:
+    the arrangement plays its own copy, as Audition's sessions reference
+    the file rather than taking it over. */
+void MainComponent::addOpenFileToMultitrack(int clipId)
+{
+    const auto where = app::OpenFiles::locate(history_.current(), clipId);
+    if (! where.isValid())
+        return;
+    if (trackCount() >= engine_.maxTracks())
+    {
+        showError("Track limit reached");
+        return;
+    }
+
+    const double at =
+        activeWorkspace_ == layouts::Workspace::AudioEditing ? sessionPlayheadBeat_ : playheadBeat();
+    int newTrack = -1, newClipId = 0;
+    history_.edit("Add to Multitrack", [&](model::Song& s)
+    {
+        auto clip       = s.tracks[(size_t) where.track].clips[(size_t) where.clip];
+        clip.id         = model::allocateId(s);
+        clip.startBeats = juce::jmax(0.0, at);
+        // Its length in beats is kept in seconds: the clip plays the same audio.
+        const auto clock = model::clockFor(s);
+        const auto& from = s.tracks[(size_t) where.track].clips[(size_t) where.clip];
+        clip.lengthBeats = juce::jmax(1.0e-3, clock.beatsAfter(clip.startBeats,
+                                                               clock.secondsBetween(from.startBeats, from.startBeats + from.lengthBeats)));
+        const auto name = juce::File(clip.audioFile).getFileNameWithoutExtension().toStdString();
+        model::addTrack(s, model::TrackType::Audio, name);
+        newClipId = clip.id;
+        s.tracks.back().clips.push_back(clip);
+        newTrack = (int) s.tracks.size() - 1;
+    });
+
+    syncEngineTracks();
+    arrangementView_.setSong(history_.current());
+    updateMixerStrips();
+    showStatus("Added to Multitrack on a new track");
+    showOpenFileInMultitrack(newClipId);
+    juce::ignoreUnused(newTrack);
+}
+
+/** File > Export Audio in the Waveform editor: the open file as it now
+    sounds - its edits and gain - written to a WAV of the user's choosing. */
+void MainComponent::exportOpenFile()
+{
+    const auto* clip = selectedAudioClip();
+    ClipAudio   audio;
+    if (clip == nullptr || ! openSelectedClipAudio(audio) || audio.window.isEmpty())
+    {
+        showError("Open a file in the Waveform editor first");
+        return;
+    }
+
+    const auto  source = juce::File(clip->audioFile);
+    const float gain   = juce::Decibels::decibelsToGain(clip->gainDb);
+    auto start = fileBrowser_.currentDirectory();
+    if (! start.isDirectory())
+        start = juce::File::getSpecialLocation(juce::File::userMusicDirectory);
+
+    chooser_ = std::make_unique<juce::FileChooser>("Export " + source.getFileNameWithoutExtension(),
+                                                   start.getChildFile(source.getFileNameWithoutExtension() + ".wav"),
+                                                   "*.wav");
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this, audio, gain](const juce::FileChooser& fc)
+    {
+        auto file = fc.getResult();
+        if (file == juce::File{})
+            return;
+        file = file.withFileExtension(".wav");
+
+        const auto channels = readClipAudio(audio, 0, audio.window.length());
+        if (channels.empty())
+        {
+            showError("Could not read the file to export");
+            return;
+        }
+        juce::AudioBuffer<float> buffer((int) channels.size(), (int) channels.front().size());
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            std::copy(channels[(size_t) ch].begin(), channels[(size_t) ch].end(), buffer.getWritePointer(ch));
+        buffer.applyGain(gain);
+
+        if (! engine::OfflineRenderer::writeWav(file, buffer, audio.sequence.sampleRate))
+        {
+            showError("Could not write " + file.getFullPathName());
+            return;
+        }
+        fileBrowser_.revealFile(file);
+        showStatus("Exported " + file.getFullPathName());
+    });
+}
+
 void MainComponent::closeOpenFile(int clipId)
 {
     const auto* showing = selectedAudioClip();
     const bool  wasShowing = showing != nullptr && showing->id == clipId;
     const int   next       = openFiles_.close(clipId);
+
+    // A file opened in the Waveform editor exists only to be edited there,
+    // so closing it removes it - undoably, and nothing on disk is touched.
+    if (const auto where = app::OpenFiles::locate(history_.current(), clipId);
+        where.isValid() && history_.current().tracks[(size_t) where.track].waveformOnly)
+    {
+        const int  trackId = history_.current().tracks[(size_t) where.track].id;
+        const auto name    = juce::File(history_.current().tracks[(size_t) where.track].clips[(size_t) where.clip].audioFile)
+                                 .getFileName();
+        stopFilePlayback(false);
+        history_.edit("Close " + name.toStdString(), [trackId](model::Song& s) { model::removeTrack(s, trackId); });
+        selectedTrackIndex_ = selectionAfterTrackRemoved(selectedTrackIndex_, where.track, trackCount());
+        selectedClipIndex_  = -1;
+        syncEngineTracks();
+        arrangementView_.setSong(history_.current());
+        updateMixerStrips();
+        showStatus("Closed " + name + " - undo to open it again");
+        if (next != 0 && app::OpenFiles::locate(history_.current(), next).isValid())
+            showOpenFile(next);
+        else
+            selectTrackAndClip(selectedTrackIndex_, -1);
+        return;
+    }
 
     if (! wasShowing)
     {
@@ -457,6 +594,27 @@ void MainComponent::closeOpenFile(int clipId)
 
 void MainComponent::closeAllOpenFiles()
 {
+    // Every Waveform file goes, in one undo step; clips in Multitrack only
+    // leave the list.
+    std::vector<int> waveformTracks;
+    for (const auto& track : history_.current().tracks)
+        if (track.waveformOnly)
+            waveformTracks.push_back(track.id);
+    if (! waveformTracks.empty())
+    {
+        stopFilePlayback(false);
+        history_.edit("Close all files", [waveformTracks](model::Song& s)
+        {
+            for (const int id : waveformTracks)
+                model::removeTrack(s, id);
+        });
+        selectedTrackIndex_ = juce::jlimit(0, juce::jmax(0, trackCount() - 1), selectedTrackIndex_);
+        selectedClipIndex_  = -1;
+        syncEngineTracks();
+        arrangementView_.setSong(history_.current());
+        updateMixerStrips();
+    }
+
     openFiles_.closeAll();
     if (selectedAudioClip() != nullptr)
         selectTrackAndClip(selectedTrackIndex_, -1);
@@ -1062,7 +1220,7 @@ void MainComponent::showApplyEffectsDialog()
         return track.type == model::TrackType::Audio && timeSelection_.includes(track.id);
     };
     const auto& tracks          = history_.current().tracks;
-    const bool  onTimeSelection = ! timeSelection_.isEmpty()
+    const bool  onTimeSelection = arrangementSelectionApplies() && ! timeSelection_.isEmpty()
                                && std::any_of(tracks.begin(), tracks.end(), isSelectedAudioTrack);
 
     if (! onTimeSelection && (selectedAudioClip() == nullptr || audioEditor_.selection().isEmpty()))

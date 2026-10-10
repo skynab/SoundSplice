@@ -54,6 +54,9 @@ void MainComponent::refreshAfterArrangementEdit()
     covers no track these edits work on. */
 bool MainComponent::editTimeSelection(const juce::String& label, bool copy, bool remove, bool closeGap)
 {
+    if (! arrangementSelectionApplies())
+        return false; // the Waveform editor's edits are the open file's
+
     if (! razorAreas_.empty())
         return editRazorAreas(label, copy, remove);
 
@@ -108,6 +111,9 @@ bool MainComponent::editTimeSelection(const juce::String& label, bool copy, bool
     editor. */
 bool MainComponent::pasteAtTimeSelection()
 {
+    if (! arrangementSelectionApplies())
+        return false;
+
     // Razor areas paste over razor areas or at a time selection: with
     // neither, Paste is the audio editor's.
     if (razorClipboardIsLatest_ && ! razorClipboard_.isEmpty() && (! razorAreas_.empty() || timeSelection_.hasTracks()))

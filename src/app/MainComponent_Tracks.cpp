@@ -1725,6 +1725,15 @@ void MainComponent::combineOverlappingClipsIntoTakes(int trackIndex, int clipInd
                "or select a range and use a take for it");
 }
 
+/** Whether the song engine keeps @p track silent: muted by the user, a
+    file open only in the Waveform editor, or anything at all while the
+    Waveform editor is in front - it plays the open file on its own
+    (playsOpenFile), never the arrangement. */
+bool MainComponent::engineMutes(const model::Track& track) const
+{
+    return track.muted || track.waveformOnly || activeWorkspace_ == layouts::Workspace::AudioEditing;
+}
+
 void MainComponent::syncEngineTracks()
 {
     const auto& song = history_.current();
@@ -1779,7 +1788,7 @@ void MainComponent::syncEngineTracks()
         if (engine_.takeClipPluginChainsChanged())
             closePluginEditors();
 
-        engine_.setTrackMuted(i, track.muted);
+        engine_.setTrackMuted(i, engineMutes(track));
         engine_.setTrackSolo(i, track.solo);
         engine_.setTrackGainDb(i, track.gainDb);
         engine_.setTrackPan(i, track.pan);
@@ -1916,7 +1925,8 @@ void MainComponent::updateMixerStrips()
     {
         auto* strip  = trackStrips_[i];
         const bool active = i < (int) song.tracks.size();
-        strip->setVisible(active);
+        // No strip for a file open only in the Waveform editor: it isn't in the mix.
+        strip->setVisible(active && ! song.tracks[(size_t) i].waveformOnly);
 
         if (active)
         {
@@ -2045,7 +2055,7 @@ void MainComponent::setTrackMuted(int index, bool muted)
     });
 
     for (const int member : members)
-        engine_.setTrackMuted(member, muted);
+        engine_.setTrackMuted(member, engineMutes(history_.current().tracks[(size_t) member]));
 
     // Both views show mute, and either can set it, so both are refreshed from
     // the document here rather than by whichever one happened to be clicked.

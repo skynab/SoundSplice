@@ -85,6 +85,7 @@ struct AudioTake
     int                    mainTrack = -1; // -1 = a new track
     TakeRange              range;
     std::vector<ExtraTake> extras;
+    bool                   waveformFile = false; // recorded in the Waveform editor: a file of its own
 };
 
 /** The first of @p slotCount extra recorders that @p extras isn't using, for

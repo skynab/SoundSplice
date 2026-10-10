@@ -272,8 +272,12 @@ private:
                                        const juce::File& masterFile);
     void                   showAudioSettings();
     void                   importAudioToNewTrack();
+    /** A new track made for the file is a Waveform-only one when
+        @p waveformOnly says so, or when unsaid, when the Waveform editor is
+        in front. */
     void                   importAudioFileAtBeat(const juce::File& file, double startBeats,
-                                                 int targetTrackIndex = -1);
+                                                 int targetTrackIndex = -1,
+                                                 std::optional<bool> waveformOnly = std::nullopt);
     void                   previewAudioFile(const juce::File& file);
     /** Import Raw Data: asks how a headerless file's samples are stored, then
         converts it to a WAV in the project's audio folder on a new track. */
@@ -532,6 +536,17 @@ private:
     // The Waveform view's transport: the open file on its own, rather than
     // the song - see MainComponent_Transport.cpp.
     bool                   playsOpenFile() const;
+    bool                   engineMutes(const model::Track& track) const;
+
+    // The Waveform editor and Multitrack are kept apart: files opened in the
+    // Waveform editor are Waveform-only tracks (model::Track::waveformOnly),
+    // and the arrangement's selection and playhead are Multitrack's alone.
+    bool                   arrangementSelectionApplies() const;
+    void                   workspaceChanged(layouts::Workspace from);
+    void                   addOpenFileToMultitrack(int clipId);
+    void                   exportOpenFile();
+    double                 sessionPlayheadBeat_  = 0.0; // Multitrack's, kept while Waveform moves it
+    int                    lastWaveformClipId_   = 0;   // the file Waveform showed last
     void                   toggleFilePlayback();
     void                   stopFilePlayback(bool backToStart);
     void                   followFilePlayback();

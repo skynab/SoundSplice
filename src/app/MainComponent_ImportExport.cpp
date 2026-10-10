@@ -209,8 +209,14 @@ void MainComponent::importAudioToNewTrack()
     target (empty space, or a bus) creates a brand-new Audio track instead,
     as it always has. */
 void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBeats,
-                                          int targetTrackIndex)
+                                          int targetTrackIndex, std::optional<bool> waveformOnly)
 {
+    // A file opened in the Waveform editor is opened there, not added to the
+    // arrangement: its track is the editor's alone (model::Track::waveformOnly).
+    const bool forWaveform = waveformOnly.value_or(activeWorkspace_ == layouts::Workspace::AudioEditing);
+    if (forWaveform)
+        targetTrackIndex = -1;
+
     const auto& song = history_.current();
     const bool  addToExistingTrack = targetTrackIndex >= 0 && targetTrackIndex < (int) song.tracks.size()
                                    && song.tracks[(size_t) targetTrackIndex].type == model::TrackType::Audio;
@@ -265,10 +271,13 @@ void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBe
     }
 
     int newTrackIndex = -1;
-    history_.edit("Import audio track", [&path, &newTrackIndex, startBeats, lengthBeats](model::Song& s)
+    history_.edit(forWaveform ? "Open file" : "Import audio track",
+                  [&path, &newTrackIndex, startBeats, lengthBeats, forWaveform, &file](model::Song& s)
     {
-        const auto name = "Audio " + juce::String((int) s.tracks.size() + 1);
+        const auto name = forWaveform ? file.getFileNameWithoutExtension()
+                                      : "Audio " + juce::String((int) s.tracks.size() + 1);
         model::addTrack(s, model::TrackType::Audio, name.toStdString());
+        s.tracks.back().waveformOnly = forWaveform;
 
         model::Clip clip;
         clip.id          = model::allocateId(s);
@@ -281,7 +290,8 @@ void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBe
     });
 
     selectTrackAndRefreshAll(newTrackIndex);
-    showStatus("Imported: " + file.getFileName() + "  (new track)");
+    showStatus(forWaveform ? "Opened " + file.getFileName()
+                           : "Imported: " + file.getFileName() + "  (new track)");
 }
 
 /** True if every sample in @p file is exactly zero.

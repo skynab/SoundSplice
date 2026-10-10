@@ -31,6 +31,7 @@ public:
         juce::String name;   // the file
         juce::String detail; // its track and length
         juce::Colour colour; // its track's
+        bool         inMultitrack = true; // false for a file open only in the Waveform editor
     };
 
     std::function<void(int clipId)> onChosen;
@@ -187,13 +188,14 @@ private:
         if (event.mods.isPopupMenu())
         {
             juce::PopupMenu menu;
-            menu.addItem(3, "Show in Multitrack");
+            const bool inMultitrack = entries_[(size_t) row].inMultitrack;
+            menu.addItem(3, inMultitrack ? "Show in Multitrack" : "Add to Multitrack");
             menu.addItem(4, "Reveal in Files");
             menu.addSeparator();
             menu.addItem(5, "Rename...");
             menu.addItem(6, "Move to Folder...");
             menu.addSeparator();
-            menu.addItem(1, "Close");
+            menu.addItem(1, inMultitrack ? "Close" : "Close File");
             menu.addItem(2, "Close All");
             menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&list_),
                                [safe = juce::Component::SafePointer<OpenFilesPane>(this), clipId](int result)

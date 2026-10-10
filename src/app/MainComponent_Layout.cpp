@@ -182,7 +182,10 @@ void MainComponent::applyWorkspaceLayout(layouts::Workspace workspace)
 {
     saveActiveWorkspaceLayout();
 
+    const auto from  = activeWorkspace_;
     activeWorkspace_ = workspace;
+    if (from != workspace)
+        workspaceChanged(from);
 
     // The incoming layout's remembered arrangement, or its built-in default
     // the first time it's used. restoreLayout deliberately doesn't broadcast
@@ -331,7 +334,7 @@ void MainComponent::layoutMixerView()
     for (int i = 0; i < engine_.maxTracks(); ++i)
     {
         auto* strip = trackStrips_[i];
-        if (i < n)
+        if (i < n && ! history_.current().tracks[(size_t) i].waveformOnly)
         {
             strip->setBounds(x, area.getY(), stripWidth, area.getHeight());
             x += stripWidth + gap;

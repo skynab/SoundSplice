@@ -42,6 +42,12 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
     // keys back to those everywhere else (see CommandTable.h).
     const bool audioInFront = hasAudio && workspace_.isPanelActive("Audio");
 
+    // The arrangement's selections act only in Multitrack: in the Waveform
+    // editor every edit is the open file's.
+    const bool timeSel  = arrangementSelectionApplies() && ! timeSelection_.isEmpty();
+    const bool rangeSel = arrangementSelectionApplies() && timeSelection_.hasTracks();
+    const bool razorSel = arrangementSelectionApplies() && ! razorAreas_.empty();
+
     switch (commandID)
     {
         case commands::saveProject:
@@ -118,14 +124,13 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
         // Razor areas too, before either.
         case commands::cutAudio:
         case commands::copyAudio:
-            info.setActive((audioInFront && hasSelection) || ! timeSelection_.isEmpty() || ! razorAreas_.empty());
+            info.setActive((audioInFront && hasSelection) || timeSel || razorSel);
             break;
 
         case commands::pasteAudio:
             info.setActive((audioInFront && ! audioClipboard_.empty())
-                           || (timeSelection_.hasTracks() && ! rangeClipboard_.isEmpty())
-                           || (razorClipboardIsLatest_ && ! razorClipboard_.isEmpty()
-                               && (! razorAreas_.empty() || timeSelection_.hasTracks())));
+                           || (rangeSel && ! rangeClipboard_.isEmpty())
+                           || (razorClipboardIsLatest_ && ! razorClipboard_.isEmpty() && (razorSel || rangeSel)));
             break;
 
         // Delete Audio shares the bare delete key with Delete Selected Clip,
@@ -133,15 +138,15 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
         // front: a selection left behind in a hidden editor mustn't turn the
         // key from "remove this clip" into "cut a hole in it".
         case commands::deleteAudio:
-            info.setActive((audioInFront && hasSelection) || ! timeSelection_.isEmpty() || ! razorAreas_.empty());
+            info.setActive((audioInFront && hasSelection) || timeSel || razorSel);
             break;
 
         case commands::silenceAudio:
-            info.setActive(hasSelection || ! timeSelection_.isEmpty() || ! razorAreas_.empty());
+            info.setActive(hasSelection || timeSel || razorSel);
             break;
 
         case commands::applyEffects:
-            info.setActive(hasSelection || ! timeSelection_.isEmpty());
+            info.setActive(hasSelection || timeSel);
             break;
 
         case commands::trimToSelection:
@@ -160,8 +165,12 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             info.setActive(trackClipboard_.has_value());
             break;
 
+        // Clips and tracks are Multitrack's: in the Waveform editor the bare
+        // delete key only ever deletes the selected audio, and a file is
+        // closed from Open Files rather than deleted from under the editor.
+        case commands::deleteClip:
         case commands::deleteSelectedClip:
-            info.setActive(hasSelectedClip());
+            info.setActive(hasSelectedClip() && arrangementSelectionApplies());
             break;
 
         case commands::splitAtPlayhead:
@@ -260,7 +269,7 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
         // The last track isn't deletable: a song with none has no pane that
         // can do anything, and no obvious way back.
         case commands::deleteTrack:
-            info.setActive(trackCount() > 1);
+            info.setActive(trackCount() > 1 && arrangementSelectionApplies());
             break;
 
         case commands::addMarkerFromSelection:
@@ -421,7 +430,13 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::previewAudioFile: chooseFile(); break; // preview only - see chooseFile
         case commands::importAudio:      importAudioToNewTrack(); break;
         case commands::importRawData:    importRawDataDialog(); break;
-        case commands::exportAudio:      exportAudioDialog(); break;
+        // In the Waveform editor, the open file; in Multitrack, the mix.
+        case commands::exportAudio:
+            if (activeWorkspace_ == layouts::Workspace::AudioEditing)
+                exportOpenFile();
+            else
+                exportAudioDialog();
+            break;
         case commands::setProjectRoot:   setProjectRootFolderDialog(); break;
         case commands::audioSettings:    showAudioSettings(); break;
         case commands::recordingLatency: showRecordingLatencyDialog(); break;
