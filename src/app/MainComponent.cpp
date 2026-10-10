@@ -10,7 +10,7 @@
 namespace soundsplice
 {
 MainComponent::MainComponent(bool headless)
-    : engine_(! headless), settings_(makeSettingsOptions())
+    : engine_(! headless), settings_(app::settingsFile(), makeSettingsOptions())
 {
     headless_ = headless;
     initAutomationRecorder();

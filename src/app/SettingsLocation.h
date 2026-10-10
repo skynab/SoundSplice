@@ -16,4 +16,19 @@ inline juce::PropertiesFile::Options settingsOptions()
     return opts;
 }
 
+/** Where the settings file goes instead, when set: for the app tests, which
+    run the whole app and mustn't read or write the user's settings - or
+    the autosave beside them. Empty in the app. */
+inline juce::File& settingsFileOverride()
+{
+    static juce::File file;
+    return file;
+}
+
+/** The settings file: the override, or the usual place. */
+inline juce::File settingsFile()
+{
+    return settingsFileOverride() != juce::File{} ? settingsFileOverride() : settingsOptions().getDefaultFile();
+}
+
 } // namespace soundsplice::app

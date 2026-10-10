@@ -1,0 +1,68 @@
+#pragma once
+
+#include <memory>
+
+#include <juce_audio_utils/juce_audio_utils.h>
+
+#include "MainComponent.h"
+
+namespace soundsplice
+{
+/**
+    The whole app, headless, for the app tests: a real MainComponent - the
+    document, the panes, the commands and the engine, with no audio device
+    and no window - whose settings, autosave and audio folders are in a
+    folder of its own, deleted afterwards. Nothing a test does reaches the
+    user's settings or files.
+
+    Its private parts are reached through MainComponentTestAccess, so a test
+    does what the user's gesture would (the action the button calls) rather
+    than poking at the document behind the app's back.
+*/
+struct MainComponentTestAccess
+{
+    static auto& history(MainComponent& m)               { return m.history_; }
+    static auto& editor(MainComponent& m)                { return m.audioEditor_; }
+    static auto& arrangement(MainComponent& m)           { return m.arrangementView_; }
+    static auto& engine(MainComponent& m)                { return m.engine_; }
+    static auto& openFilesPane(MainComponent& m)         { return m.openFilesPane_; }
+    static auto& filePlayback(MainComponent& m)          { return m.filePlayback_; }
+    static int   selectedTrack(MainComponent& m)         { return m.selectedTrackIndex_; }
+    static const model::Clip* selectedClip(MainComponent& m) { return m.selectedAudioClip(); }
+
+    static void workspace(MainComponent& m, layouts::Workspace w) { m.applyWorkspaceLayout(w); }
+    static void open(MainComponent& m, const juce::File& file)   { m.importAudioFileAtBeat(file, 0.0, -1); }
+    static void play(MainComponent& m)                           { m.playPauseButton.onClick(); }
+    static void setTimeSelection(MainComponent& m, const model::TimeSelection& s) { m.setTimeSelection(s); }
+    static bool modified(MainComponent& m, const model::Track& t) { return m.isWaveformFileModified(t); }
+    static void save(MainComponent& m)                           { m.saveOpenFile(false); }
+    static void closeFile(MainComponent& m, int clipId)          { m.closeOpenFile(clipId); }
+    static void addToMultitrack(MainComponent& m, int clipId)    { m.addOpenFileToMultitrack(clipId); }
+    static void refreshOpenFiles(MainComponent& m)               { m.updateOpenFilesPane(); }
+    static juce::File editsFolder(MainComponent& m)              { return m.editsDirectory(); }
+
+    /** Runs a command as the menus and the keyboard do - refused when it
+        isn't enabled - but at once rather than from the message queue. */
+    static bool run(MainComponent& m, int commandId) { return m.commandManager_.invokeDirectly(commandId, false); }
+};
+
+struct AppFixture
+{
+    AppFixture();
+    ~AppFixture();
+
+    MainComponent& operator*() { return *app; }
+    MainComponent* operator->() { return app.get(); }
+
+    /** A stereo sine of @p seconds at 48 kHz, 24-bit, in the test's folder. */
+    juce::File writeTone(const juce::String& name, double seconds) const;
+
+    /** How long @p file is, in seconds, read as the app reads it. */
+    static double secondsIn(const juce::File& file);
+
+    juce::ScopedJuceInitialiser_GUI juceGui;
+    juce::File                      folder;
+    std::unique_ptr<MainComponent>  app;
+};
+
+} // namespace soundsplice

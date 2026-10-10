@@ -24,34 +24,40 @@ juce_add_gui_app(SoundSplice
 
 # MainComponent is one class split across several files by area, rather than one
 # file of several thousand lines. MainComponentInternal.h holds what they share.
-target_sources(SoundSplice PRIVATE
-  DarkTitleBar.cpp
-  Main.cpp
-  MainComponent.cpp
-  MainComponent_Analyze.cpp
-  MainComponent_AudioEdit.cpp
-  MainComponent_AutomationWrite.cpp
-  MainComponent_Commands.cpp
-  MainComponent_Effects.cpp
-  MainComponent_Finishing.cpp
-  MainComponent_Generate.cpp
-  MainComponent_Keyboard.cpp
-  MainComponent_ImportExport.cpp
-  MainComponent_Layout.cpp
-  MainComponent_Shell.cpp
-  MainComponent_Loudness.cpp
-  MainComponent_Markers.cpp
-  MainComponent_Project.cpp
-  MainComponent_Recording.cpp
-  MainComponent_Repair.cpp
-  MainComponent_TimeSelection.cpp
-  MainComponent_Tracks.cpp
-  MainComponent_Transport.cpp
-  MainComponent_WaveformFiles.cpp
+# Everything but the entry point, as one list: the app tests
+# (tests/app_integration) build the same MainComponent the app does.
+set(SOUNDSPLICE_APP_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/DarkTitleBar.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Analyze.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_AudioEdit.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_AutomationWrite.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Commands.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Effects.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Finishing.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Generate.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Keyboard.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_ImportExport.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Layout.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Shell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Loudness.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Markers.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Project.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Recording.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Repair.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_TimeSelection.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Tracks.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Transport.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_WaveformFiles.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
-  ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp)
+  ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
+  CACHE INTERNAL "MainComponent and what it needs, without Main.cpp")
+
+target_sources(SoundSplice PRIVATE
+  Main.cpp
+  ${SOUNDSPLICE_APP_SOURCES})
 
 # Microphone permission is a per-platform question with only one real answer
 # today (see app/MicrophonePermission.h): macOS gates it and can prompt for it,

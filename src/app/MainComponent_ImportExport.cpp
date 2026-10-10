@@ -217,6 +217,22 @@ void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBe
     if (forWaveform)
         targetTrackIndex = -1;
 
+    // A file already open there is shown, not opened a second time: two
+    // copies of one file, each with its own edits, would each save over
+    // the other.
+    if (forWaveform)
+    {
+        const auto& tracks = history_.current().tracks;
+        for (int i = 0; i < (int) tracks.size(); ++i)
+            if (tracks[(size_t) i].waveformOnly && ! tracks[(size_t) i].clips.empty()
+                && juce::File(juce::String::fromUTF8(tracks[(size_t) i].waveformSource.c_str())) == file)
+            {
+                selectTrackAndClip(i, 0);
+                showStatus(file.getFileName() + " is already open");
+                return;
+            }
+    }
+
     const auto& song = history_.current();
     const bool  addToExistingTrack = targetTrackIndex >= 0 && targetTrackIndex < (int) song.tracks.size()
                                    && song.tracks[(size_t) targetTrackIndex].type == model::TrackType::Audio;

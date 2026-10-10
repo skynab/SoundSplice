@@ -243,4 +243,60 @@ if (SOUNDSPLICE_BUILD_APP)
     <catch2/catch_approx.hpp>
     <catch2/matchers/catch_matchers_floating_point.hpp>)
   catch_discover_tests(soundsplice_gui_tests)
+
+  # The whole app, headless: a MainComponent built from the app's own sources
+  # (SOUNDSPLICE_APP_SOURCES, set by src/app) and driven through its actions,
+  # with its settings, autosave and audio folders in a temporary folder. For
+  # what only shows in how the panes, the document and the engine work
+  # together - which view plays what, what an edit touches, what Save writes.
+  add_executable(soundsplice_app_tests
+    app_integration/AppFixture.cpp
+    app_integration/WaveformWorkflowTests.cpp
+    ${SOUNDSPLICE_APP_SOURCES})
+  if (APPLE)
+    target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)
+    target_link_libraries(soundsplice_app_tests PRIVATE "-framework AVFoundation" "-framework AppKit")
+  else()
+    target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_generic.cpp)
+  endif()
+
+  target_include_directories(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/app)
+
+  # As the app's (src/app/CMakeLists.txt), so it is the same app.
+  target_compile_definitions(soundsplice_app_tests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_LV2=1
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_USE_CAMERA=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_APPLICATION_NAME_STRING="SoundSplice"
+    JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
+
+  target_link_libraries(soundsplice_app_tests
+    PRIVATE
+      soundsplice::rt
+      soundsplice::model
+      lame::mp3
+      opusfile::opusfile
+      WavPack::WavPack
+      lua::lua
+      rnnoise::rnnoise
+      whisper
+      juce::juce_audio_utils
+      juce::juce_video
+      Catch2::Catch2WithMain
+      juce::juce_recommended_config_flags
+      juce::juce_recommended_warning_flags
+      soundsplice_no_float_equal_warning)
+
+  target_compile_features(soundsplice_app_tests PRIVATE cxx_std_20)
+
+  soundsplice_precompile(soundsplice_app_tests
+    <juce_audio_utils/juce_audio_utils.h>
+    <juce_video/juce_video.h>
+    <catch2/catch_test_macros.hpp>)
+  catch_discover_tests(soundsplice_app_tests)
 endif()

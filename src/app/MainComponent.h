@@ -119,6 +119,10 @@ public:
         device is opened, nothing is autosaved or offered for recovery, and
         the window layout isn't saved. */
     explicit MainComponent(bool headless = false);
+
+    /** The app tests (tests/app_integration), which drive the whole app
+        headless; the app itself never uses it. */
+    friend struct MainComponentTestAccess;
     ~MainComponent() override;
 
     /** `SoundSplice --render`, which soundsplice-cli runs: opens @p project
