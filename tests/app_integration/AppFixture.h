@@ -40,6 +40,23 @@ struct MainComponentTestAccess
     static void addToMultitrack(MainComponent& m, int clipId)    { m.addOpenFileToMultitrack(clipId); }
     static void refreshOpenFiles(MainComponent& m)               { m.updateOpenFilesPane(); }
     static juce::File editsFolder(MainComponent& m)              { return m.editsDirectory(); }
+    static void closeAll(MainComponent& m)                       { m.closeAllOpenFiles(); }
+    static auto& askToCloseModified(MainComponent& m)            { return m.askToCloseModified_; }
+    using CloseChoice = MainComponent::CloseChoice;
+
+    static void setGainDb(MainComponent& m, float db)            { m.setSelectedClipGainDb(db); }
+    static auto& tracksZoom(MainComponent& m)                    { return m.zoomControl_; }
+    static auto& tracksViewport(MainComponent& m)                { return m.arrangementViewport_; }
+
+    /** A key pressed with the app focused, as the keyboard does it: through
+        the key mappings, to the first command that's enabled for it. The
+        command runs from the message queue, so the queue is run too. */
+    static bool press(MainComponent& m, const juce::KeyPress& key)
+    {
+        const bool used = m.commandManager_.getKeyMappings()->keyPressed(key, &m);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(50);
+        return used;
+    }
 
     /** Runs a command as the menus and the keyboard do - refused when it
         isn't enabled - but at once rather than from the message queue. */

@@ -605,6 +605,21 @@ MainComponent::MainComponent(bool headless)
     openFilesPane_.onCloseAll = [this] { closeAllOpenFiles(); };
     openFilesPane_.onShowInMultitrack = [this](int clipId) { showOpenFileInMultitrack(clipId); };
     openFilesPane_.onRevealInFiles    = [this](int clipId) { revealOpenFileInFiles(clipId); };
+    askToCloseModified_ = [this](const juce::String& what, bool canSave, std::function<void(CloseChoice)> answer)
+    {
+        auto* window = new juce::AlertWindow("Unsaved changes",
+                                             what + (what.endsWith(" files") ? " have" : " has")
+                                                 + " unsaved changes. Close anyway? Undo brings a closed file back.",
+                                             juce::MessageBoxIconType::WarningIcon, this);
+        if (canSave)
+            window->addButton("Save and Close", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        window->addButton("Close Without Saving", 2);
+        window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        window->enterModalState(true, juce::ModalCallbackFunction::create([answer](int result)
+        {
+            answer(result == 1 ? CloseChoice::saveAndClose : result == 2 ? CloseChoice::discard : CloseChoice::cancel);
+        }), true);
+    };
     openFilesPane_.onRenameRequested  = [this](int clipId) { renameOpenFile(clipId); };
     openFilesPane_.onMoveRequested    = [this](int clipId) { moveOpenFile(clipId); };
 

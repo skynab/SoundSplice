@@ -235,3 +235,215 @@ TEST_CASE("Opening a file that's already open in the Waveform editor shows it", 
     REQUIRE(waveformTrackCount(*app) == 2);
     REQUIRE(T::selectedClip(*app)->id == firstId);
 }
+
+TEST_CASE("Save writes over a file long enough to be streamed from disk", "[app][waveform][save]")
+{
+    // Past AudioEngine::kStreamClipsFromSeconds the engine reads the clip
+    // from its file as it plays, so the file is open while it's saved over -
+    // which Windows refuses unless the engine lets go of it first.
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    const auto file = app.writeTone("long", 61.0); // past the 60 s the engine streams from
+    T::open(*app, file);
+
+    T::editor(*app).selectRange({ 1.0, 2.0 });
+    REQUIRE(T::run(*app, commands::deleteAudio));
+    T::save(*app);
+
+    REQUIRE(std::abs(AppFixture::secondsIn(file) - 60.0) < 0.01);
+    REQUIRE(T::selectedClip(*app)->audioFile == file.getFullPathName().toStdString());
+    REQUIRE_FALSE(T::modified(*app, *waveformTrack(*app)));
+}
+
+// ---- closing a file with unsaved changes
+
+TEST_CASE("Closing a Waveform file with nothing unsaved doesn't ask", "[app][waveform][close]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    T::open(*app, app.writeTone("take", 2.0));
+    int asked = 0;
+    T::askToCloseModified(*app) = [&](const juce::String&, bool, std::function<void(T::CloseChoice)>) { ++asked; };
+
+    T::closeFile(*app, T::selectedClip(*app)->id);
+    REQUIRE(asked == 0);
+    REQUIRE(waveformTrackCount(*app) == 0);
+}
+
+TEST_CASE("Closing a Waveform file with unsaved changes asks first", "[app][waveform][close]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    const auto file = app.writeTone("take", 2.0);
+    T::open(*app, file);
+    const int clipId = T::selectedClip(*app)->id;
+
+    int  asked   = 0;
+    bool offered = false;
+    auto answer  = T::CloseChoice::cancel;
+    T::askToCloseModified(*app) = [&](const juce::String&, bool canSave, std::function<void(T::CloseChoice)> reply)
+    {
+        ++asked;
+        offered = canSave;
+        reply(answer);
+    };
+
+    T::editor(*app).selectRange({ 0.5, 1.0 });
+    REQUIRE(T::run(*app, commands::deleteAudio));
+
+    SECTION("Cancel keeps it open")
+    {
+        T::closeFile(*app, clipId);
+        REQUIRE(asked == 1);
+        REQUIRE(offered); // a WAV it came from can be saved back
+        REQUIRE(waveformTrackCount(*app) == 1);
+    }
+
+    SECTION("Close Without Saving closes it and leaves the file as it was")
+    {
+        answer = T::CloseChoice::discard;
+        T::closeFile(*app, clipId);
+        REQUIRE(waveformTrackCount(*app) == 0);
+        REQUIRE(std::abs(AppFixture::secondsIn(file) - 2.0) < 0.01);
+    }
+
+    SECTION("Save and Close writes the file, then closes it")
+    {
+        answer = T::CloseChoice::saveAndClose;
+        T::closeFile(*app, clipId);
+        REQUIRE(waveformTrackCount(*app) == 0);
+        REQUIRE(std::abs(AppFixture::secondsIn(file) - 1.5) < 0.01);
+    }
+
+    SECTION("Close All asks once, and Cancel keeps every file")
+    {
+        T::open(*app, app.writeTone("other", 1.0));
+        T::closeAll(*app);
+        REQUIRE(asked == 1);
+        REQUIRE(waveformTrackCount(*app) == 2);
+
+        answer = T::CloseChoice::discard;
+        T::closeAll(*app);
+        REQUIRE(waveformTrackCount(*app) == 0);
+    }
+}
+
+// ---- the delete key
+
+TEST_CASE("The Delete key deletes the Waveform selection, and in Multitrack the selected clip", "[app][keys]")
+{
+    AppFixture app;
+    const juce::KeyPress deleteKey(juce::KeyPress::deleteKey);
+
+    SECTION("in Waveform, the selected audio")
+    {
+        T::workspace(*app, layouts::Workspace::AudioEditing);
+        T::open(*app, app.writeTone("take", 2.0));
+        T::editor(*app).selectRange({ 0.5, 1.0 });
+
+        REQUIRE(T::press(*app, deleteKey));
+        const auto* clip = T::selectedClip(*app);
+        REQUIRE(clip != nullptr);
+        REQUIRE(std::abs(AppFixture::secondsIn(juce::File(juce::String::fromUTF8(clip->audioFile.c_str()))) - 1.5) < 0.01);
+    }
+
+    SECTION("in Multitrack, with no time selection, the selected clip")
+    {
+        T::open(*app, app.writeTone("song", 2.0));
+        const int track = T::selectedTrack(*app);
+        REQUIRE(T::history(*app).current().tracks[(size_t) track].clips.size() == 1);
+
+        REQUIRE(T::press(*app, deleteKey));
+        REQUIRE(T::history(*app).current().tracks[(size_t) track].clips.empty());
+    }
+}
+
+// ---- files dropped on the timeline
+
+TEST_CASE("A file dropped on a track's lane goes on that track, and below the tracks on a new one", "[app][drop]")
+{
+    AppFixture app;
+    auto&       view   = T::arrangement(*app);
+    auto&       target = static_cast<juce::FileDragAndDropTarget&>(view);
+    const float top    = view.rulerHeightForTesting();
+    const float lane   = view.laneHeightForTesting();
+    const int   x      = (int) view.gutterWidthForTesting() + 100;
+    const auto  tracks = T::history(*app).current().tracks.size();
+
+    const juce::StringArray first { app.writeTone("first", 1.0).getFullPathName() };
+    target.filesDropped(first, x, (int) (top + lane * 0.5f)); // on the first track
+    REQUIRE(T::history(*app).current().tracks.size() == tracks);
+    REQUIRE(T::history(*app).current().tracks.front().clips.size() == 1);
+
+    const juce::StringArray second { app.writeTone("second", 1.0).getFullPathName() };
+    target.filesDropped(second, x, (int) (top + lane * ((float) tracks + 0.5f))); // the empty lane below
+    REQUIRE(T::history(*app).current().tracks.size() == tracks + 1);
+    REQUIRE_FALSE(T::history(*app).current().tracks.back().waveformOnly); // Multitrack's, not the editor's
+}
+
+// ---- zooming the timeline
+
+TEST_CASE("The Tracks zoom control zooms in, out and to fit", "[app][zoom]")
+{
+    AppFixture app;
+    T::open(*app, app.writeTone("song", 8.0));
+    auto&       view = T::arrangement(*app);
+    auto&       zoom = T::tracksZoom(*app);
+    const float was  = view.zoom();
+
+    zoom.onZoomIn();
+    REQUIRE(view.zoom() > was);
+    zoom.onZoomOut();
+    zoom.onZoomOut();
+    REQUIRE(view.zoom() < was);
+
+    zoom.onFit();
+    REQUIRE(view.zoom() != was); // eight seconds don't fill the view at x1 exactly
+    REQUIRE(zoom.position() > 0.0);
+    REQUIRE(zoom.position() < 1.0);
+}
+
+TEST_CASE("Ctrl+scroll zooms the timeline about the mouse", "[app][zoom]")
+{
+    AppFixture app;
+    T::open(*app, app.writeTone("song", 8.0));
+    auto& view     = T::arrangement(*app);
+    auto& viewport = T::tracksViewport(*app);
+    REQUIRE(viewport.getViewWidth() > 0);
+
+    const float  anchor = view.gutterWidthForTesting() + 300.0f;
+    const double beat   = view.beatForXForTesting(anchor);
+    const int    onView = (int) anchor - viewport.getViewPositionX();
+    const float  was    = view.zoom();
+
+    view.onZoomWheel(1.0f, anchor);
+    REQUIRE(view.zoom() > was);
+
+    // The beat that was under the mouse is still under it.
+    const float nowAt = view.geometry().xForBeat(beat) - (float) viewport.getViewPositionX();
+    REQUIRE(std::abs(nowAt - (float) onView) <= 1.5f);
+}
+
+TEST_CASE("Save writes over a long file the engine is streaming, unedited but for its gain", "[app][waveform][save]")
+{
+    // The hardest case for Windows: the clip plays the file itself, so the
+    // engine's stream has it open right up to the save.
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    const auto file = app.writeTone("long", 61.0);
+    T::open(*app, file);
+    T::setGainDb(*app, -6.0f);
+    REQUIRE(T::selectedClip(*app)->audioFile == file.getFullPathName().toStdString());
+
+    T::save(*app);
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+    REQUIRE(reader != nullptr);
+    juce::Range<float> level[2];
+    reader->readMaxLevels(0, reader->lengthInSamples, level, 2);
+    REQUIRE(std::abs(level[0].getEnd() - 0.5f * juce::Decibels::decibelsToGain(-6.0f)) < 0.01f); // the gain is in it
+    REQUIRE(T::selectedClip(*app)->gainDb == 0.0f);                                            // and not applied twice
+    REQUIRE_FALSE(T::modified(*app, *waveformTrack(*app)));
+}

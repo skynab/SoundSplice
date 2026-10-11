@@ -354,13 +354,15 @@ private:
     void                   showOpenFile(int clipId);
     /** Removes @p clipId from the list; if it was showing, the editor moves to
         the next open file, or to nothing. */
-    void                   closeOpenFile(int clipId);
+    void                   closeOpenFile(int clipId);     // asks first about unsaved changes
+    void                   closeOpenFileNow(int clipId);
     void                   showOpenFileInMultitrack(int clipId);
     void                   revealOpenFileInFiles(int clipId);
     void                   renameOpenFile(int clipId);
     void                   moveOpenFile(int clipId);
     bool                   relocateAudioFile(const juce::File& from, const juce::File& to);
-    void                   closeAllOpenFiles();
+    void                   closeAllOpenFiles();           // asks first about unsaved changes
+    void                   closeAllOpenFilesNow();
     void                   stepOpenFile(int direction);
     void                   updateMasteringControls();
     void                   setMasteringSettings(const model::MasteringSettings& settings);
@@ -554,6 +556,21 @@ private:
     // Saving a Waveform file - see MainComponent_WaveformFiles.cpp.
     void                   saveOpenFile(bool askWhere);
     bool                   writeOpenFileTo(const juce::File& target);
+    bool                   canSaveOpenFileInPlace(int clipId) const;
+    bool                   saveOpenFileInPlace(int clipId);
+
+    /** What closing a Waveform file with unsaved changes does. */
+    enum class CloseChoice
+    {
+        cancel,
+        saveAndClose,
+        discard,
+    };
+
+    /** Asks about closing @p what, which has unsaved changes, and calls back
+        with the answer; @p canSave is whether Save and Close is offered. A
+        dialog in the app; the app tests answer it themselves. */
+    std::function<void(const juce::String& what, bool canSave, std::function<void(CloseChoice)>)> askToCloseModified_;
     bool                   keepBeforeOverwriting(const juce::File& target);
     bool                   isWaveformFileModified(const model::Track& track) const;
     void                   noteWaveformFileSaved(int trackId);

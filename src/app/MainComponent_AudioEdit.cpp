@@ -454,6 +454,56 @@ bool MainComponent::relocateAudioFile(const juce::File& from, const juce::File& 
     return true;
 }
 
+/** Open Files' Close: a Waveform file with unsaved changes asks first -
+    closing it can be undone, but a change only noticed later is easily lost
+    under the edits made since. */
+void MainComponent::closeOpenFile(int clipId)
+{
+    const auto& song  = history_.current();
+    const auto  where = app::OpenFiles::locate(song, clipId);
+    if (! where.isValid() || ! song.tracks[(size_t) where.track].waveformOnly
+        || ! isWaveformFileModified(song.tracks[(size_t) where.track]) || ! askToCloseModified_)
+    {
+        closeOpenFileNow(clipId);
+        return;
+    }
+
+    const auto name = juce::File(juce::String::fromUTF8(song.tracks[(size_t) where.track].clips[(size_t) where.clip].audioFile.c_str()));
+    const auto what = juce::String(song.tracks[(size_t) where.track].name.empty()
+                                       ? name.getFileNameWithoutExtension()
+                                       : juce::String::fromUTF8(song.tracks[(size_t) where.track].name.c_str()));
+    askToCloseModified_(what, canSaveOpenFileInPlace(clipId), [this, clipId](CloseChoice choice)
+    {
+        if (choice == CloseChoice::cancel)
+            return;
+        if (choice == CloseChoice::saveAndClose && ! saveOpenFileInPlace(clipId))
+            return; // the save said why; the file stays open
+        closeOpenFileNow(clipId);
+    });
+}
+
+/** Close All: asks once if any Waveform file has unsaved changes. */
+void MainComponent::closeAllOpenFiles()
+{
+    int modified = 0;
+    for (const auto& track : history_.current().tracks)
+        if (track.waveformOnly && isWaveformFileModified(track))
+            ++modified;
+
+    if (modified == 0 || ! askToCloseModified_)
+    {
+        closeAllOpenFilesNow();
+        return;
+    }
+
+    askToCloseModified_(juce::String(modified) + (modified == 1 ? " file" : " files"), false,
+                        [this](CloseChoice choice)
+    {
+        if (choice == CloseChoice::discard)
+            closeAllOpenFilesNow();
+    });
+}
+
 /** Puts a copy of a Waveform file's clip on a new track in Multitrack, at
     Multitrack's playhead, and shows it there. The Waveform file stays open:
     the arrangement plays its own copy, as Audition's sessions reference
@@ -548,7 +598,7 @@ void MainComponent::exportOpenFile()
     });
 }
 
-void MainComponent::closeOpenFile(int clipId)
+void MainComponent::closeOpenFileNow(int clipId)
 {
     const auto* showing = selectedAudioClip();
     const bool  wasShowing = showing != nullptr && showing->id == clipId;
@@ -594,7 +644,7 @@ void MainComponent::closeOpenFile(int clipId)
     selectTrackAndClip(selectedTrackIndex_, -1);
 }
 
-void MainComponent::closeAllOpenFiles()
+void MainComponent::closeAllOpenFilesNow()
 {
     // Every Waveform file goes, in one undo step; clips in Multitrack only
     // leave the list.

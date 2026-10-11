@@ -114,6 +114,29 @@ void MainComponent::saveOpenFile(bool askWhere)
     });
 }
 
+/** Whether the Waveform file @p clipId can be saved back where it came from,
+    with no file to choose. */
+bool MainComponent::canSaveOpenFileInPlace(int clipId) const
+{
+    const auto where = app::OpenFiles::locate(history_.current(), clipId);
+    if (! where.isValid())
+        return false;
+    const auto& track = history_.current().tracks[(size_t) where.track];
+    const juce::File source(juce::String::fromUTF8(track.waveformSource.c_str()));
+    return track.waveformOnly && source != juce::File{} && canSaveInPlace(source);
+}
+
+/** Saves the Waveform file @p clipId back where it came from, showing it
+    first: saving writes the file showing in the editor. */
+bool MainComponent::saveOpenFileInPlace(int clipId)
+{
+    if (! canSaveOpenFileInPlace(clipId))
+        return false;
+    showOpenFile(clipId);
+    const auto& track = history_.current().tracks[(size_t) selectedTrackIndex_];
+    return writeOpenFileTo(juce::File(juce::String::fromUTF8(track.waveformSource.c_str())));
+}
+
 /** Writes the open file's audio as it now sounds over @p target, and makes
     the clip play @p target from then on: its window at the start of it and
     its gain in it, so nothing is applied twice. Through a temporary file,
