@@ -17,6 +17,16 @@ void MainComponent::setTimeSelection(const model::TimeSelection& selectionAsMade
     auto selection     = selectionAsMade;
     selection.trackIds = model::groupedit::withGroupMembers(history_.current(), selection.trackIds);
 
+    // Never a file open only in the Waveform editor: it has no lane here, so
+    // a selection can't mean it - however it was made (a drag across the
+    // lanes either side of where it sits, a region marker, a script).
+    const auto& songTracks = history_.current().tracks;
+    std::erase_if(selection.trackIds, [&songTracks](int id)
+    {
+        return std::any_of(songTracks.begin(), songTracks.end(),
+                           [id](const model::Track& t) { return t.id == id && t.waveformOnly; });
+    });
+
     timeSelection_ = selection;
     arrangementView_.setTimeSelection(selection);
 
@@ -153,8 +163,16 @@ bool MainComponent::pasteAtTimeSelection()
 void MainComponent::setRazorAreas(const model::RazorAreas& areasAsMade)
 {
     // Repeated across the edit group of each area's track.
-    const auto areas = model::groupedit::withGroupAreas(history_.current(), areasAsMade);
-    razorAreas_      = areas;
+    auto areas = model::groupedit::withGroupAreas(history_.current(), areasAsMade);
+
+    // None on a file open only in the Waveform editor, as for a time selection.
+    const auto& tracks = history_.current().tracks;
+    std::erase_if(areas, [&tracks](const model::RazorArea& area)
+    {
+        return std::any_of(tracks.begin(), tracks.end(),
+                           [&area](const model::Track& t) { return t.id == area.trackId && t.waveformOnly; });
+    });
+    razorAreas_ = areas;
     arrangementView_.setRazorAreas(areas);
 
     if (areas.empty())

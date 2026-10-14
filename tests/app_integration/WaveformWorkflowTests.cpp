@@ -447,3 +447,62 @@ TEST_CASE("Save writes over a long file the engine is streaming, unedited but fo
     REQUIRE(T::selectedClip(*app)->gainDb == 0.0f);                                            // and not applied twice
     REQUIRE_FALSE(T::modified(*app, *waveformTrack(*app)));
 }
+
+TEST_CASE("A long file open in the Waveform editor doesn't lengthen the song", "[app][waveform]")
+{
+    // The song ends where its arrangement does: that's what an export of the
+    // whole song renders, where play stops, and what Fit fits. A file open
+    // only in the Waveform editor isn't part of it, however long it is.
+    AppFixture app;
+    T::open(*app, app.writeTone("song", 2.0));
+    const double songEnd = T::songEndBeats(*app);
+    const double viewEnd = T::arrangement(*app).arrangedEndBeats();
+    REQUIRE(songEnd > 0.0);
+
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    T::open(*app, app.writeTone("long take", 30.0));
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+
+    REQUIRE(T::songEndBeats(*app) == songEnd);
+    REQUIRE(T::arrangement(*app).arrangedEndBeats() == viewEnd);
+}
+
+TEST_CASE("A Multitrack time selection never takes in a file open in the Waveform editor", "[app][waveform]")
+{
+    // Tracks in document order: a Multitrack one, the Waveform file, another
+    // Multitrack one - so the Waveform file sits between two lanes that a
+    // drag, a region marker or a script can select across.
+    AppFixture app;
+    T::open(*app, app.writeTone("first", 2.0));
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    T::open(*app, app.writeTone("take", 2.0));
+    const auto waveformClip = waveformTrack(*app)->clips.front();
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    T::open(*app, app.writeTone("second", 2.0));
+
+    model::TimeSelection everything { 0.0, 2.0, {} };
+    for (const auto& track : T::history(*app).current().tracks)
+        everything.trackIds.push_back(track.id);
+    T::setTimeSelection(*app, everything);
+    REQUIRE(T::run(*app, commands::deleteAudio));
+
+    REQUIRE(waveformTrack(*app)->clips.size() == 1);
+    REQUIRE(waveformTrack(*app)->clips.front() == waveformClip);
+}
+
+TEST_CASE("Moving between tracks in Multitrack steps over files open in the Waveform editor", "[app][waveform][keys]")
+{
+    AppFixture app;
+    const int first = 0; // the new project's own track
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    T::open(*app, app.writeTone("take", 1.0)); // second in the document, hidden in Multitrack
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    T::open(*app, app.writeTone("song", 1.0)); // third
+    const int third = T::selectedTrack(*app);
+    REQUIRE(T::history(*app).current().tracks[1].waveformOnly);
+
+    T::selectAdjacentTrack(*app, -1);
+    REQUIRE(T::selectedTrack(*app) == first);
+    T::selectAdjacentTrack(*app, +1);
+    REQUIRE(T::selectedTrack(*app) == third);
+}

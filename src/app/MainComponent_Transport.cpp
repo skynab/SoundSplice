@@ -410,8 +410,10 @@ void MainComponent::followFilePlayback()
 double MainComponent::songEndBeats() const
 {
     double end = 0.0;
+    // The arrangement's: a file open only in the Waveform editor isn't in it.
     for (const auto& track : history_.current().tracks)
-        for (const auto& clip : track.clips)
+        if (! track.waveformOnly)
+            for (const auto& clip : track.clips)
             end = juce::jmax(end, clip.startBeats + clip.lengthBeats);
     return end;
 }

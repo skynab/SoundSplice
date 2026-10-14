@@ -76,7 +76,21 @@ void MainComponent::selectAdjacentTrack(int delta)
 {
     if (trackCount() == 0)
         return;
-    const int index = juce::jlimit(0, trackCount() - 1, selectedTrackIndex_ + delta);
+
+    // The next track along that has a lane: in Multitrack, files open only in
+    // the Waveform editor are stepped over, as they aren't shown.
+    const auto& tracks = history_.current().tracks;
+    const auto  shown  = [&](int i) { return ! tracks[(size_t) i].waveformOnly || ! arrangementSelectionApplies(); };
+    const int step  = delta > 0 ? 1 : -1;
+    int       index = juce::jlimit(0, trackCount() - 1, selectedTrackIndex_);
+    for (int moved = 0, i = index + step; i >= 0 && i < trackCount() && moved < std::abs(delta); i += step)
+        if (shown(i))
+        {
+            index = i;
+            ++moved;
+        }
+    if (index == selectedTrackIndex_ && ! shown(index))
+        return;
     selectTrackAndRefreshAll(index);
     announce(describeTrack(index));
 }

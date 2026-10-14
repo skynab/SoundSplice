@@ -2340,8 +2340,9 @@ private:
         double       endBeat = kMinimumBars * qpb;
 
         for (const auto& track : song_.tracks)
-            for (const auto& clip : track.clips)
-                endBeat = std::max(endBeat, clip.startBeats + clip.lengthBeats);
+            if (! track.waveformOnly) // not on this timeline
+                for (const auto& clip : track.clips)
+                    endBeat = std::max(endBeat, clip.startBeats + clip.lengthBeats);
 
         return endBeat + 4.0 * qpb;
     }
@@ -2693,8 +2694,9 @@ private:
     {
         double end = 0.0;
         for (const auto& track : song_.tracks)
-            for (const auto& clip : track.clips)
-                end = std::max(end, clip.startBeats + clip.lengthBeats);
+            if (! track.waveformOnly) // not on this timeline
+                for (const auto& clip : track.clips)
+                    end = std::max(end, clip.startBeats + clip.lengthBeats);
         return end > 0.0 ? end : totalBeats();
     }
 
