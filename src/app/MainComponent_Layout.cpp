@@ -209,7 +209,7 @@ void MainComponent::setUpZoomControls(juce::Component& parent, ZoomControl& zoom
 {
     // Zoom is multiplicative, so the slider is logarithmic: each doubling is
     // the same distance along it, and x1 sits in the middle of this range.
-    zoom.setTooltips(withShortcut("Zoom in", keys::zoomIn) + " - or Ctrl+scroll over the timeline",
+    zoom.setTooltips(withShortcut("Zoom in", keys::zoomIn) + " - or scroll over the timeline (Ctrl+scroll moves through the tracks)",
                      withShortcut("Zoom out", keys::zoomOut), "Fit the whole arrangement in view");
     zoom.onZoomTo  = [onZoom, minZoom, maxZoom](double position)
     {

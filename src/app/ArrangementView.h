@@ -97,10 +97,14 @@ public:
         repaint();
     }
 
-    /** Ctrl (Cmd on a Mac) with the wheel over the timeline: zoom by
-        @p notches (up is in) about content x @p anchorX. A plain wheel
-        scrolls the viewport, as it does everywhere. */
+    /** The wheel over the timeline zooms, as it does over the Audio pane's
+        waveform: by @p notches (up is in) about content x @p anchorX.
+        Over the track headers it scrolls through the tracks instead, as it
+        does with Ctrl (Cmd on a Mac) held anywhere - reported here, since a
+        juce::Viewport ignores the wheel with Ctrl down; and Shift, or a
+        sideways swipe, scrolls along the timeline (the viewport's own). */
     std::function<void(float notches, float anchorX)> onZoomWheel;
+    std::function<void(float deltaY)>                 onScrollTracksWheel;
 
     /** Fired when a drag along the ruler starts moving, and when it's let go:
         the owner plays while the ruler is scrubbed, so what's under the mouse
@@ -1964,12 +1968,22 @@ private:
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {
-        if (e.mods.isCommandDown() && onZoomWheel && std::abs(wheel.deltaY) > 1.0e-6f)
+        const bool upDown = std::abs(wheel.deltaY) > 1.0e-6f && std::abs(wheel.deltaY) >= std::abs(wheel.deltaX);
+        const float notches = wheel.deltaY * (wheel.isReversed ? -1.0f : 1.0f);
+
+        if (upDown && e.mods.isCommandDown() && onScrollTracksWheel)
         {
-            onZoomWheel(wheel.deltaY * (wheel.isReversed ? -1.0f : 1.0f), e.position.x);
+            onScrollTracksWheel(notches);
             return;
         }
-        Component::mouseWheelMove(e, wheel);
+
+        const bool overTimeline = e.position.x >= geometry_.gutterWidth;
+        if (upDown && ! e.mods.isShiftDown() && ! e.mods.isCommandDown() && overTimeline && onZoomWheel)
+        {
+            onZoomWheel(notches, e.position.x);
+            return;
+        }
+        Component::mouseWheelMove(e, wheel); // the viewport: through the tracks, or along with Shift
     }
 
     void mouseMove(const juce::MouseEvent& e) override

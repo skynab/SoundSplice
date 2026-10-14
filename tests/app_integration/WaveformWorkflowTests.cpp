@@ -403,7 +403,7 @@ TEST_CASE("The Tracks zoom control zooms in, out and to fit", "[app][zoom]")
     REQUIRE(zoom.position() < 1.0);
 }
 
-TEST_CASE("Ctrl+scroll zooms the timeline about the mouse", "[app][zoom]")
+TEST_CASE("Scrolling zooms the timeline about the mouse", "[app][zoom]")
 {
     AppFixture app;
     T::open(*app, app.writeTone("song", 8.0));
@@ -505,4 +505,20 @@ TEST_CASE("Moving between tracks in Multitrack steps over files open in the Wave
     REQUIRE(T::selectedTrack(*app) == first);
     T::selectAdjacentTrack(*app, +1);
     REQUIRE(T::selectedTrack(*app) == third);
+}
+
+TEST_CASE("Ctrl+scroll moves through the tracks", "[app][zoom]")
+{
+    AppFixture app;
+    for (int i = 0; i < 12; ++i) // more than the view holds
+        T::open(*app, app.writeTone("song " + juce::String(i), 1.0));
+    auto& view     = T::arrangement(*app);
+    auto& viewport = T::tracksViewport(*app);
+    viewport.setViewPosition(viewport.getViewPositionX(), 0);
+    REQUIRE(view.getHeight() > viewport.getViewHeight());
+
+    const float zoom = view.zoom();
+    view.onScrollTracksWheel(-1.0f); // a notch down
+    REQUIRE(viewport.getViewPositionY() > 0);
+    REQUIRE(view.zoom() == zoom);
 }

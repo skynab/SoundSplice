@@ -960,3 +960,47 @@ TEST_CASE("A file dragged over the timeline shows which track it will land on", 
         REQUIRE(landed == -1);
     }
 }
+
+TEST_CASE("The wheel zooms over the timeline and scrolls through the tracks over their headers", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = viewWith(3);
+
+    int   zooms = 0, trackScrolls = 0;
+    float anchor = -1.0f;
+    view->onZoomWheel         = [&](float, float x) { ++zooms; anchor = x; };
+    view->onScrollTracksWheel = [&](float) { ++trackScrolls; };
+
+    juce::MouseWheelDetails wheel;
+    wheel.deltaX = 0.0f;
+    wheel.deltaY = 0.25f;
+    wheel.isReversed = wheel.isSmooth = wheel.isInertial = false;
+
+    const auto event = [&](float x, juce::ModifierKeys mods)
+    {
+        const juce::Point<float> at { x, view->rulerHeightForTesting() + 10.0f };
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now    = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, at, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, view.get(), view.get(), now, at, now, 1, false);
+    };
+    const float timeline = view->gutterWidthForTesting() + 200.0f;
+    const float headers  = view->gutterWidthForTesting() * 0.5f;
+    auto& component = static_cast<juce::Component&>(*view);
+
+    component.mouseWheelMove(event(timeline, {}), wheel);
+    REQUIRE(zooms == 1);
+    REQUIRE(anchor == timeline);
+
+    component.mouseWheelMove(event(headers, {}), wheel); // the viewport's: through the tracks
+    component.mouseWheelMove(event(timeline, juce::ModifierKeys::shiftModifier), wheel); // along the timeline
+    REQUIRE(zooms == 1);
+
+    component.mouseWheelMove(event(timeline, juce::ModifierKeys::commandModifier), wheel);
+    REQUIRE(trackScrolls == 1);
+    REQUIRE(zooms == 1);
+
+    wheel.deltaY = 0.0f;
+    wheel.deltaX = 0.25f; // a sideways swipe
+    component.mouseWheelMove(event(timeline, {}), wheel);
+    REQUIRE(zooms == 1);
+}

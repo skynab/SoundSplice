@@ -443,7 +443,16 @@ MainComponent::MainComponent(bool headless)
 
     arrangeTab_.onResized = [this] { layoutArrangeTab(); };
 
-    // Ctrl+scroll zooms about the mouse: the beat under it stays under it,
+    // Ctrl+scroll goes through the tracks, which plain scroll no longer does
+    // over the timeline.
+    arrangementView_.onScrollTracksWheel = [this](float notches)
+    {
+        const int by = juce::roundToInt(-notches * 256.0f); // a notch is about a lane
+        arrangementViewport_.setViewPosition(arrangementViewport_.getViewPositionX(),
+                                             juce::jmax(0, arrangementViewport_.getViewPositionY() + by));
+    };
+
+    // Scrolling zooms about the mouse: the beat under it stays under it,
     // so zooming in on something doesn't push it out of view.
     arrangementView_.onZoomWheel = [this](float notches, float anchorX)
     {
