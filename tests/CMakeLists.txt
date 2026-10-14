@@ -252,6 +252,7 @@ if (SOUNDSPLICE_BUILD_APP)
   add_executable(soundsplice_app_tests
     app_integration/AppFixture.cpp
     app_integration/WaveformWorkflowTests.cpp
+    app_integration/ProjectSaveTests.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)

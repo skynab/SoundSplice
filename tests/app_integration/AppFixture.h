@@ -45,6 +45,9 @@ struct MainComponentTestAccess
     using CloseChoice = MainComponent::CloseChoice;
 
     static void setGainDb(MainComponent& m, float db)            { m.setSelectedClipGainDb(db); }
+    static bool saveProjectTo(MainComponent& m, const juce::File& f) { return m.writeProjectTo(f); }
+    static void setProjectFile(MainComponent& m, const juce::File& f) { m.projectFile_ = f; }
+    static void syncEngine(MainComponent& m)                     { m.syncEngineTracks(); }
     static auto& tracksZoom(MainComponent& m)                    { return m.zoomControl_; }
     static auto& tracksViewport(MainComponent& m)                { return m.arrangementViewport_; }
 

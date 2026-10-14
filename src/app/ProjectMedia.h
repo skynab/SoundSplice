@@ -56,20 +56,37 @@ inline std::string pathOf(const juce::File& file)
     return file.getFullPathName().toStdString();
 }
 
-/** Calls @p fn with every audio clip's path in @p song, and every
-    convolution reverb's impulse response:
+/** Calls @p fn with every audio clip's path in @p song - every take of it
+    too, not only the one playing - and every convolution reverb's impulse
+    response, on a track, a clip or the master:
     `std::string&` for a mutable song, `const std::string&` for a const one.
     A response counts as the project's audio, so one kept in the project's
     folder is stored relative to it and never swept away as unused; one the
-    user keeps elsewhere is left there, as an imported clip's file is. */
+    user keeps elsewhere is left there, as an imported clip's file is.
+
+    A take that isn't playing is as much the project's as one that is: it
+    once went unvisited here, so saving left it out of the project's folder
+    and then moved it to the trash as unused. The playing take's path is
+    the clip's own (model/Takes.h), visited twice; each visit makes the same
+    change, so they stay the same. */
 template <typename SongType, typename Fn>
 void forEachAudioPath(SongType& song, Fn&& fn)
 {
     for (auto& track : song.tracks)
     {
         for (auto& clip : track.clips)
+        {
             if (! clip.audioFile.empty())
                 fn(clip.audioFile);
+
+            for (auto& take : clip.takes)
+                if (! take.audioFile.empty())
+                    fn(take.audioFile);
+
+            for (auto& effect : clip.effects)
+                if (! effect.convolution.irFile.empty())
+                    fn(effect.convolution.irFile);
+        }
 
         for (auto& effect : track.effectChain)
             if (! effect.convolution.irFile.empty())

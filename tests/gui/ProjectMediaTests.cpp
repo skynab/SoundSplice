@@ -255,3 +255,20 @@ TEST_CASE("A reverb's impulse response in the project's folder moves with it", "
     REQUIRE(media::fileFromPath(moved.tracks[0].effectChain[0].convolution.irFile)
             == there.getChildFile("Impulses/church.wav"));
 }
+
+TEST_CASE("Every take's file and a clip's own reverb response are the project's audio", "[gui][projectmedia]")
+{
+    model::Song song;
+    auto& track = model::addTrack(song, model::TrackType::Audio, "Take");
+    model::Clip clip;
+    clip.audioFile = "a.wav";
+    clip.takes     = { { "a.wav", 0.0, "Take 1" }, { "b.wav", 0.0, "Take 2" } };
+    model::EffectSlot reverb;
+    reverb.convolution.irFile = "room.wav";
+    clip.effects.push_back(reverb);
+    track.clips.push_back(clip);
+
+    std::set<std::string> seen;
+    media::forEachAudioPath(song, [&seen](const std::string& path) { seen.insert(path); });
+    REQUIRE(seen == std::set<std::string> { "a.wav", "b.wav", "room.wav" });
+}
