@@ -12,9 +12,10 @@ Legend: ✅ have · 🟡 partial · ⬜ missing · 🔁 removed on purpose (deci
 
 ---
 
-## 1. Where SoundSplice stands
+## 1. Where SoundSplice stood
 
-What already exists, so the plan doesn't rebuild it:
+What existed when this plan was written, kept as its starting point. It's long out of date: the phases
+below, with their ✅ marks, say what exists now.
 
 | Area | Today |
 | --- | --- |
@@ -31,7 +32,8 @@ What already exists, so the plan doesn't rebuild it:
 
 ### Architectural limits that block parity
 
-These come up again and again below, so they go first (Phase 0):
+These came up again and again below, so they went first. Phase 0 has since resolved all six - see its
+table (0.1-0.7) for how; they're kept here for the reasoning:
 
 1. **Time is measured in beats.** `Clip::startBeats` and `lengthBeats` are musical time. An audio
    editor works in seconds and samples; beats should be a display and snap option, not the storage
