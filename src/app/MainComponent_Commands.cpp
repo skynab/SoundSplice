@@ -60,6 +60,10 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             info.setActive(hasUnsavedChanges() || projectFile_ == juce::File{});
             break;
 
+        case commands::exportTranscript:
+            info.setActive(! model::textedit::wordsOn(history_.current(), selectedTrackIndex_).empty());
+            break;
+
         case commands::followSystemOutput:
             info.setTicked(followSystemOutput_);
             break;
@@ -470,6 +474,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::whereAmI:         announceWhereAmI(); break;
         case commands::projectInfo:      showProjectInfo(); break;
         case commands::exportCdImage:    exportCdImage(); break;
+        case commands::exportTranscript: exportTranscript(); break;
         case commands::renderQueue:      showRenderQueue(); break;
         case commands::loadReference:    loadReferenceTrack(); break;
         case commands::compareReference: setReferenceComparing(engine_.reference().mode() == engine::ReferenceAB::Off); break;
@@ -896,6 +901,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         add(commands::importRawData);
         add(commands::exportAudio);
         add(commands::exportCdImage);
+        add(commands::exportTranscript);
         add(commands::renderQueue);
         add(commands::batchProcess);
         menu.addSeparator();

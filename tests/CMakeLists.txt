@@ -78,6 +78,7 @@ add_executable(soundsplice_tests
   engine/DeliverySpecTests.cpp
   model/SongDiffTests.cpp
   model/TextEditTests.cpp
+  model/TranscriptExportTests.cpp
   engine/ReferenceABTests.cpp
   model/EssentialSoundTests.cpp
   model/EffectParamsTests.cpp
@@ -253,6 +254,7 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/AppFixture.cpp
     app_integration/WaveformWorkflowTests.cpp
     app_integration/ProjectSaveTests.cpp
+    app_integration/TranscriptExportTests.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)

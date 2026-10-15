@@ -52,6 +52,16 @@ struct MainComponentTestAccess
     static void selectAdjacentTrack(MainComponent& m, int delta) { m.selectAdjacentTrack(delta); }
     static auto& tracksZoom(MainComponent& m)                    { return m.zoomControl_; }
     static auto& tracksViewport(MainComponent& m)                { return m.arrangementViewport_; }
+    static void selectTrack(MainComponent& m, int index)         { m.selectTrack(index); }
+    static bool writeTranscript(MainComponent& m, const juce::File& f) { return m.writeTranscriptTo(f); }
+
+    /** Whether the menus and keys would offer command @p id now. */
+    static bool active(MainComponent& m, int id)
+    {
+        juce::ApplicationCommandInfo info(id);
+        m.getCommandInfo(id, info);
+        return (info.flags & juce::ApplicationCommandInfo::isDisabled) == 0;
+    }
 
     /** A key pressed with the app focused, as the keyboard does it: through
         the key mappings, to the first command that's enabled for it. The

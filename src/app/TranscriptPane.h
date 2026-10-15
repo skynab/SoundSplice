@@ -33,6 +33,7 @@ public:
     std::function<void(double seconds)>                               onSeek;
     std::function<void(const std::vector<std::pair<double, double>>&)> onDelete; // timeline seconds
     std::function<void()>                                              onTranscribe;
+    std::function<void()>                                              onExport;
 
     /** Pauses shorter than this aren't shown; Find Long Pauses keeps this much
         of each one it finds. */
@@ -49,10 +50,12 @@ public:
         fillersButton_.onClick    = [this] { selectWhere([](const Token& t) { return t.filler; }, "filler words"); };
         pausesButton_.onClick     = [this] { selectWhere([](const Token& t) { return t.pause; }, "long pauses"); };
         deleteButton_.onClick     = [this] { deleteSelected(); };
+        exportButton_.onClick     = [this] { if (onExport) onExport(); };
         transcribeButton_.setTooltip("Transcribe the selected track's audio with the model chosen in Preferences > Folders");
         fillersButton_.setTooltip("Select every um, uh and erm, to look over before Delete takes them out");
         pausesButton_.setTooltip("Select every pause over a second; Delete shortens each to under half a second");
-        for (auto* button : { &transcribeButton_, &fillersButton_, &pausesButton_, &deleteButton_ })
+        exportButton_.setTooltip("Write the transcript as captions (.srt, .vtt) or as text with times (.txt)");
+        for (auto* button : { &transcribeButton_, &fillersButton_, &pausesButton_, &deleteButton_, &exportButton_ })
             addAndMakeVisible(*button);
         status_.setColour(juce::Label::textColourId, theme::colour(*this, theme::textMutedId));
         addAndMakeVisible(status_);
@@ -131,6 +134,7 @@ public:
         pausesButton_.setBounds(top.removeFromLeft(130).reduced(0, 2));
         top.removeFromLeft(6);
         deleteButton_.setBounds(top.removeFromLeft(80).reduced(0, 2));
+        exportButton_.setBounds(top.removeFromRight(80).reduced(0, 2));
         area.removeFromTop(4);
         status_.setBounds(area.removeFromBottom(20));
         viewport_.setBounds(area);
@@ -355,7 +359,8 @@ private:
     Text               text_;
     juce::Viewport     viewport_;
     juce::TextButton   transcribeButton_ { "Transcribe" }, fillersButton_ { "Find Fillers" },
-                       pausesButton_ { "Find Long Pauses" }, deleteButton_ { "Delete" };
+                       pausesButton_ { "Find Long Pauses" }, deleteButton_ { "Delete" },
+                       exportButton_ { "Export..." };
     juce::Label        status_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TranscriptPane)

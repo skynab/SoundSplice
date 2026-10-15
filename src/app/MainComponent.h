@@ -248,6 +248,8 @@ private:
     void                   transcribeSelectedTrack();
     void                   deleteTranscriptRanges(const std::vector<std::pair<double, double>>& ranges);
     void                   chooseTranscriptionModel();
+    void                   exportTranscript();
+    bool                   writeTranscriptTo(const juce::File& file);
     /** A dialog remembering its fields in settings_ (see FormDialog.h);
         previewedDialog's has a Preview strip as well. */
     FormDialog             dialog(const juce::String& title, const juce::String& message = {});

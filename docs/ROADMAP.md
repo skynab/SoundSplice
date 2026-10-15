@@ -338,7 +338,9 @@ voice, podcast and restoration work:
    does this through OpenVINO; bundling it makes it one click): whisper.cpp 1.9.4 (MIT, `cmake/whisper.cmake`),
    CPU only, a model the user picks in Preferences (Get Models opens where they come from); Analyze > Transcribe
    Track keeps each clip's words in file time, so trims and splits keep them on their audio
-   (`src/engine/Transcriber.cpp`)
+   (`src/engine/Transcriber.cpp`). File > Export Transcript (or the Transcript pane's Export) writes it as
+   SubRip or WebVTT captions - two lines of 42 characters, six seconds at most, a caption per sentence - or as
+   plain text with a time at each paragraph (`src/model/TranscriptExport.h`)
 2. ✅ **Edit audio by editing text**: delete words in the transcript to cut the audio, with automatic
    micro-crossfades and room-tone fill. Descript does this; no open desktop editor does: the Transcript pane
    shows the track's words as text; selecting them and Delete cuts that track and closes the gap, crossfading

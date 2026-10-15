@@ -758,6 +758,7 @@ MainComponent::MainComponent(bool headless)
     transcriptPane_.onSeek       = [this](double seconds) { seekToBeat(model::clockFor(history_.current()).beatAt(seconds)); };
     transcriptPane_.onDelete     = [this](const std::vector<std::pair<double, double>>& ranges) { deleteTranscriptRanges(ranges); };
     transcriptPane_.onTranscribe = [this] { transcribeSelectedTrack(); };
+    transcriptPane_.onExport     = [this] { exportTranscript(); };
     historyPane_.onGoTo = [this](int step)
     {
         history_.jumpTo(step);

@@ -3,6 +3,7 @@
 #include "engine/DeliverySpec.h"
 #include "engine/Transcriber.h"
 #include "model/TextEdit.h"
+#include "model/TranscriptExport.h"
 #include "ExportNaming.h"
 #include "ExportPlan.h"
 #include "RenderReport.h"
@@ -1684,6 +1685,50 @@ void MainComponent::deleteTranscriptRanges(const std::vector<std::pair<double, d
     refreshTranscriptPane(true);
     showStatus("Cut " + juce::String(cuts) + (cuts == 1 ? " stretch, " : " stretches, ") + juce::String(removed, 1)
                + " s - Undo puts them back");
+}
+
+/** Export Transcript: the selected track's words as captions or text, the
+    format chosen by the file's extension (model/TranscriptExport.h). */
+void MainComponent::exportTranscript()
+{
+    const auto& song = history_.current();
+    if (model::textedit::wordsOn(song, selectedTrackIndex_).empty())
+    {
+        showError("Transcribe a track first: Analyze > Transcribe Track");
+        return;
+    }
+
+    const auto name = juce::File::createLegalFileName(juce::String::fromUTF8(song.tracks[(size_t) selectedTrackIndex_].name.c_str()));
+    const auto start = (projectFile_ != juce::File{} ? projectFile_.getParentDirectory()
+                                                     : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory))
+                           .getChildFile((name.isEmpty() ? juce::String("Transcript") : name) + ".srt");
+    chooser_ = std::make_unique<juce::FileChooser>("Export Transcript (.srt or .vtt captions, or .txt)", start, "*.srt;*.vtt;*.txt");
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this](const juce::FileChooser& fc)
+    {
+        auto file = fc.getResult();
+        if (file == juce::File{})
+            return;
+        if (! file.hasFileExtension("srt;vtt;txt"))
+            file = file.withFileExtension("srt");
+        if (writeTranscriptTo(file))
+            showStatus("Exported the transcript to " + file.getFileName());
+        else
+            showError("Could not write " + file.getFileName());
+    });
+}
+
+/** Writes the selected track's transcript to @p file, in the format its
+    extension names. False if there's nothing to write or it can't be. */
+bool MainComponent::writeTranscriptTo(const juce::File& file)
+{
+    const auto words = model::textedit::wordsOn(history_.current(), selectedTrackIndex_);
+    if (words.empty())
+        return false;
+    namespace tx = model::transcriptexport;
+    const auto text = tx::write(words, tx::formatForExtension(file.getFileExtension().toStdString()));
+    return file.replaceWithText(juce::String::fromUTF8(text.c_str()), false, false, "\n");
 }
 
 /** Preferences' Transcription model: a whisper.cpp ggml file. */
