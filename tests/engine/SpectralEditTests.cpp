@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
 using namespace soundsplice::engine;
@@ -231,4 +232,58 @@ TEST_CASE("A masked spectral delete removes only what the mask covers", "[spectr
     REQUIRE(spectral::scaleMask(untouched, 0, 48000, kRate, 0.0f, [](double, double) { return 0.0f; }));
     for (size_t i = 0; i < samples.size(); i += 97)
         REQUIRE_THAT(untouched[i], WithinAbs(samples[i], 1e-5));
+}
+
+TEST_CASE("Spectral repair carries a held note on through the gap, in step with itself", "[engine][spectral]")
+{
+    // The 5 kHz note at 0.2 over the 1 kHz background, and a clunk at the
+    // same pitch but out of step with it. Repaired, the gap should be the
+    // note as it would have gone on - not merely the right level.
+    std::vector<float> clean(48000), audio(48000);
+    for (int n = 0; n < 48000; ++n)
+    {
+        const double note = 0.2 * std::sin(2.0 * kPi * 5000.0 * n / kRate) + 0.3 * std::sin(2.0 * kPi * 1000.0 * n / kRate);
+        const double clunk = n >= 20000 && n < 28000 ? 0.8 * std::sin(2.0 * kPi * 5000.0 * n / kRate + 2.0) : 0.0;
+        clean[(size_t) n] = (float) note;
+        audio[(size_t) n] = (float) (note + clunk);
+    }
+
+    REQUIRE(spectral::healBand(audio, 19000, 29000, kRate, 4000.0, 6000.0, 8192));
+
+    double error = 0.0;
+    for (int i = 21000; i < 27000; ++i)
+    {
+        const double d = (double) audio[(size_t) i] - clean[(size_t) i];
+        error += d * d;
+    }
+    const double errorRms = std::sqrt(error / 6000.0);
+    REQUIRE(errorRms < 0.1 * 0.2 / std::sqrt(2.0)); // 20 dB under the note
+}
+
+TEST_CASE("Spectral repair fills noise with more of the same, at the same level", "[engine][spectral]")
+{
+    // Steady noise (0.1 RMS) with a loud whistle across the middle.
+    std::vector<float> audio(48000);
+    std::uint32_t      state = 12345u;
+    for (int n = 0; n < 48000; ++n)
+    {
+        state = state * 1664525u + 1013904223u;
+        const double noise   = ((double) state / 4294967296.0 * 2.0 - 1.0) * 0.1 * std::sqrt(3.0);
+        const double whistle = n >= 20000 && n < 28000 ? 0.8 * std::sin(2.0 * kPi * 5000.0 * n / kRate) : 0.0;
+        audio[(size_t) n] = (float) (noise + whistle);
+    }
+
+    REQUIRE(spectral::healBand(audio, 19000, 29000, kRate, 0.0, 24000.0, 8192));
+
+    REQUIRE(levelAt(audio, 21000, 27000, 5000.0) < 0.02);
+
+    auto rms = [&audio](int from, int to)
+    {
+        double sum = 0.0;
+        for (int i = from; i < to; ++i)
+            sum += (double) audio[(size_t) i] * audio[(size_t) i];
+        return std::sqrt(sum / (to - from));
+    };
+    const double gapDb = 20.0 * std::log10(rms(21000, 27000) / rms(0, 18000));
+    REQUIRE_THAT(gapDb, WithinAbs(0.0, 1.0));
 }
