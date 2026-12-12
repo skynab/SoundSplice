@@ -31,6 +31,11 @@ namespace soundsplice::app
     this needs no JUCE_MODAL_LOOPS_PERMITTED (which the app target does not
     define). Input to the rest of the UI is blocked while the message loop keeps
     running normally.
+
+    A headless app (the tests' harness, `SoundSplice --render`) runs jobs
+    without showing the window: there's nobody to see it, and on Linux with
+    no window manager showing one can end the process, as an X error that
+    Xlib exits on (setShowsWindow).
 */
 class OfflineRenderJob final : public juce::ThreadWithProgressWindow
 {
@@ -51,9 +56,16 @@ public:
         auto job = std::unique_ptr<OfflineRenderJob>(
             new OfflineRenderJob(title, std::move(work), std::move(onFinished)));
 
-        job->launchThread();
+        if (showsWindow())
+            job->launchThread();
+        else
+            job->launchWithoutWindow();
         return job;
     }
+
+    /** Whether jobs launched from now on show their window. MainComponent
+        turns it off when it's headless. */
+    static void setShowsWindow(bool shows) { showsWindow() = shows; }
 
     /** Background thread: true once the user has pressed Cancel, or the job is
         being stopped. Work should return promptly when this goes true. */
@@ -91,8 +103,38 @@ private:
     {
     }
 
+    static bool& showsWindow()
+    {
+        static bool shows = true;
+        return shows;
+    }
+
+    /** The thread alone, watched from the message thread as the window's
+        timer watches it: once it has stopped, threadComplete, never
+        cancelled, since there's no Cancel to press. */
+    void launchWithoutWindow()
+    {
+        startThread();
+        watcher_.job = this;
+        watcher_.startTimer(20);
+    }
+
+    struct Watcher final : juce::Timer
+    {
+        OfflineRenderJob* job = nullptr;
+
+        void timerCallback() override
+        {
+            if (job->isThreadRunning())
+                return;
+            stopTimer();
+            job->threadComplete(false);
+        }
+    };
+
     Work                       work_;
     std::function<void (bool)> onFinished_;
+    Watcher                    watcher_;
 };
 
 } // namespace soundsplice::app

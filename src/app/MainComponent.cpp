@@ -13,6 +13,7 @@ MainComponent::MainComponent(bool headless)
     : engine_(! headless), settings_(app::settingsFile(), makeSettingsOptions())
 {
     headless_ = headless;
+    app::OfflineRenderJob::setShowsWindow(! headless);
     initAutomationRecorder();
     menuBar_.setModel(this); // shown in the title strip (see setUpShell)
 
