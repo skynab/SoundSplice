@@ -302,10 +302,11 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
 
 - ✅ WAV/AIFF/FLAC/Ogg/MP3, mix or stems, dither · ✅ **Opus** (resampled to 48 kHz, 64-256 kbps) and
   **WavPack** (16/24/32-bit float, four compression levels), each written by its own BSD library with tags and
-  cover (`src/engine/AudioFormats.cpp`) · ✅ RF64 (JUCE's WAV writer switches to it past 4 GB) · 🟡 M4A/AAC: on Windows, by
-  the system's own AAC encoder (Media Foundation; 96-192 kbps; its writer can't tag, so the tags, cover and
-  chapters are put into the file's moov afterwards, `src/engine/Mp4Tags.h`) ✅,
-  not yet on macOS or Linux · ✅ **BW64** (ITU-R BS.2088, named .wav as it says: JUCE's WAV writer, BWF, iXML
+  cover (`src/engine/AudioFormats.cpp`) · ✅ RF64 (JUCE's WAV writer switches to it past 4 GB) · 🟡 M4A/AAC: by the system's
+  own AAC encoder, so nothing is bundled or licensed: Media Foundation on Windows ✅, Core Audio's ExtAudioFile
+  on macOS ✅ (96-192 kbps; neither writer tags, so the tags, cover and chapters are put into the file's moov
+  afterwards, `src/engine/Mp4Tags.h`); not on Linux, which has no system encoder and no BSD-licensed one to
+  bundle · ✅ **BW64** (ITU-R BS.2088, named .wav as it says: JUCE's WAV writer, BWF, iXML
   and INFO tags included, then its header made BW64's in place, `pcmcontainer::bw64Patches`; the container,
   without ADM metadata) and **Wave64** (16/24/32-bit float, any rate, no tags; `pcmcontainer::wave64Header`),
   each read back by the app's own readers (`src/engine/PcmContainers.h`), and saved in place from the
@@ -335,7 +336,7 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
 - ✅ Export selection only (Export Audio > Range) · ✅ CD image (CUE/BIN) from labels: File > Export CD Image, a
   track at each marker on CD frames, Red Book limits kept, CD-TEXT from Project Info (`src/engine/CdImage.h`)
 - ✅ Chapter markers for podcast files (MP3 CHAP, M4A chapters): markers become MP3 CHAP/CTOC chapters and
-  FLAC CHAPTERnnn comments, timed from each file's own start ✅ · M4A ✅ (where M4A is written, Windows):
+  FLAC CHAPTERnnn comments, timed from each file's own start ✅ · M4A ✅ (where M4A is written, Windows and macOS):
   each chapter twice, in Nero's chpl list (FFmpeg, VLC, most podcast apps) and a QuickTime chapter track of
   tx3g titles the audio track points to (Apple's players); the first chapter starts the file, since a chapter
   track covers all of it

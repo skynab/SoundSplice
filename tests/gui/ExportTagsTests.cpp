@@ -104,11 +104,11 @@ TEST_CASE("An MP3 export carries an ID3v2.4 tag with cover and chapters", "[gui]
     REQUIRE(decoded->lengthInSamples > 40000);
 }
 
+// Where the system has an AAC encoder to write M4A with: not Linux. (Not
+// a SKIP, which CTest counts as a failure.)
+#if JUCE_WINDOWS || JUCE_MAC
 TEST_CASE("An M4A export carries iTunes tags, a cover and chapters", "[gui][tags]")
 {
-   #if ! JUCE_WINDOWS
-    SKIP("M4A is written by Media Foundation, on Windows only");
-   #endif
     JuceFixture fixture;
     const juce::TemporaryFile coverFile(".png"), out(".m4a");
 
@@ -134,6 +134,7 @@ TEST_CASE("An M4A export carries iTunes tags, a cover and chapters", "[gui][tags
     CHECK(decoded->lengthInSamples > 40000);
     CHECK(decoded->numChannels == 2);
 }
+#endif
 
 TEST_CASE("A FLAC export carries Vorbis comments, chapters and a picture", "[gui][tags]")
 {

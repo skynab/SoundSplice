@@ -26,6 +26,10 @@
  #pragma comment(lib, "ole32.lib")
 #endif
 
+#if JUCE_MAC
+ #include <AudioToolbox/AudioToolbox.h> // linked by juce_audio_formats
+#endif
+
 namespace soundsplice::engine
 {
 namespace
@@ -1160,6 +1164,74 @@ bool audioformats::writeM4a(const juce::File& file, const juce::AudioBuffer<floa
     }
     ok = ok && SUCCEEDED(writer->Finalize());
     writer->Release();
+    return ok;
+   #elif JUCE_MAC
+    // Core Audio's own AAC encoder, through ExtAudioFile: it's given float
+    // and converts, so there's no dither to do.
+    const int  channels = juce::jmin(2, audio.getNumChannels());
+    const int  frames   = audio.getNumSamples();
+    const long rate     = std::lround(sampleRate);
+    if (channels <= 0 || frames <= 0 || (rate != 44100 && rate != 48000))
+        return false;
+
+    AudioStreamBasicDescription aac {};
+    aac.mSampleRate       = (Float64) rate;
+    aac.mFormatID         = kAudioFormatMPEG4AAC;
+    aac.mChannelsPerFrame = (UInt32) channels;
+    aac.mFramesPerPacket  = 1024;
+
+    const auto path = file.getFullPathName();
+    CFURLRef   url  = CFURLCreateFromFileSystemRepresentation(nullptr, (const UInt8*) path.toRawUTF8(),
+                                                             (CFIndex) path.getNumBytesAsUTF8(), false);
+    if (url == nullptr)
+        return false;
+    ExtAudioFileRef out    = nullptr;
+    const OSStatus  opened = ExtAudioFileCreateWithURL(url, kAudioFileM4AType, &aac, nullptr, kAudioFileFlags_EraseFile, &out);
+    CFRelease(url);
+    if (opened != noErr || out == nullptr)
+        return false;
+
+    AudioStreamBasicDescription pcm {};
+    pcm.mSampleRate       = (Float64) rate;
+    pcm.mFormatID         = kAudioFormatLinearPCM;
+    pcm.mFormatFlags      = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved;
+    pcm.mBitsPerChannel   = 32;
+    pcm.mChannelsPerFrame = (UInt32) channels;
+    pcm.mFramesPerPacket  = 1;
+    pcm.mBytesPerFrame    = 4; // a channel's, as it's planar
+    pcm.mBytesPerPacket   = 4;
+    bool ok = ExtAudioFileSetProperty(out, kExtAudioFileProperty_ClientDataFormat, sizeof pcm, &pcm) == noErr;
+
+    // The bit rate is the encoder's, so it's set on the converter, which
+    // ExtAudioFile is then told to take up again.
+    AudioConverterRef converter = nullptr;
+    UInt32            size      = sizeof converter;
+    if (ok && ExtAudioFileGetProperty(out, kExtAudioFileProperty_AudioConverter, &size, &converter) == noErr && converter != nullptr)
+    {
+        UInt32 bitrate = (UInt32) bitrateKbps * 1000u;
+        if (AudioConverterSetProperty(converter, kAudioConverterEncodeBitRate, sizeof bitrate, &bitrate) == noErr)
+        {
+            CFArrayRef config = nullptr;
+            ExtAudioFileSetProperty(out, kExtAudioFileProperty_ConverterConfig, sizeof config, &config);
+        }
+    }
+
+    constexpr int        kBlock = 4096;
+    std::vector<uint8_t> list(offsetof(AudioBufferList, mBuffers) + sizeof(AudioBuffer) * (size_t) channels);
+    auto*                buffers = reinterpret_cast<AudioBufferList*>(list.data());
+    for (int at = 0; ok && at < frames; at += kBlock)
+    {
+        const int n             = juce::jmin(kBlock, frames - at);
+        buffers->mNumberBuffers = (UInt32) channels;
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            buffers->mBuffers[ch].mNumberChannels = 1;
+            buffers->mBuffers[ch].mDataByteSize   = (UInt32) n * 4u;
+            buffers->mBuffers[ch].mData           = const_cast<float*>(audio.getReadPointer(ch, at));
+        }
+        ok = ExtAudioFileWrite(out, (UInt32) n, buffers) == noErr;
+    }
+    ok = ExtAudioFileDispose(out) == noErr && ok;
     return ok;
    #else
     juce::ignoreUnused(file, audio, sampleRate, bitrateKbps);

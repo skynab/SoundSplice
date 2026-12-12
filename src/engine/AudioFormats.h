@@ -65,7 +65,8 @@ namespace audioformats
 
     /** M4A (AAC in MPEG-4) at @p bitrateKbps (96-192), one or two channels,
         44.1 or 48 kHz, written by the system's own encoder: Media Foundation
-        on Windows. False elsewhere, or if the system can't. No tags: the
+        on Windows, Core Audio on macOS. False on Linux, which has none, or if
+        the system can't. No tags: the
         system's writer has no way to add them, so writeAudioFile puts them
         in afterwards (tags::finishFile, engine/Mp4Tags.h). */
     bool writeM4a(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate, int bitrateKbps);
