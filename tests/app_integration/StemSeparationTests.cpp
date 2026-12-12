@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 #include "AppFixture.h"
@@ -168,3 +169,52 @@ TEST_CASE("Vocals and instrumental, keeping the original as it was", "[app][stem
     CHECK(std::abs(rmsOf(fileOf(song.tracks[1].clips[0])) - 0.4 * level) < 0.01 * level);
     CHECK(std::abs(rmsOf(fileOf(song.tracks[2].clips[0])) - 0.6 * level) < 0.01 * level);
 }
+
+#if SOUNDSPLICE_ONNXRUNTIME
+TEST_CASE("In the Waveform editor, the open file is separated into files opened there", "[app][stems][waveform]")
+{
+    // An edited file, so what's open is a sequence of its pieces: two
+    // seconds of a three-second tone, the middle second cut out.
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    useStandInModel(app);
+    const auto file = app.writeTone("interview", 3.0);
+    T::open(*app, file);
+    T::editor(*app).selectRange({ 1.0, 2.0 });
+    REQUIRE(T::run(*app, commands::deleteAudio));
+    REQUIRE(T::active(*app, commands::separateStems));
+
+    const auto  before = T::history(*app).current();
+    const auto& open   = *std::find_if(before.tracks.begin(), before.tracks.end(), [](const model::Track& t) { return t.waveformOnly; });
+    const int windows = juce::Desktop::getInstance().getNumComponents();
+    T::separateStems(*app, open.id, false, true);
+    CHECK(juce::Desktop::getInstance().getNumComponents() == windows);
+    REQUIRE(T::finishJob(*app));
+    INFO(T::status(*app).message());
+    REQUIRE_FALSE(T::status(*app).isError());
+
+    // Four new files, each opened in the editor, each the open file's two
+    // seconds; the file that was open is as it was, and nothing of it muted.
+    const auto& song = T::history(*app).current();
+    REQUIRE(song.tracks.size() == before.tracks.size() + 4);
+    const std::vector<std::string> names { "Drums", "Bass", "Other", "Vocals" };
+    for (size_t k = 0; k < 4; ++k)
+    {
+        const auto& track = song.tracks[before.tracks.size() + k];
+        CHECK(track.waveformOnly);
+        CHECK(track.name == open.name + " " + names[k]);
+        REQUIRE(track.clips.size() == 1);
+        CHECK(track.waveformSource == track.clips[0].audioFile);
+        CHECK(std::abs(AppFixture::secondsIn(fileOf(track.clips[0])) - 2.0) < 0.01);
+        CHECK_FALSE(T::modified(*app, track));
+    }
+    const auto& kept = *std::find_if(song.tracks.begin(), song.tracks.end(), [&open](const model::Track& t) { return t.id == open.id; });
+    CHECK_FALSE(kept.muted);
+    CHECK(kept.clips[0].audioFile == open.clips[0].audioFile);
+    CHECK(T::selectedTrack(*app) == (int) before.tracks.size());
+
+    // One undo closes them all.
+    T::history(*app).undo();
+    CHECK(T::history(*app).current().tracks.size() == before.tracks.size());
+}
+#endif

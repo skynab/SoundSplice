@@ -8,20 +8,22 @@
 
 // Part of MainComponent (shared pieces in MainComponentInternal.h).
 // Edit > Separate Stems: a track's music into drums, bass, vocals and the
-// rest, each on a track of its own (engine/StemSeparator.h, model/Stems.h).
+// rest, each on a track of its own (engine/StemSeparator.h, model/Stems.h);
+// in the Waveform editor, the open file into a file per stem, opened there.
 
 namespace soundsplice
 {
-/** An audio track of Multitrack's with audio on it, and nothing rendering. */
+/** An audio track of Multitrack's with audio on it, or in the Waveform
+    editor a file open there, and nothing rendering. */
 bool MainComponent::canSeparateStems() const
 {
-    if (renderJob_ != nullptr || ! arrangementSelectionApplies())
+    if (renderJob_ != nullptr)
         return false;
     const auto& song = history_.current();
     if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
         return false;
     const auto& track = song.tracks[(size_t) selectedTrackIndex_];
-    return track.type == model::TrackType::Audio && ! track.waveformOnly
+    return track.type == model::TrackType::Audio && track.waveformOnly != arrangementSelectionApplies()
         && std::any_of(track.clips.begin(), track.clips.end(), [](const model::Clip& c) { return ! c.audioFile.empty(); });
 }
 
@@ -37,7 +39,7 @@ void MainComponent::separateSelectedTrackStems()
     }
     if (! canSeparateStems())
     {
-        showError("Select an audio track in Multitrack to separate");
+        showError("Select an audio track in Multitrack, or open a file in the Waveform editor, to separate");
         return;
     }
     if (const auto problem = engine::stemSeparationProblem(); ! problem.empty())
@@ -55,10 +57,24 @@ void MainComponent::separateSelectedTrackStems()
 
     const auto& track   = history_.current().tracks[(size_t) selectedTrackIndex_];
     const int   trackId = track.id;
+    const auto  name    = juce::String::fromUTF8(track.name.c_str());
+    const juce::StringArray stems { "Drums, bass, other and vocals", "Vocals and instrumental" };
+    if (track.waveformOnly)
+    {
+        // The open file into new ones: nothing of it to mute.
+        dialog("Separate Stems",
+               "Splits " + name + " into a file per stem, opened here, on this computer with " + model.getFileName()
+                   + ". A song takes a few minutes.")
+            .choice("stems.split", "Stems:", stems, 0)
+            .show("Separate", [this, trackId](const FormDialog::Values& v)
+            {
+                separateTrackStems(trackId, v.choice("stems.split") == 1, false);
+            });
+        return;
+    }
     dialog("Separate Stems",
-           "Splits " + juce::String::fromUTF8(track.name.c_str()) + "'s music on this computer, with " + model.getFileName()
-               + ". A song takes a few minutes.")
-        .choice("stems.split", "Stems:", { "Drums, bass, other and vocals", "Vocals and instrumental" }, 0)
+           "Splits " + name + "'s music on this computer, with " + model.getFileName() + ". A song takes a few minutes.")
+        .choice("stems.split", "Stems:", stems, 0)
         .toggle("stems.muteOriginal", "Mute the original track", true)
         .show("Separate", [this, trackId](const FormDialog::Values& v)
         {
@@ -69,8 +85,10 @@ void MainComponent::separateSelectedTrackStems()
 /** Separates the stretches of its files track @p trackId's clips play, on
     a background job, into stem files in the edits folder; then, as one undo
     step, a track per stem under it with copies of its clips, and the
-    original muted if @p muteOriginal. With @p vocalsAndInstrumental, the
-    stems but the vocals are mixed into one. Stopping it keeps nothing. */
+    original muted if @p muteOriginal. A file open in the Waveform editor is
+    separated as it shows there, all of it, and each stem opened there as a
+    file of its own. With @p vocalsAndInstrumental, the stems but the
+    vocals are mixed into one. Stopping it keeps nothing. */
 void MainComponent::separateTrackStems(int trackId, bool vocalsAndInstrumental, bool muteOriginal)
 {
     if (renderJob_ != nullptr)
@@ -88,10 +106,15 @@ void MainComponent::separateTrackStems(int trackId, bool vocalsAndInstrumental, 
         return;
     }
 
-    const auto ranges = model::stems::separationRanges(history_.current(), trackId, [this](const std::string& file)
+    // An open file's stems are files of their own, so only what it shows,
+    // with no margin to trim back into.
+    const auto& song      = history_.current();
+    const auto  separated = std::find_if(song.tracks.begin(), song.tracks.end(), [trackId](const model::Track& t) { return t.id == trackId; });
+    const bool  waveform  = separated != song.tracks.end() && separated->waveformOnly;
+    const auto  ranges    = model::stems::separationRanges(song, trackId, [this](const std::string& file)
     {
         return engine_.probeDurationSeconds(juce::File(juce::String::fromUTF8(file.c_str())));
-    });
+    }, waveform ? 0.0 : 2.0);
     if (ranges.empty())
     {
         showError("The track's audio can't be read to separate");
@@ -113,8 +136,9 @@ void MainComponent::separateTrackStems(int trackId, bool vocalsAndInstrumental, 
             return;
         }
 
+        // Sequences too: an edited clip plays one.
         juce::AudioFormatManager formats;
-        engine::audioformats::registerAll(formats);
+        engine::sequencefile::registerFormats(formats);
         const int count = (int) ranges.size();
         for (int r = 0; r < count && ! job.shouldAbort(); ++r)
         {
@@ -232,8 +256,8 @@ void MainComponent::separateTrackStems(int trackId, bool vocalsAndInstrumental, 
         }
     };
 
-    auto onFinished = [self = juce::Component::SafePointer<MainComponent>(this), trackId, muteOriginal, results, names,
-                       error](bool cancelled)
+    auto onFinished = [self = juce::Component::SafePointer<MainComponent>(this), trackId, muteOriginal, waveform, results,
+                       names, error](bool cancelled)
     {
         const auto discard = [results]
         {
@@ -269,14 +293,20 @@ void MainComponent::separateTrackStems(int trackId, bool vocalsAndInstrumental, 
         std::vector<int> added;
         self->history_.edit("Separate stems", [&](model::Song& s)
         {
-            added = model::stems::addStemTracks(s, trackId, *names, *results, muteOriginal);
+            added = waveform ? model::stems::addStemFiles(s, trackId, *names, results->front())
+                             : model::stems::addStemTracks(s, trackId, *names, *results, muteOriginal);
         });
         if (added.empty())
         {
             discard();
-            self->showError("The track that was separated is gone");
+            self->showError(waveform ? "The file that was separated is closed" : "The track that was separated is gone");
             return;
         }
+
+        // A new file is as it was saved: nothing to ask about on closing it.
+        if (waveform)
+            for (const int id : added)
+                self->noteWaveformFileSaved(id);
 
         const auto& song  = self->history_.current();
         int         first = -1;
@@ -290,7 +320,8 @@ void MainComponent::separateTrackStems(int trackId, bool vocalsAndInstrumental, 
             list.add(juce::String::fromUTF8(name.c_str()));
         const auto spoken = list.size() > 1 ? list.joinIntoString(", ", 0, list.size() - 1) + " and " + list[list.size() - 1]
                                             : list.joinIntoString(", ");
-        self->showStatus("Separated into " + spoken + " tracks" + (muteOriginal ? " - the original is muted" : "")
+        self->showStatus("Separated into " + spoken + (waveform ? " files" : " tracks")
+                         + (! waveform && muteOriginal ? " - the original is muted" : "")
                          + (error->isNotEmpty() ? " (" + *error + ")" : juce::String()));
     };
 

@@ -3,6 +3,7 @@
 #include <model/Stems.h>
 
 #include <cmath>
+#include <limits>
 #include <set>
 
 using namespace soundsplice::model;
@@ -225,4 +226,46 @@ TEST_CASE("Nothing to separate changes nothing", "[model][stems]")
     REQUIRE(stems::addStemTracks(s, trackId, kNames, { stemsOf("elsewhere.wav") }).empty());  // none of its files
     REQUIRE(stems::addStemTracks(s, trackId, {}, { stemsOf("song.wav") }).empty());
     REQUIRE(s == before);
+}
+
+TEST_CASE("A file open in the Waveform editor gets a file per stem, opened there", "[model][stems]")
+{
+    Song s;
+    s.bpm = 120.0;
+    addTrack(s, TrackType::Audio, "Song");
+    auto& open          = addTrack(s, TrackType::Audio, "Interview");
+    const int openId    = open.id;
+    open.waveformOnly   = true;
+    open.waveformSource = "interview.wav";
+    Clip clip;
+    clip.audioFile = "interview.wav";
+    addClip(s, openId, clip);
+    const auto before = s;
+
+    stems::FileStems files { "interview.wav", { "a.wav", "b.wav", "c.wav", "d.wav" }, 0.0, 3.0 };
+    const auto added = stems::addStemFiles(s, openId, kNames, files);
+    REQUIRE(added.size() == 4);
+    REQUIRE(s.tracks.size() == before.tracks.size() + 4);
+    for (size_t k = 0; k < 4; ++k)
+    {
+        const auto& track = s.tracks[before.tracks.size() + k];
+        CHECK(track.id == added[k]);
+        CHECK(track.name == "Interview " + kNames[k]);
+        CHECK(track.waveformOnly);
+        CHECK(track.waveformSource == files.stems[k]);
+        REQUIRE(track.clips.size() == 1);
+        CHECK(track.clips[0].audioFile == files.stems[k]);
+        CHECK(track.clips[0].startBeats == 0.0);
+        CHECK(std::abs(track.clips[0].lengthBeats - 6.0) < 1e-9); // three seconds at 120
+    }
+    CHECK(s.tracks[1] == before.tracks[1]); // the open file is as it was
+
+    // Not for a Multitrack track, a missing one, or a mismatch.
+    auto other = before;
+    CHECK(stems::addStemFiles(other, other.tracks[0].id, kNames, files).empty());
+    CHECK(stems::addStemFiles(other, openId + 999, kNames, files).empty());
+    CHECK(stems::addStemFiles(other, openId, { "Vocals" }, files).empty());
+    files.endSeconds = std::numeric_limits<double>::infinity();
+    CHECK(stems::addStemFiles(other, openId, kNames, files).empty());
+    CHECK(other == before);
 }

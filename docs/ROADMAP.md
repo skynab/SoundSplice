@@ -363,7 +363,8 @@ voice, podcast and restoration work:
    changes until Delete (pauses are shortened, not closed up)
 4. ✅ **Stem separation** (vocals/drums/bass/other) via a local ONNX model (Demucs-class): Edit > Separate
    Stems puts each of the selected track's stems - all four, or vocals and instrumental - on a track of its
-   own under it, with copies of its clips, and mutes the original if asked. Only what the clips play is
+   own under it, with copies of its clips, and mutes the original if asked; in the Waveform editor it splits the
+   open file, edits and all, into a file per stem, opened there (one undo closes them). Only what the clips play is
    separated, two seconds wider either side, and Cancel stops it mid-stretch. A file is read, separated and
    written a block of about a minute and a half at a time, so however long a recording is it takes about
    that much memory, and gives the stems separating it whole would (`stemsplit::separateStream`).

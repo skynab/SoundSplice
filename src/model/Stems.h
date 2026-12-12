@@ -213,6 +213,39 @@ namespace stems
             song.tracks[(size_t) index].muted = true;
         return ids;
     }
+
+    /** For a file open in the Waveform editor (@p trackId, a waveformOnly
+        track): each of @p files' stems opened there as a file of its own,
+        a waveformOnly track named for the stem that plays all of it, after
+        the other open files. The open file is left as it was. Returns the
+        new tracks' ids, or none if there's no such file or nothing to open. */
+    inline std::vector<int> addStemFiles(Song& song, int trackId, const std::vector<std::string>& names, const FileStems& files)
+    {
+        const auto at = std::find_if(song.tracks.begin(), song.tracks.end(), [trackId](const Track& t) { return t.id == trackId; });
+        const double seconds = files.endSeconds - files.startSeconds;
+        if (at == song.tracks.end() || ! at->waveformOnly || names.empty() || files.stems.size() != names.size()
+            || ! (seconds > 0.0) || seconds == std::numeric_limits<double>::infinity())
+            return {};
+
+        const std::string base  = at->name; // before adding tracks moves it
+        const double      beats = clockFor(song).beatsAfter(0.0, seconds);
+        std::vector<int>  ids;
+        for (std::size_t s = 0; s < names.size(); ++s)
+        {
+            addTrack(song, TrackType::Audio, base + " " + names[s]);
+            auto& track          = song.tracks.back();
+            track.waveformOnly   = true;
+            track.waveformSource = files.stems[s];
+
+            Clip clip;
+            clip.id          = allocateId(song);
+            clip.lengthBeats = beats;
+            clip.audioFile   = files.stems[s];
+            track.clips.push_back(clip);
+            ids.push_back(track.id);
+        }
+        return ids;
+    }
 }
 
 } // namespace soundsplice::model
