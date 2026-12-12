@@ -41,22 +41,13 @@ namespace
     }
 
     /** Separates the first track, and waits for it. */
-    int visibleWindows()
-    {
-        auto& desktop = juce::Desktop::getInstance();
-        int   shown   = 0;
-        for (int i = 0; i < desktop.getNumComponents(); ++i)
-            shown += desktop.getComponent(i)->isVisible() ? 1 : 0;
-        return shown;
-    }
-
     void separate(AppFixture& app, bool vocalsAndInstrumental = false, bool muteOriginal = true)
     {
-        const int windows = visibleWindows();
+        const int windows = juce::Desktop::getInstance().getNumComponents();
         T::separateStems(*app, T::history(*app).current().tracks[0].id, vocalsAndInstrumental, muteOriginal);
-        // Headless, the job runs without showing its progress window: on
-        // Linux with no window manager, showing one ended the test process.
-        CHECK(visibleWindows() == windows);
+        // Headless, the job has no progress window, shown or not: on Linux
+        // with no window manager, making one ended the test process.
+        CHECK(juce::Desktop::getInstance().getNumComponents() == windows);
         REQUIRE(T::finishJob(*app));
         INFO(T::status(*app).message());
         REQUIRE_FALSE(T::status(*app).isError());

@@ -348,12 +348,17 @@ TEST_CASE ("A BW64 export is BW64, keeps WAV's tags and reads back", "[engine][e
     CHECK (has ("bext"));
     CHECK (has ("iXML"));
 
-    // JUCE's WAV reader turns it down, and ours, after it, reads it.
+    // JUCE's WAV reader turns it down, and ours, after it, reads it (on a
+    // Mac, Core Audio gets to it first, and reads it too).
     juce::AudioFormatManager manager;
     soundsplice::engine::audioformats::registerAll (manager);
     std::unique_ptr<juce::AudioFormatReader> reader (manager.createReaderFor (file));
     REQUIRE (reader != nullptr);
+   #if JUCE_MAC
+    CHECK (reader->getFormatName() != "WAV file");
+   #else
     CHECK (reader->getFormatName() == "BW64 file");
+   #endif
     CHECK (reader->lengthInSamples == kNumSamples);
     CHECK (reader->numChannels == 2);
     reader.reset();
