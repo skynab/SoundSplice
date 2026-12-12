@@ -200,7 +200,8 @@ tools/      soundsplice-cli — convert, analyze, apply a macro, render a projec
             soundsplice_bounce — headless offline render and audio smoke test
 tests/      Unit tests (rt, engine, model, app) and GUI tests
 docs/       PLAN.md — the original Looper-Audio build plan, for reference
-cmake/      CPM bootstrap, and the LAME, codec, Lua, RNNoise and whisper.cpp builds
+cmake/      CPM bootstrap, the LAME, codec, Lua, RNNoise and whisper.cpp builds, and
+            ONNX Runtime's prebuilt library
 ```
 
 ## License

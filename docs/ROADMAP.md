@@ -351,7 +351,14 @@ voice, podcast and restoration work:
 3. ✅ **Filler-word and long-pause removal** ("um", "uh", gaps over N ms), reviewable before it's applied:
    Find Fillers and Find Long Pauses select them in the Transcript pane; Ctrl-click keeps any one, and nothing
    changes until Delete (pauses are shortened, not closed up)
-4. **Stem separation** (vocals/drums/bass/other) via a local ONNX model (Demucs-class)
+4. ✅ **Stem separation** (vocals/drums/bass/other) via a local ONNX model (Demucs-class): Edit > Separate
+   Stems puts each of the selected track's stems on a track of its own under it, with copies of its clips,
+   and mutes the original. HTDemucs exported to ONNX (a model the user picks in Preferences; Get Models opens
+   where it comes from - its weights' licence is Meta's to settle, MusDB being for research), run on the CPU by
+   ONNX Runtime 1.32 (MIT, Microsoft's prebuilt library beside the app, opened at run time;
+   `cmake/onnxruntime.cmake`), in Demucs's own overlapping stretches (`src/engine/StemSplit.h`,
+   `src/engine/StemSeparator.cpp`, `src/model/Stems.h`). Windows x64, Linux x64 and Apple Silicon, where
+   ONNX Runtime ships a build
 5. ✅ **AI speech enhancement / noise suppression** (DeepFilterNet or RNNoise-class) alongside the
    classic noise print: Edit > Speech Enhancement (AI), RNNoise 0.2 (BSD-3, its weights in the release
    tarball, `cmake/rnnoise.cmake`) at 48 kHz, lined up sample for sample, with an amount to blend the
@@ -412,5 +419,6 @@ its response → `Processor` descriptor → presets → an entry in the effect m
 
 The code is MIT. Watch for: **Rubber Band** (GPL, or a commercial license), **FFmpeg** (LGPL if
 dynamically linked and built without GPL parts), **LAME** (LGPL, already used), and **Élastique**
-(commercial). MIT/BSD options: Signalsmith Stretch, r8brain-free, whisper.cpp, ONNX Runtime,
-libebur128, the Opus codec, Lua (in use), and RNNoise (in use).
+(commercial). MIT/BSD options: Signalsmith Stretch, r8brain-free, whisper.cpp, ONNX Runtime (in use),
+libebur128, the Opus codec, Lua (in use), and RNNoise (in use). Model weights are the user's download, not
+ours: HTDemucs's licence is unclear by its author's account.

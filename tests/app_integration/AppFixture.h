@@ -54,6 +54,17 @@ struct MainComponentTestAccess
     static auto& tracksViewport(MainComponent& m)                { return m.arrangementViewport_; }
     static void selectTrack(MainComponent& m, int index)         { m.selectTrack(index); }
     static bool writeTranscript(MainComponent& m, const juce::File& f) { return m.writeTranscriptTo(f); }
+    static auto& settings(MainComponent& m)                      { return m.settings_; }
+    static const auto& status(MainComponent& m)                  { return m.status_; }
+
+    /** Runs the message loop until the background job (a render, a
+        separation) is done and its result is in, for at most @p ms. */
+    static bool finishJob(MainComponent& m, int ms = 60000)
+    {
+        for (int waited = 0; m.renderJob_ != nullptr && waited < ms; waited += 20)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+        return m.renderJob_ == nullptr;
+    }
 
     /** Whether the menus and keys would offer command @p id now. */
     static bool active(MainComponent& m, int id)

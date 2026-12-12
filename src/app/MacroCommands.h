@@ -27,6 +27,7 @@ inline bool recordable(const commands::Definition& definition)
         case commands::loadReference:
         case commands::transcribe:
         case commands::exportTranscript:
+        case commands::separateStems:
         case commands::loadVideo:
         case commands::followSystemOutput:
             return false;

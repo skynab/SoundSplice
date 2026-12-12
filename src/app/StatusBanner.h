@@ -36,6 +36,10 @@ public:
     /** Shows @p message, replacing whatever is on screen. @p isError holds it
         longer and colours it: the messages that report a failure are the ones
         worth being sure the user caught. */
+    /** The last message shown, and whether it was an error. */
+    const juce::String& message() const noexcept { return message_; }
+    bool                isError() const noexcept { return isError_; }
+
     void show(const juce::String& message, bool isError)
     {
         message_    = message;

@@ -40,6 +40,7 @@ set(SOUNDSPLICE_APP_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_ImportExport.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Layout.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Shell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Stems.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Loudness.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Markers.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Project.cpp
@@ -53,6 +54,7 @@ set(SOUNDSPLICE_APP_SOURCES
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/StemSeparator.cpp
   CACHE INTERNAL "MainComponent and what it needs, without Main.cpp")
 
 target_sources(SoundSplice PRIVATE
@@ -114,6 +116,7 @@ target_link_libraries(SoundSplice
     lua::lua
     rnnoise::rnnoise
     whisper
+    soundsplice_onnxruntime
     juce::juce_audio_utils
     juce::juce_video
   PUBLIC
@@ -124,6 +127,9 @@ target_link_libraries(SoundSplice
 if(SOUNDSPLICE_LTO)
   target_link_libraries(SoundSplice PUBLIC juce::juce_recommended_lto_flags)
 endif()
+
+# ONNX Runtime beside the app, for stem separation - see cmake/onnxruntime.cmake.
+soundsplice_bundle_onnxruntime(SoundSplice NOTICES)
 
 # See cmake/pch.cmake.
 soundsplice_precompile(SoundSplice

@@ -88,6 +88,9 @@ if(SOUNDSPLICE_BUILD_APP)
   # whisper.cpp, for transcription - see cmake/whisper.cmake.
   include(cmake/whisper.cmake)
 
+  # ONNX Runtime, for stem separation - see cmake/onnxruntime.cmake.
+  include(cmake/onnxruntime.cmake)
+
   add_subdirectory(src/app)
 
   # Tools link JUCE, so they build only when the app (and thus JUCE) is enabled.

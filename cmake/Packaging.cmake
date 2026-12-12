@@ -15,7 +15,8 @@
 #
 # Everything the app needs is linked statically - JUCE, LAME, the codecs, Lua,
 # RNNoise, whisper.cpp - so the install is the two executables, the project
-# icon, and the MSVC runtime from InstallRequiredSystemLibraries below.
+# icon, ONNX Runtime's DLL (opened at run time, for stem separation), and the
+# MSVC runtime from InstallRequiredSystemLibraries below.
 
 if(NOT WIN32)
     return()
@@ -28,6 +29,22 @@ install(TARGETS SoundSplice RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPON
 # and looks for it in its own folder first (tools/cli/main.cpp, findApp).
 if(TARGET soundsplice_cli)
     install(TARGETS soundsplice_cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT runtime)
+endif()
+
+# ONNX Runtime beside the app, where it looks for it (cmake/onnxruntime.cmake),
+# and its licence and notices with the app's.
+if(SOUNDSPLICE_ONNXRUNTIME_FILE)
+    install(FILES "${SOUNDSPLICE_ONNXRUNTIME_FILE}"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        RENAME "${SOUNDSPLICE_ONNXRUNTIME_LIBRARY}"
+        COMPONENT runtime)
+    foreach(_notice IN LISTS SOUNDSPLICE_ONNXRUNTIME_NOTICES)
+        get_filename_component(_name "${_notice}" NAME_WE)
+        install(FILES "${_notice}"
+            DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/SoundSplice"
+            RENAME "onnxruntime-${_name}.txt"
+            COMPONENT runtime)
+    endforeach()
 endif()
 
 # What a .splice file looks like in Explorer. A separate file rather than a

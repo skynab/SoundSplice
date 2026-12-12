@@ -3,6 +3,7 @@
 #include "engine/Diagnostics.h"
 #include "model/EssentialSound.h"
 #include "model/Templates.h"
+#include "engine/StemSeparator.h"
 #include "engine/Transcriber.h"
 #include "SpectralRender.h"
 #include "app/ApplyEffectsDialog.h"
@@ -1264,6 +1265,17 @@ std::vector<prefs::Page> MainComponent::preferencePages()
                           settings_.saveIfNeeded();
                       },
                       "What's spoken. A \".en\" model is English only."),
+        prefs::heading("Stem Separation"),
+        prefs::action("Model", "Choose...", [this] { chooseStemModel(); },
+                      [this]
+                      {
+                          const juce::File model(settings_.getValue("stems.model"));
+                          return model.existsAsFile() ? model.getFileName() : juce::String("None chosen");
+                      },
+                      "An HTDemucs model exported to ONNX (htdemucs_fp16weights.onnx, say), for Edit > Separate Stems"),
+        prefs::action("Models", "Get Models...", [] { juce::URL(engine::kStemModelsUrl).launchInDefaultBrowser(); }, {},
+                      "Open the page an HTDemucs ONNX model comes from, in your browser. Check its weights' licence "
+                      "before using the stems commercially: Demucs's author calls it unclear"),
     } });
 
     pages.push_back({ "Keyboard", {

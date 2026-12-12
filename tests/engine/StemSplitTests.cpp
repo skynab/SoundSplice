@@ -1,0 +1,201 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include <engine/StemSplit.h>
+
+#include <cmath>
+#include <vector>
+
+using namespace soundsplice::engine::stemsplit;
+
+namespace
+{
+    constexpr double kPi = 3.14159265358979323846;
+
+    /** A network that gives stem s shares[s] of what it hears. */
+    Runner sharing(std::vector<float> shares)
+    {
+        return [shares](const std::vector<float>& input, std::vector<float>& output, std::string&)
+        {
+            output.clear();
+            for (const auto share : shares)
+                for (const auto v : input)
+                    output.push_back(share * v);
+            return true;
+        };
+    }
+
+    std::vector<float> ramp(int frames, float from, float step)
+    {
+        std::vector<float> x((size_t) frames);
+        for (int i = 0; i < frames; ++i)
+            x[(size_t) i] = from + step * (float) i;
+        return x;
+    }
+}
+
+TEST_CASE("Stretches overlap by a quarter and fade by a triangle, as Demucs's do", "[engine][stems]")
+{
+    REQUIRE(segmentStarts(10, 4) == std::vector<std::int64_t> { 0, 3, 6, 9 });
+    REQUIRE(segmentStarts(3, 4) == std::vector<std::int64_t> { 0 });
+    REQUIRE(segmentStarts(4, 4) == std::vector<std::int64_t> { 0, 3 }); // range(0, length, stride), as Demucs has it
+    REQUIRE(segmentStarts(0, 4).empty());
+
+    // torch.cat([arange(1, 3), arange(2, 0, -1)]) / 2, and the odd case.
+    REQUIRE(segmentWeights(4) == std::vector<float> { 0.5f, 1.0f, 1.0f, 0.5f });
+    const auto five = segmentWeights(5);
+    REQUIRE(five.size() == 5);
+    REQUIRE(std::abs(five[0] - 1.0f / 3.0f) < 1e-6f);
+    REQUIRE(five[2] == 1.0f);
+    REQUIRE(std::abs(five[4] - 1.0f / 3.0f) < 1e-6f);
+}
+
+TEST_CASE("Each stretch is heard with the audio around it", "[engine][stems]")
+{
+    // 2500 frames in stretches of 1000 from 0, 750, 1500 and 2250: the last
+    // has 250 frames of its own, in the middle of the 1000 it hears.
+    const auto left  = ramp(2500, 0.0f, 1.0f);
+    const auto right = ramp(2500, 0.0f, -1.0f);
+    std::vector<std::vector<float>> heard;
+    const Runner recording = [&heard](const std::vector<float>& input, std::vector<float>& output, std::string&)
+    {
+        heard.push_back(input);
+        output = input; // one stem: the mix
+        return true;
+    };
+
+    const auto result = separateStereo(left, right, 1000, recording);
+    REQUIRE(result.ok);
+    REQUIRE(heard.size() == 4);
+    REQUIRE(heard[1][0] == 750.0f);
+    REQUIRE(heard[1][1000] == -750.0f); // the right channel follows the left
+    REQUIRE(heard[3][0] == 1875.0f);    // 2250 less half of the 750 it's short
+    REQUIRE(heard[3][624] == 2499.0f);
+    REQUIRE(heard[3][625] == 0.0f);     // silence past the end
+
+    // And with one stem that's the mix, the mix comes back, joins and all.
+    REQUIRE(result.stems.size() == 1);
+    for (size_t i = 0; i < left.size(); ++i)
+    {
+        REQUIRE(std::abs(result.stems[0][0][i] - left[i]) < 1e-3f);
+        REQUIRE(std::abs(result.stems[0][1][i] - right[i]) < 1e-3f);
+    }
+}
+
+TEST_CASE("Overlapping stretches are blended by their weights", "[engine][stems]")
+{
+    // A network that says which stretch it is, whatever it hears.
+    int        stretch  = 0;
+    const Runner counting = [&stretch](const std::vector<float>& input, std::vector<float>& output, std::string&)
+    {
+        output.assign(input.size(), (float) stretch++);
+        return true;
+    };
+    const std::vector<float> silence(2500, 0.0f);
+    const auto result = separateStereo(silence, silence, 1000, counting);
+    REQUIRE(result.ok);
+    const auto& out = result.stems[0][0];
+    REQUIRE(out[0] == 0.0f);   // only the first heard these
+    REQUIRE(out[749] == 0.0f);
+    REQUIRE(out[750] > 0.0f);  // then the second fades in
+    REQUIRE(out[750] < 0.01f); // from almost nothing,
+    REQUIRE(out[999] > 0.99f); // to almost all of it as the first ends
+    REQUIRE(out[1200] == 1.0f);
+    for (size_t i = 751; i < 1000; ++i)
+        REQUIRE(out[i] >= out[i - 1]);
+}
+
+TEST_CASE("Stems are scaled back and add up to the audio, at any rate", "[engine][stems]")
+{
+    // 48 kHz, so to 44.1 and back; with a DC offset, which comes back shared.
+    constexpr double rate   = 48000.0;
+    constexpr int    frames = 30000;
+    Channels audio(2, std::vector<float>((size_t) frames));
+    for (int i = 0; i < frames; ++i)
+    {
+        audio[0][(size_t) i] = (float) (0.25 + 0.5 * std::sin(2.0 * kPi * 200.0 * i / rate));
+        audio[1][(size_t) i] = (float) (0.25 - 0.3 * std::sin(2.0 * kPi * 300.0 * i / rate));
+    }
+
+    // What the network hears is scaled to zero mean and unit deviation over
+    // the whole file: measured on the first stretch, which is all audio, at
+    // the model's own rate, so nothing is resampled.
+    double heardMean = 0.0, heardSquares = 0.0;
+    bool   first     = true;
+    const Runner measuring = [&](const std::vector<float>& input, std::vector<float>& output, std::string& error)
+    {
+        if (first)
+        {
+            first = false;
+            const size_t half = input.size() / 2;
+            for (size_t i = 0; i < half; ++i)
+            {
+                const double m = 0.5 * (input[i] + input[half + i]);
+                heardMean += m;
+                heardSquares += m * m;
+            }
+            heardMean /= (double) half;
+            heardSquares /= (double) half;
+        }
+        return sharing({ 0.5f, 0.5f })(input, output, error);
+    };
+    REQUIRE(separate(audio, kModelRate, 20000, measuring).ok);
+
+    const auto result = separate(audio, rate, 4410, sharing({ 0.1f, 0.2f, 0.3f, 0.4f }));
+    REQUIRE(result.ok);
+    REQUIRE(result.stems.size() == 4);
+    for (size_t ch = 0; ch < 2; ++ch)
+        for (size_t i = 200; i < (size_t) frames - 200; ++i)
+        {
+            double sum = 0.0;
+            for (const auto& stem : result.stems)
+            {
+                REQUIRE(stem[ch].size() == (size_t) frames);
+                sum += stem[ch][i];
+            }
+            REQUIRE(std::abs(sum - audio[ch][i]) < 2e-3);
+        }
+    // The offset is shared: the stems' own parts are their shares of the rest.
+    REQUIRE(std::abs(result.stems[3][0][5000] - (0.25 / 4 + 0.4 * (audio[0][5000] - 0.25))) < 2e-3);
+
+    REQUIRE(std::abs(heardMean) < 0.01);
+    REQUIRE(std::abs(std::sqrt(heardSquares - heardMean * heardMean) - 1.0) < 0.01);
+}
+
+TEST_CASE("Mono stays mono, and failures say why", "[engine][stems]")
+{
+    const Channels mono { ramp(3000, -0.5f, 1.0f / 3000.0f) };
+    const auto result = separate(mono, 44100.0, 1000, sharing({ 0.5f, 0.5f }));
+    REQUIRE(result.ok);
+    REQUIRE(result.stems.size() == 2);
+    REQUIRE(result.stems[0].size() == 1);
+    REQUIRE(std::abs(result.stems[0][0][1500] - 0.5f * mono[0][1500]) < 1e-4f);
+
+    REQUIRE(separate({}, 44100.0, 1000, sharing({ 1.0f })).error == "Nothing to separate");
+
+    const Runner failing = [](const std::vector<float>&, std::vector<float>&, std::string& error)
+    {
+        error = "out of memory";
+        return false;
+    };
+    REQUIRE(separate(mono, 44100.0, 1000, failing).error == "out of memory");
+
+    const Runner wrongSize = [](const std::vector<float>&, std::vector<float>& output, std::string&)
+    {
+        output.assign(7, 0.0f);
+        return true;
+    };
+    REQUIRE(separate(mono, 44100.0, 1000, wrongSize).error.find("not stems") != std::string::npos);
+
+    const auto stopped = separate(mono, 44100.0, 1000, sharing({ 1.0f }), [](double p) { return p < 0.5; });
+    REQUIRE_FALSE(stopped.ok);
+    REQUIRE(stopped.error == "Stopped");
+}
+
+TEST_CASE("Stems are named as the model says, or as HTDemucs's are", "[engine][stems]")
+{
+    REQUIRE(stemNames(4) == std::vector<std::string> { "Drums", "Bass", "Other", "Vocals" });
+    REQUIRE(stemNames(6) == std::vector<std::string> { "Drums", "Bass", "Other", "Vocals", "Guitar", "Piano" });
+    REQUIRE(stemNames(2, R"(["vocals", "accompaniment"])") == std::vector<std::string> { "Vocals", "Accompaniment" });
+    REQUIRE(stemNames(4, "vocals,other") == std::vector<std::string> { "Drums", "Bass", "Other", "Vocals" }); // too few
+    REQUIRE(stemNames(3) == std::vector<std::string> { "Stem 1", "Stem 2", "Stem 3" });
+}

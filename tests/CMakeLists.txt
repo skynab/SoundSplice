@@ -15,6 +15,7 @@ add_executable(soundsplice_tests
   engine/PcmContainersTests.cpp
   engine/VarispeedTests.cpp
   engine/ResampleTests.cpp
+  engine/StemSplitTests.cpp
   engine/LoudnessTests.cpp
   engine/DcBlockerTests.cpp
   engine/ToneDspTests.cpp
@@ -66,6 +67,7 @@ add_executable(soundsplice_tests
   model/SongTests.cpp
   model/SerializationTests.cpp
   model/TakesTests.cpp
+  model/StemsTests.cpp
   model/RazorEditsTests.cpp
   model/TrackGroupsTests.cpp
   model/FoldersTests.cpp
@@ -196,6 +198,7 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/HistoryPaneTests.cpp
     gui/SpeechEnhanceTests.cpp
     gui/TranscriberTests.cpp
+    gui/StemSeparatorTests.cpp
     gui/TranscriptPaneTests.cpp
     gui/PreviewStripTests.cpp
     gui/FormDialogTests.cpp
@@ -204,7 +207,8 @@ if (SOUNDSPLICE_BUILD_APP)
     ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
-    ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp)
+    ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/StemSeparator.cpp)
 
   target_include_directories(soundsplice_gui_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
@@ -230,6 +234,7 @@ if (SOUNDSPLICE_BUILD_APP)
       lua::lua
       rnnoise::rnnoise
       whisper
+      soundsplice_onnxruntime
       juce::juce_audio_utils
       Catch2::Catch2WithMain
       juce::juce_recommended_config_flags
@@ -243,6 +248,7 @@ if (SOUNDSPLICE_BUILD_APP)
     <catch2/catch_test_macros.hpp>
     <catch2/catch_approx.hpp>
     <catch2/matchers/catch_matchers_floating_point.hpp>)
+  soundsplice_bundle_onnxruntime(soundsplice_gui_tests)
   catch_discover_tests(soundsplice_gui_tests)
 
   # The whole app, headless: a MainComponent built from the app's own sources
@@ -255,6 +261,7 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/WaveformWorkflowTests.cpp
     app_integration/ProjectSaveTests.cpp
     app_integration/TranscriptExportTests.cpp
+    app_integration/StemSeparationTests.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)
@@ -288,6 +295,7 @@ if (SOUNDSPLICE_BUILD_APP)
       lua::lua
       rnnoise::rnnoise
       whisper
+      soundsplice_onnxruntime
       juce::juce_audio_utils
       juce::juce_video
       Catch2::Catch2WithMain
@@ -301,5 +309,6 @@ if (SOUNDSPLICE_BUILD_APP)
     <juce_audio_utils/juce_audio_utils.h>
     <juce_video/juce_video.h>
     <catch2/catch_test_macros.hpp>)
+  soundsplice_bundle_onnxruntime(soundsplice_app_tests)
   catch_discover_tests(soundsplice_app_tests)
 endif()

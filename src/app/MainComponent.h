@@ -250,6 +250,9 @@ private:
     void                   chooseTranscriptionModel();
     void                   exportTranscript();
     bool                   writeTranscriptTo(const juce::File& file);
+    bool                   canSeparateStems() const;
+    void                   separateSelectedTrackStems();
+    void                   chooseStemModel();
     /** A dialog remembering its fields in settings_ (see FormDialog.h);
         previewedDialog's has a Preview strip as well. */
     FormDialog             dialog(const juce::String& title, const juce::String& message = {});

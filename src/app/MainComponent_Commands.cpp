@@ -242,6 +242,10 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             info.setActive(renderJob_ == nullptr && selectedAudioClip() != nullptr && matchEqReference_.has_value());
             break;
 
+        case commands::separateStems:
+            info.setActive(canSeparateStems());
+            break;
+
         case commands::captureRoomTone:
         case commands::vocalReduction:
         case commands::slidingStretch:
@@ -573,6 +577,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::repairAudio:     repairAudioSelection(); break;
         case commands::clickRemoval:    showClickRemovalDialog(); break;
         case commands::vocalReduction:  showVocalReductionDialog(); break;
+        case commands::separateStems:   separateSelectedTrackStems(); break;
         case commands::slidingStretch:  showSlidingStretchDialog(); break;
         case commands::pitchCorrection: showPitchCorrectionDialog(); break;
         case commands::detectPitch:     detectPitch(); break;
@@ -953,6 +958,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         add(commands::speechEnhancement);
         add(commands::dereverb);
         add(commands::vocalReduction);
+        add(commands::separateStems);
         {
             // All of these act on a box dragged on the spectrogram.
             juce::PopupMenu spectral;

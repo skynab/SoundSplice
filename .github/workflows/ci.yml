@@ -228,7 +228,8 @@ jobs:
 
           case "$RUNNER_OS" in
             Windows)
-              cp "$app/SoundSplice.exe" "$cli/soundsplice-cli.exe" "stage/$pkg/"
+              # ONNX Runtime, for stem separation, and its notices (cmake/onnxruntime.cmake).
+              cp "$app/SoundSplice.exe" "$app"/onnxruntime* "$cli/soundsplice-cli.exe" "stage/$pkg/"
               (cd stage && 7z a -tzip "../dist/$pkg.zip" "$pkg")
               # The installer: the MSI, then the .exe around it that is
               # shipped (scripts/build-msi-bundle.ps1).
@@ -237,7 +238,7 @@ jobs:
               cp build/SoundSplice-*-win64.exe "dist/$pkg-setup.exe"
               ;;
             Linux)
-              cp "$app/SoundSplice" "$cli/soundsplice-cli" "stage/$pkg/"
+              cp "$app/SoundSplice" "$app/libonnxruntime.so" "$app"/onnxruntime-*.txt "$cli/soundsplice-cli" "stage/$pkg/"
               strip --strip-unneeded "stage/$pkg/SoundSplice" "stage/$pkg/soundsplice-cli"
               tar -C stage -czf "dist/$pkg.tar.gz" "$pkg"
               ;;
@@ -245,7 +246,7 @@ jobs:
               cp -R "$app/SoundSplice.app" "$cli/soundsplice-cli" "stage/$pkg/"
               # Apple Silicon refuses to run unsigned code; an ad-hoc signature
               # is enough to launch (after right-click > Open, as it isn't
-              # notarized).
+              # notarized). --deep signs ONNX Runtime in Frameworks too.
               codesign --force --deep --sign - "stage/$pkg/SoundSplice.app"
               codesign --force --sign - "stage/$pkg/soundsplice-cli"
               ln -s /Applications "stage/$pkg/Applications"
