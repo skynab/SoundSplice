@@ -42,3 +42,26 @@ TEST_CASE("A moved span snaps by whichever end is nearer a magnet", "[app][snap]
     REQUIRE_THAT(snapSpanStart(10.3, 2.0, { 4.5 }, 0.25, true, 1.0), WithinAbs(10.0, 1e-9));
     REQUIRE_THAT(snapSpanStart(10.3, 2.0, { 4.5 }, 0.25, false, 1.0), WithinAbs(10.3, 1e-9));
 }
+
+TEST_CASE("The seconds grid snaps through the tempo map", "[app][snap]")
+{
+    // 120 bpm for the first 8 beats (4 s), then 60: a beat is half a second,
+    // then a whole one. With a line every half second, beat 9.3 is 5.3 s, so
+    // its nearest line is 5.5 s - beat 9.5 - where a grid of fixed beats from
+    // the starting tempo would have put it on 9.0, between lines.
+    const soundsplice::model::BeatClock clock(std::vector<soundsplice::engine::TempoChange> { { 0.0, 120.0 }, { 8.0, 60.0 } });
+
+    const auto grid = secondsGrid(clock, 0.5);
+    REQUIRE(grid);
+    REQUIRE_THAT(grid(9.3), WithinAbs(9.5, 1e-9));
+    REQUIRE_THAT(grid(9.2), WithinAbs(9.0, 1e-9));
+    REQUIRE_THAT(grid(2.6), WithinAbs(3.0, 1e-9)); // before the change, half a second is a beat
+    REQUIRE_THAT(snapPosition(9.3, {}, 0.1, grid), WithinAbs(9.5, 1e-9));
+    REQUIRE_THAT(snapSpanStart(9.3, 2.0, {}, 0.1, grid), WithinAbs(9.5, 1e-9));
+
+    // A magnet still wins, and no grid leaves it be.
+    REQUIRE_THAT(snapPosition(9.3, { 9.35 }, 0.1, grid), WithinAbs(9.35, 1e-9));
+    REQUIRE_THAT(snapPosition(9.3, {}, 0.1, SnapGrid {}), WithinAbs(9.3, 1e-9));
+    REQUIRE_FALSE(secondsGrid(clock, 0.0));
+    REQUIRE_FALSE(beatGrid(0.0));
+}

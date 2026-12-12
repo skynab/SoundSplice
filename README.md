@@ -25,7 +25,7 @@ edit and process audio on a multi-track timeline, then export the result.
   lanes you can draw or record, and master gain automation.
 - **Mastering and analysis** — a master-bus mastering rack (EQ, exciter, widener, reverb,
   maximizer) with presets, and a spectrum analyser for a selection.
-- **Export** — WAV, AIFF, FLAC, Ogg Vorbis or MP3, as a full mix or as per-track stems.
+- **Export** — WAV, BW64, Wave64, AIFF, FLAC, WavPack, Ogg Vorbis, Opus or MP3 (and M4A on Windows), as a full mix or as per-track stems.
 - **Workspace** — dockable panes you can rearrange by dragging tabs, with built-in *Multitrack*
   and *Waveform* layouts, and undo/redo for every document edit.
 

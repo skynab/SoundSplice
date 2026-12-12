@@ -64,7 +64,7 @@ all three.
 
 | # | Work | Why |
 | --- | --- | --- |
-| 0.1 | 🟡 **Time base in seconds/samples** for audio clips, keeping beats for MIDI and the Session view ✅ (audio tracks keep their time when the tempo changes; `src/model/Timebase.h`). Ruler toggles between h:m:s ✅, samples ✅, timecode frames at 24/25/30 fps ✅ and bars/beats ✅ (View > Time Format, with the grid and snapping). Clip storage stays in beats while the song has one tempo, where the two are equivalent. | Sample-accurate editing, and podcast/voice workflows where tempo means nothing |
+| 0.1 | ✅ **Time base in seconds/samples** for audio clips, keeping beats for MIDI and the Session view ✅ (audio tracks keep their time when the tempo changes; `src/model/Timebase.h`). Ruler toggles between h:m:s ✅, samples ✅, timecode frames at 24/25/30 fps ✅ and bars/beats ✅ (View > Time Format, with the grid and snapping). Clip storage stays in beats while the song has one tempo, where the two are equivalent. | Sample-accurate editing, and podcast/voice workflows where tempo means nothing |
 | 0.2 | ✅ **`Clip::sourceOffsetSeconds`** (non-destructive trim, split and left-edge drag; see `src/app/ClipWindow.h`) plus per-clip fade-in/out lengths and shapes (`src/engine/ClipFade.h`; drag a clip's top corners, right-click for shapes), all non-destructive | Trim/split/slip without writing files; the basis for crossfades and takes |
 | 0.3 | ✅ **Project audio folder**: a saved project's recordings and edits live in "&lt;Name&gt; Audio" beside it, referred to by relative path, collected on save and cleaned up when unused (`src/app/ProjectMedia.h`). **Block-based audio store**: an edited clip plays a sample sequence (a `.sseq` list of spans over audio files, `src/engine/SampleSequence.h`) read through a registered `AudioFormat` (`src/engine/SequenceAudioFormat.h`). An edit reads only the selected samples and writes only its result as new float blocks; everything else, including the imported file, stays shared and untouched, so undo steps cost almost nothing. The editor's waveform peaks are built a chunk at a time, and clips a minute or longer play from disk (`src/engine/ClipStream.h`): a loader thread pages audio in ahead of every playing position and lets it go behind, while exports load whatever they need on the spot | Handles long files, keeps projects self-contained, and makes edit files collectable |
 | 0.4 | ✅ **Unified `Processor` interface**: one effect definition with parameter descriptors (`src/model/EffectParams.h`) that runs real-time in the chain, offline on a selection, and as a live preview (Apply Effects' Preview button; `src/engine/AuditionPlayer.h`). Built-ins and hosted plugins both do: plugins can be added, edited, previewed and applied in Apply Effects, rendered in blocks with latency compensation. | Every Phase 2 effect then costs about one DSP file, with no new dialog or wiring |
@@ -221,13 +221,13 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
   2026-10-01). ✅ **Bus tracks and sends** (Edit > Add Bus Track, or Add Bus in the mixer: a mixer strip's
   Out routes the track to a bus, Sends adds sends at their own level, pre or post fader; buses feed
   buses, never in a loop; solo follows the routing and delay compensation counts each bus on the way
-  out; `src/model/Routing.h`, `src/engine/MixRouting.h`; the headless bounce tool doesn't route yet) ·
+  out; `src/model/Routing.h`, `src/engine/MixRouting.h`; `soundsplice-cli render` routes through the app's own
+  export, and the bounce smoke test sends its tone through a bus and a send and checks what comes out) ·
   ✅ **sidechain** (a compressor's or gate's Key button in the effects panel: it listens to another track's
   output as it leaves its fader, rendered first; `FXKEY`) · ✅ **tempo changes** (right-click the ruler to add,
   edit, ramp or remove one, drag its flag to move it; the tempo control edits the tempo in force at the
-  playhead; audio keeps its time and instrument parts their beats; clip edits, fades, the seconds grid and
-  label import/export measure through the map, `model::BeatClock`; snapping to the seconds grid still steps
-  at the starting tempo) · ✅ **warp** (right-click an audio clip: Detect Clip Tempo or Set Clip Tempo, then Warp
+  playhead; audio keeps its time and instrument parts their beats; clip edits, fades, the seconds grid,
+  snapping to it (`app::secondsGrid`) and label import/export measure through the map, `model::BeatClock`) · ✅ **warp** (right-click an audio clip: Detect Clip Tempo or Set Clip Tempo, then Warp
   to Song Tempo; the clip keeps its beats and its audio is stretched, pitch kept, by Signalsmith Stretch, following
   tempo changes; one stretch per clip, from the tempo where it starts; `src/model/Warp.h`,
   `src/engine/TempoDetect.h`)
@@ -304,7 +304,10 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
   **WavPack** (16/24/32-bit float, four compression levels), each written by its own BSD library with tags and
   cover (`src/engine/AudioFormats.cpp`) · ✅ RF64 (JUCE's WAV writer switches to it past 4 GB) · 🟡 M4A/AAC: on Windows, by
   the system's own AAC encoder (Media Foundation; 96-192 kbps, no tags - the system's writer can't add them) ✅,
-  not yet on macOS or Linux · ⬜ BW64, W64
+  not yet on macOS or Linux · ✅ **BW64** (ITU-R BS.2088, named .wav as it says: JUCE's WAV writer, BWF, iXML
+  and INFO tags included, then its header made BW64's in place, `pcmcontainer::bw64Patches`; the container,
+  without ADM metadata) and **Wave64** (16/24/32-bit float, any rate, no tags; `pcmcontainer::wave64Header`),
+  each read back by the app's own readers (`src/engine/PcmContainers.h`)
 - ✅ **Export multiple**: one file per label, region or track, with **filename wildcards**: Export Audio's Range
   writes one file per marker range, named by a pattern ($project $region $index $date), with stems per range
   when asked; per track is stems (`src/app/ExportNaming.h`). ✅ One file per point label: Range > Split at every

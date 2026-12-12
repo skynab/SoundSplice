@@ -1640,7 +1640,7 @@ private:
             const double tolerance = kSnapMagnetPixels / std::max(1.0e-3, (double) geometry_.pixelsPerBeat());
             const double wanted    = markerOriginalStart_ + (geometry_.beatForX(e.position.x) - markerGrabBeat_);
             markerPreviewStart_    = std::max(0.0, app::snapSpanStart(wanted, marker->lengthBeats, magnets, tolerance,
-                                                                      snapToGrid_ != invert, snapUnitBeats()));
+                                                                      snapGrid(snapToGrid_ != invert)));
             repaint();
             return;
         }
@@ -1693,10 +1693,9 @@ private:
         // going to the menu. One modifier that always means "the other one"
         // is easier to remember than one that only works in one direction.
         const bool   invert    = e.mods.isAltDown();
-        const bool   gridOn    = snapToGrid_ != invert;
+        const auto   grid      = snapGrid(snapToGrid_ != invert);
         const auto   magnets   = invert ? std::vector<double> {} : magnetsExcluding(dragTrackIndex_, dragClipIndex_);
         const double tolerance = kSnapMagnetPixels / std::max(1.0e-3, (double) geometry_.pixelsPerBeat());
-        const double gridUnit  = snapUnitBeats();
 
         if (fadeDrag_ != 0)
         {
@@ -1739,7 +1738,7 @@ private:
                 && dragClipIndex_ < (int) song_.tracks[(size_t) dragTrackIndex_].clips.size())
             {
                 const auto& clip    = song_.tracks[(size_t) dragTrackIndex_].clips[(size_t) dragClipIndex_];
-                const auto  start   = std::max(0.0, app::snapPosition(currentBeat, magnets, tolerance, gridOn, gridUnit));
+                const auto  start   = std::max(0.0, app::snapPosition(currentBeat, magnets, tolerance, grid));
                 const auto  trimmed = trimClipStart(clip, start, clock_, kMinClipBeats);
                 dragPreviewStart_  = trimmed.startBeats;
                 dragPreviewLength_ = trimmed.lengthBeats;
@@ -1748,14 +1747,13 @@ private:
         else if (resizing_)
         {
             // The end is what's being placed, so the end is what snaps.
-            const double end   = app::snapPosition(currentBeat, magnets, tolerance, gridOn, gridUnit);
+            const double end   = app::snapPosition(currentBeat, magnets, tolerance, grid);
             dragPreviewLength_ = std::max(kMinClipBeats, end - dragPreviewStart_);
         }
         else
         {
             dragPreviewStart_ = std::max(0.0, app::snapSpanStart(dragOriginalStart_ + (currentBeat - dragGrabBeat_),
-                                                                 dragOriginalLength_, magnets, tolerance,
-                                                                 gridOn, gridUnit));
+                                                                 dragOriginalLength_, magnets, tolerance, grid));
 
             // Follows the mouse into a different lane only if that track can
             // actually take this clip (see typesAreCompatibleForClipMove) —
@@ -2329,16 +2327,16 @@ private:
         }
     }
 
-    /** What a dragged clip edge or position snaps to, in beats: a whole beat
-        when counting bars and beats, the minor grid step when counting
-        minutes and seconds. */
-    double snapUnitBeats() const
+    /** Where the grid puts a dragged clip edge or position, if @p on: on a
+        whole beat when counting bars and beats, else on the nearest minor
+        line of the time grid, through the tempo map as the grid is drawn. */
+    app::SnapGrid snapGrid(bool on) const
     {
+        if (! on)
+            return {};
         if (timeDisplay_.format == app::TimeFormat::BarsBeats)
-            return 1.0;
-
-        const double secondsPerBeat = 60.0 / juce::jmax(1.0, song_.bpm);
-        return secondsGridSteps().second / secondsPerBeat;
+            return app::beatGrid(1.0);
+        return app::secondsGrid(clock_, secondsGridSteps().second);
     }
 
     double quartersPerBar() const
@@ -2556,10 +2554,9 @@ private:
         flipping the grid setting and dropping the rest for one drag. */
     double snappedBeatAt(float x, bool invert) const
     {
-        const bool   gridOn    = snapToGrid_ != invert;
         const auto   magnets   = invert ? std::vector<double> {} : magnetsExcluding(-1, -1);
         const double tolerance = kSnapMagnetPixels / std::max(1.0e-3, (double) geometry_.pixelsPerBeat());
-        return std::max(0.0, app::snapPosition(geometry_.beatForX(x), magnets, tolerance, gridOn, snapUnitBeats()));
+        return std::max(0.0, app::snapPosition(geometry_.beatForX(x), magnets, tolerance, snapGrid(snapToGrid_ != invert)));
     }
 
     // Razor areas, and the drags making or moving them: the areas before a

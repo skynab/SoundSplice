@@ -10,7 +10,8 @@ namespace soundsplice::engine
     Every audio file format SoundSplice reads: JUCE's own (WAV, AIFF, FLAC,
     Ogg Vorbis, MP3), plus Opus and WavPack through their BSD-licensed
     libraries (cmake/codecs.cmake), and Wave64, RF64/BW64 and CAF PCM through
-    engine/PcmContainers.h. Decode only.
+    engine/PcmContainers.h. A BW64 file named .wav, which JUCE's WAV reader
+    turns down, is read by ours after it.
 
     Anything that opens audio a person brought in registers these, not
     registerBasicFormats, or a clip imported from one of them would play as
@@ -22,6 +23,16 @@ namespace audioformats
     /** The formats above, then registerBasicFormats, so ours are tried first
         for their own extensions. */
     void registerAll(juce::AudioFormatManager& formats);
+
+    /** Sony Wave64, read and written: 8 to 32 bits (32 as float unless
+        integers are asked for), any rate, no tags. */
+    std::unique_ptr<juce::AudioFormat> createWave64Format();
+
+    /** Makes the RIFF or RF64 WAV that JUCE's writer left at @p file a BW64
+        file (ITU-R BS.2088), in place: its header gains the 64-bit sizes,
+        and its tags (BWF, iXML, INFO) and samples stay as they are. False,
+        leaving the file as it was, if it isn't laid out as JUCE lays one out. */
+    bool convertToBw64(const juce::File& file);
 
     /** The two formats written by their own libraries rather than a JUCE
         writer. Each writes @p audio whole, with @p tags, or nothing.

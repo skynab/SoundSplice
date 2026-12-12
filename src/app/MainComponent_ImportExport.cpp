@@ -1369,9 +1369,7 @@ void MainComponent::exportToDeliverySpec(int specIndex)
     const auto& spec = specs[(size_t) specIndex];
 
     app::ExportChoice choice;
-    for (const auto format : engine::allExportFormats())
-        if (engine::extensionFor(format) == spec.exportFormat)
-            choice.options.format = format;
+    choice.options.format = engine::exportFormatForKey(spec.exportFormat).value_or(engine::ExportFormat::Wav);
     choice.options.sampleRate        = spec.exportRate;
     choice.options.bitsPerSample     = choice.options.format == engine::ExportFormat::Wav ? 24 : 16;
     choice.options.qualityIndex      = 3;

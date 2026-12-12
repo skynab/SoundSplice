@@ -3,6 +3,8 @@
 
 #include <engine/PcmContainers.h>
 
+#include <algorithm>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -257,4 +259,183 @@ TEST_CASE("Other files, and truncated headers, aren't taken for containers", "[e
     Bytes shortCaf;
     put(shortCaf, "caff");
     REQUIRE_FALSE(parseCaf(readerOf(shortCaf), shortCaf.size()));
+}
+
+// ---- writing ----------------------------------------------------------------
+
+TEST_CASE("A Wave64 header as the writer builds it reads back", "[engine][pcmcontainer]")
+{
+    struct Case
+    {
+        int         channels, bits;
+        bool        floating;
+        RawEncoding encoding;
+    };
+    for (const auto& c : { Case { 1, 8, false, RawEncoding::Unsigned8 }, Case { 2, 16, false, RawEncoding::Signed16 },
+                           Case { 2, 24, false, RawEncoding::Signed24 }, Case { 2, 32, true, RawEncoding::Float32 },
+                           Case { 6, 24, false, RawEncoding::Signed24 } })
+    {
+        INFO(c.channels << " channels at " << c.bits << " bits");
+        const std::uint64_t frames = 7; // never a whole number of 8 bytes in mono 8-bit
+        const auto          bytes  = frames * (std::uint64_t) c.channels * (std::uint64_t) c.bits / 8;
+
+        Bytes file = wave64Header(c.channels, 44100.0, c.bits, c.floating, bytes);
+        REQUIRE(file.size() == wave64Header(c.channels, 44100.0, c.bits, c.floating, 0).size()); // fixed length
+        const auto dataAt = file.size();
+        file.resize(file.size() + bytes, 0x55);
+        while (file.size() % 8 != 0)
+            file.push_back(0);
+        REQUIRE(detail::littleEndian(file.data() + 16, 8) == file.size()); // the whole file, padding and all
+
+        const auto parsed = parseWave64(readerOf(file), file.size());
+        REQUIRE(parsed);
+        REQUIRE(parsed->format.encoding == c.encoding);
+        REQUIRE(parsed->format.channels == c.channels);
+        REQUIRE(parsed->format.sampleRate == 44100.0);
+        REQUIRE(parsed->dataOffset == dataAt);
+        REQUIRE(parsed->frames == frames);
+    }
+}
+
+namespace
+{
+    void applyPatches(Bytes& file, const std::vector<Patch>& patches)
+    {
+        for (const auto& patch : patches)
+        {
+            REQUIRE(patch.offset + patch.bytes.size() <= file.size());
+            std::copy(patch.bytes.begin(), patch.bytes.end(), file.begin() + (std::ptrdiff_t) patch.offset);
+        }
+    }
+
+    /** A WAV laid out as JUCE's writer lays one out: the padding chunk first,
+        @p junk bytes of it (28, or 52 when the format chunk is the short
+        one), then fmt, a bext chunk and the samples. */
+    Bytes juceWav(std::uint64_t junk, std::uint64_t frames, std::uint64_t& dataAt)
+    {
+        Bytes file;
+        put(file, "RIFF");
+        putLE(file, 0, 4);
+        put(file, "WAVE");
+        put(file, "JUNK");
+        putLE(file, junk, 4);
+        file.resize(file.size() + junk, 0);
+
+        const auto fmt = pcm16Format(2, 48000);
+        put(file, "fmt ");
+        putLE(file, fmt.size(), 4);
+        file.insert(file.end(), fmt.begin(), fmt.end());
+
+        put(file, "bext");
+        putLE(file, 6, 4);
+        put(file, "tagged");
+
+        put(file, "data");
+        putLE(file, frames * 4, 4);
+        dataAt = file.size() - 8;
+        for (std::uint64_t i = 0; i < frames * 4; ++i)
+            file.push_back((std::uint8_t) i);
+
+        const auto riffSize = file.size() - 8;
+        for (int i = 0; i < 4; ++i)
+            file[4 + (size_t) i] = (std::uint8_t) (riffSize >> (8 * i));
+        return file;
+    }
+
+    /** The chunk ids from the first after the header to the data, by walking
+        the sizes as a reader does. */
+    std::vector<std::string> chunkIds(const Bytes& file)
+    {
+        std::vector<std::string> ids;
+        for (std::uint64_t at = 12; at + 8 <= file.size();)
+        {
+            ids.emplace_back((const char*) file.data() + at, 4);
+            if (ids.back() == "data")
+                break;
+            const auto size = detail::littleEndian(file.data() + at + 4, 4);
+            at += 8 + size + (size & 1);
+        }
+        return ids;
+    }
+}
+
+TEST_CASE("A WAV as JUCE leaves it becomes BW64 in place", "[engine][pcmcontainer]")
+{
+    for (const std::uint64_t junk : { 52u, 28u })
+    {
+        INFO("padding of " << junk);
+        std::uint64_t dataAt = 0;
+        const auto    wav    = juceWav(junk, 5, dataAt);
+
+        const auto patches = bw64Patches(readerOf(wav), wav.size());
+        REQUIRE(patches);
+        Bytes bw64 = wav;
+        applyPatches(bw64, *patches);
+        REQUIRE(bw64.size() == wav.size());
+
+        REQUIRE(std::memcmp(bw64.data(), "BW64", 4) == 0);
+        REQUIRE(detail::littleEndian(bw64.data() + 4, 4) == 0xffffffffu);
+        REQUIRE(std::memcmp(bw64.data() + 12, "ds64", 4) == 0);
+        REQUIRE(detail::littleEndian(bw64.data() + 16, 4) == 28);
+        REQUIRE(detail::littleEndian(bw64.data() + 20, 8) == bw64.size() - 8); // the file
+        REQUIRE(detail::littleEndian(bw64.data() + 28, 8) == 20);              // the samples
+        REQUIRE(detail::littleEndian(bw64.data() + 36, 8) == 5);               // frames
+        REQUIRE(detail::littleEndian(bw64.data() + dataAt + 4, 4) == 0xffffffffu);
+
+        // The rest of the padding stays padding, and every chunk is where it was.
+        const auto ids = chunkIds(bw64);
+        if (junk == 52)
+            REQUIRE(ids == std::vector<std::string> { "ds64", "JUNK", "fmt ", "bext", "data" });
+        else
+            REQUIRE(ids == std::vector<std::string> { "ds64", "fmt ", "bext", "data" });
+        REQUIRE(std::memcmp(bw64.data() + dataAt + 8, wav.data() + dataAt + 8, 20) == 0);
+
+        const auto parsed = parseRf64(readerOf(bw64), bw64.size());
+        REQUIRE(parsed);
+        REQUIRE(parsed->dataOffset == dataAt + 8);
+        REQUIRE(parsed->frames == 5);
+    }
+}
+
+TEST_CASE("An RF64 file only changes its id to become BW64", "[engine][pcmcontainer]")
+{
+    std::uint64_t dataAt = 0;
+    Bytes         file   = juceWav(28, 3, dataAt);
+    applyPatches(file, *bw64Patches(readerOf(file), file.size())); // BW64, sizes in ds64
+    std::memcpy(file.data(), "RF64", 4);
+
+    const auto patches = bw64Patches(readerOf(file), file.size());
+    REQUIRE(patches);
+    REQUIRE(patches->size() == 2); // the id, and the data's size, already -1
+    applyPatches(file, *patches);
+    REQUIRE(std::memcmp(file.data(), "BW64", 4) == 0);
+    REQUIRE(parseRf64(readerOf(file), file.size())->frames == 3);
+}
+
+TEST_CASE("A file not laid out as JUCE's WAV writer leaves one isn't made BW64", "[engine][pcmcontainer]")
+{
+    // No padding to turn into ds64.
+    Bytes noJunk;
+    put(noJunk, "RIFF");
+    putLE(noJunk, 0, 4);
+    put(noJunk, "WAVE");
+    const auto fmt = pcm16Format(1, 8000);
+    put(noJunk, "fmt ");
+    putLE(noJunk, fmt.size(), 4);
+    noJunk.insert(noJunk.end(), fmt.begin(), fmt.end());
+    put(noJunk, "data");
+    putLE(noJunk, 4, 4);
+    putLE(noJunk, 0, 4);
+    REQUIRE_FALSE(bw64Patches(readerOf(noJunk), noJunk.size()));
+
+    // Padding too short to hold it, or nothing after it.
+    std::uint64_t dataAt = 0;
+    const auto    small  = juceWav(16, 2, dataAt);
+    REQUIRE_FALSE(bw64Patches(readerOf(small), small.size()));
+    auto noData = juceWav(52, 2, dataAt);
+    noData.resize((size_t) dataAt); // cut off before the data chunk
+    REQUIRE_FALSE(bw64Patches(readerOf(noData), noData.size()));
+
+    Bytes junk(64, 0x42);
+    REQUIRE_FALSE(bw64Patches(readerOf(junk), junk.size()));
 }

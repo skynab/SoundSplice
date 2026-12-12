@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -32,21 +33,24 @@ enum class ExportFormat
     Opus,
     WavPack,
     M4a, // Windows only: the system's AAC encoder (see writeM4a)
+    Wave64,
+    Bw64, // JUCE's WAV, its header made BW64's (see convertToBw64)
 };
 
-/** How many formats this platform can export: M4A comes last, and only
-    where the system has an AAC encoder to write it with. */
+/** How many formats this platform can export: M4A only where the system has
+    an AAC encoder to write it with. */
 #if JUCE_WINDOWS
-inline constexpr int kNumExportFormats = 8;
+inline constexpr int kNumExportFormats = 10;
 #else
-inline constexpr int kNumExportFormats = 7;
+inline constexpr int kNumExportFormats = 9;
 #endif
 
+/** In the order the export dialog lists them. */
 inline const std::array<ExportFormat, kNumExportFormats>& allExportFormats()
 {
     static const std::array<ExportFormat, kNumExportFormats> formats {
-        ExportFormat::Wav, ExportFormat::Aiff, ExportFormat::Flac, ExportFormat::WavPack,
-        ExportFormat::OggVorbis, ExportFormat::Opus, ExportFormat::Mp3,
+        ExportFormat::Wav, ExportFormat::Aiff, ExportFormat::Bw64, ExportFormat::Wave64,
+        ExportFormat::Flac, ExportFormat::WavPack, ExportFormat::OggVorbis, ExportFormat::Opus, ExportFormat::Mp3,
        #if JUCE_WINDOWS
         ExportFormat::M4a,
        #endif
@@ -90,7 +94,7 @@ struct ExportOptions
     ExportFormat   format   = ExportFormat::Wav;
     ExportContents contents = ExportContents::MasterMix;
 
-    /** 16, 24, or 32. For WAV and AIFF, 32 means IEEE float rather than
+    /** 16, 24, or 32. For the PCM formats, 32 means IEEE float rather than
         32-bit integer - a float file is what you want when the mix will be
         processed further, since it cannot clip on the way out. Ignored by the
         formats where usesBitDepth() is false. */
@@ -127,7 +131,8 @@ struct ExportOptions
     ExportTags   tags;
 };
 
-/** The file extension, without the dot. */
+/** The file extension, without the dot. BW64 shares WAV's: BS.2088 names
+    its files .wav, and that's what the tools that read them look for. */
 inline juce::String extensionFor (ExportFormat format)
 {
     switch (format)
@@ -140,8 +145,41 @@ inline juce::String extensionFor (ExportFormat format)
         case ExportFormat::Opus:      return "opus";
         case ExportFormat::WavPack:   return "wv";
         case ExportFormat::M4a:       return "m4a";
+        case ExportFormat::Wave64:    return "w64";
+        case ExportFormat::Bw64:      return "wav";
     }
     return "wav";
+}
+
+/** A name for the format no other format has, for keeping a choice in a
+    preset or a queue: the extension, but "bw64" for BW64, whose extension
+    is WAV's. */
+inline juce::String keyFor (ExportFormat format)
+{
+    return format == ExportFormat::Bw64 ? juce::String ("bw64") : extensionFor (format);
+}
+
+/** The format @p key names (keyFor), if any. */
+inline std::optional<ExportFormat> exportFormatForKey (const juce::String& key)
+{
+    for (const auto format : allExportFormats())
+        if (keyFor (format) == key)
+            return format;
+    return std::nullopt;
+}
+
+/** The format a file named @p file is written in: the first whose extension
+    it has, so a .wav is WAV rather than BW64, or else whose key it has (a
+    .bw64 is BW64). Nothing for any other name. */
+inline std::optional<ExportFormat> exportFormatForFile (const juce::File& file)
+{
+    for (const auto format : allExportFormats())
+        if (file.hasFileExtension (extensionFor (format)))
+            return format;
+    for (const auto format : allExportFormats())
+        if (file.hasFileExtension (keyFor (format)))
+            return format;
+    return std::nullopt;
 }
 
 /** What the format is called in the export dialog, with the trade it makes -
@@ -158,6 +196,8 @@ inline juce::String displayNameFor (ExportFormat format)
         case ExportFormat::Opus:      return "Opus (lossy, best for speech and streaming)";
         case ExportFormat::WavPack:   return "WavPack (lossless, compressed)";
         case ExportFormat::M4a:       return "M4A / AAC (lossy, for Apple devices and podcasts)";
+        case ExportFormat::Wave64:    return "Wave64 (uncompressed, past 4 GB)";
+        case ExportFormat::Bw64:      return "BW64 (uncompressed broadcast WAV, past 4 GB)";
     }
     return "WAV";
 }
@@ -168,7 +208,9 @@ namespace detail
     {
         switch (format)
         {
-            case ExportFormat::Wav:       return std::make_unique<juce::WavAudioFormat>();
+            case ExportFormat::Wav:
+            case ExportFormat::Bw64:      return std::make_unique<juce::WavAudioFormat>();
+            case ExportFormat::Wave64:    return audioformats::createWave64Format();
             case ExportFormat::Aiff:      return std::make_unique<juce::AiffAudioFormat>();
             case ExportFormat::Flac:      return std::make_unique<juce::FlacAudioFormat>();
             case ExportFormat::OggVorbis: return std::make_unique<juce::OggVorbisAudioFormat>();
@@ -187,6 +229,8 @@ inline bool usesBitDepth (ExportFormat format)
 {
     return format == ExportFormat::Wav
         || format == ExportFormat::Aiff
+        || format == ExportFormat::Bw64
+        || format == ExportFormat::Wave64
         || format == ExportFormat::Flac
         || format == ExportFormat::WavPack;
 }
@@ -392,12 +436,15 @@ inline bool writeAudioFile (const juce::File& file,
     // actually written or it is the wrong size.
     int resolvedBits = options.bitsPerSample;
 
+    // BW64 is a WAV until it's written, so it takes WAV's tags: BWF, iXML
+    // and INFO. Wave64 takes none.
     auto writerOptions = juce::AudioFormatWriterOptions{}
                              .withSampleRate (options.sampleRate)
                              .withNumChannels (buffer.getNumChannels())
                              .withQualityOptionIndex (options.qualityIndex)
                              .withMetadataValues (tags::writerMetadata (options.tags,
-                                                                        options.format == ExportFormat::Wav,
+                                                                        options.format == ExportFormat::Wav
+                                                                            || options.format == ExportFormat::Bw64,
                                                                         options.format == ExportFormat::OggVorbis));
 
     if (usesBitDepth (options.format))
@@ -409,7 +456,7 @@ inline bool writeAudioFile (const juce::File& file,
         writerOptions = writerOptions.withBitsPerSample (bits);
         resolvedBits  = bits;
 
-        // 32-bit means *float* for WAV and AIFF. Written as 32-bit integer
+        // 32-bit means *float* for the PCM formats. Written as 32-bit integer
         // instead, a mix that touches full scale would come back subtly
         // different, and the whole point of asking for 32 is that it doesn't.
         if (bits == 32)
@@ -443,14 +490,17 @@ inline bool writeAudioFile (const juce::File& file,
     // where a meaningful part of the data gets written.
     writer.reset();
 
-    // The tags the writer had no way to take: FLAC's blocks and MP3's ID3.
-    const bool tagged = ok && tags::finishFile (file, options.format == ExportFormat::Flac,
-                                                options.format == ExportFormat::Mp3, options.tags);
+    // BW64: the WAV just written, its header made BW64's in place.
+    const bool made = ok && (options.format != ExportFormat::Bw64 || audioformats::convertToBw64 (file));
 
-    if (! ok || ! tagged)
+    // The tags the writer had no way to take: FLAC's blocks and MP3's ID3.
+    const bool tagged = made && tags::finishFile (file, options.format == ExportFormat::Flac,
+                                                  options.format == ExportFormat::Mp3, options.tags);
+
+    if (! made || ! tagged)
         file.deleteFile();
 
-    return ok && tagged;
+    return made && tagged;
 }
 
 } // namespace soundsplice::engine

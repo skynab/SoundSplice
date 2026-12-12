@@ -1,9 +1,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <cstring>
 
 #include "AppFixture.h"
 #include "CommandTable.h"
+#include "engine/AudioFormats.h"
 
 using namespace soundsplice;
 using T = MainComponentTestAccess;
@@ -180,6 +182,31 @@ TEST_CASE("Save writes the edits into the file, and undoing it brings the old au
     REQUIRE(T::run(*app, commands::undo)); // and the delete
     const auto* original = T::selectedClip(*app);
     REQUIRE(std::abs(AppFixture::secondsIn(juce::File(juce::String::fromUTF8(original->audioFile.c_str()))) - 2.0) < 0.01);
+}
+
+TEST_CASE("Save keeps a BW64 file BW64", "[app][waveform][save]")
+{
+    // A .wav that's BW64 inside: JUCE's WAV writer would write it back as
+    // a plain WAV, so the save makes its header BW64's again.
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    const auto wav  = app.writeTone("broadcast", 2.0);
+    const auto file = wav.getSiblingFile("broadcast-bw64.wav");
+    REQUIRE(wav.copyFileTo(file));
+    REQUIRE(engine::audioformats::convertToBw64(file));
+    REQUIRE(file.loadFileAsString().startsWith("BW64"));
+
+    T::open(*app, file);
+    REQUIRE(waveformTrack(*app) != nullptr);
+    T::editor(*app).selectRange({ 0.5, 1.0 });
+    REQUIRE(T::run(*app, commands::deleteAudio));
+    T::save(*app);
+
+    juce::MemoryBlock saved;
+    REQUIRE(file.loadFileAsData(saved));
+    REQUIRE(saved.getSize() > 4);
+    CHECK(std::memcmp(saved.getData(), "BW64", 4) == 0);
+    CHECK(std::abs(AppFixture::secondsIn(file) - 1.5) < 0.01);
 }
 
 TEST_CASE("Closing a Waveform file removes it, and undo brings it back to Open Files", "[app][waveform]")

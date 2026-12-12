@@ -76,6 +76,16 @@ TEST_CASE("Render presets and queue jobs keep every choice", "[gui][renderqueue]
 
     REQUIRE(choices::deserializeQueue("").empty());
     REQUIRE_FALSE(choices::deserializeJob("<RENDER_JOB/>").has_value()); // no files: not a job
+
+    // Every format comes back as itself, BW64 too, though its files are .wav.
+    for (const auto format : engine::allExportFormats())
+    {
+        app::ExportChoice each;
+        each.options.format = format;
+        const auto back     = choices::deserializePresets(choices::serializePresets({ { "Each", each } }));
+        REQUIRE(back.size() == 1);
+        REQUIRE(back[0].choice.options.format == format);
+    }
 }
 
 TEST_CASE("Export Audio's boxes show a preset as it was saved", "[gui][renderqueue]")

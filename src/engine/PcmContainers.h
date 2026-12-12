@@ -5,6 +5,7 @@
 #include <cstring>
 #include <functional>
 #include <optional>
+#include <vector>
 
 #include "engine/RawPcm.h"
 
@@ -19,6 +20,10 @@ namespace soundsplice::engine
     comes down to a RawPcmFormat and where the samples are, and the samples are
     then read exactly as Import Raw Data reads them. JUCE-free, reading through
     a callback, so each layout is tested on bytes built in memory.
+
+    Two are written too: Wave64 from the header wave64Header builds, and BW64
+    as JUCE's WAV writer leaves a file, with bw64Patches making its header
+    BW64's.
 */
 struct PcmContainer
 {
@@ -112,6 +117,159 @@ namespace pcmcontainer
         {
             return { 0x72, 0x69, 0x66, 0x66, 0x2e, 0x91, 0xcf, 0x11, 0xa5, 0xd6, 0x28, 0xdb, 0x04, 0xc1, 0x00, 0x00 };
         }
+
+        inline void putLittleEndian(std::vector<std::uint8_t>& out, std::uint64_t value, int count)
+        {
+            for (int i = 0; i < count; ++i)
+                out.push_back((std::uint8_t) (value >> (8 * i)));
+        }
+
+        inline void putBytes(std::vector<std::uint8_t>& out, const std::uint8_t* bytes, std::size_t count)
+        {
+            out.insert(out.end(), bytes, bytes + count);
+        }
+
+        inline void putId(std::vector<std::uint8_t>& out, const char* fourcc)
+        {
+            putBytes(out, reinterpret_cast<const std::uint8_t*>(fourcc), 4);
+        }
+    }
+
+    /** The header a Wave64 file starts with, holding @p dataBytes bytes of
+        interleaved little-endian samples: the file's own chunk, a format
+        chunk (WAVEFORMATEX; WAVEFORMATEXTENSIBLE past two channels) and the
+        data chunk's header. The samples follow it, then zeros to the 8-byte
+        boundary every Wave64 chunk ends on. Its length doesn't depend on
+        @p dataBytes, so a writer writes it first and again once it knows.
+        8-bit samples are unsigned, as in WAV; @p floating is 32-bit float. */
+    inline std::vector<std::uint8_t> wave64Header(int channels, double sampleRate, int bits, bool floating,
+                                                  std::uint64_t dataBytes)
+    {
+        const bool          extensible = channels > 2;
+        const std::uint64_t fmtBody    = extensible ? 40 : 16;
+        const std::uint64_t blockAlign = (std::uint64_t) channels * (std::uint64_t) bits / 8;
+        const std::uint64_t padded     = (dataBytes + 7) & ~(std::uint64_t) 7;
+        const int           tag        = floating ? 3 : 1;
+
+        std::vector<std::uint8_t> out;
+        detail::putBytes(out, detail::w64RiffId().data(), 16);
+        detail::putLittleEndian(out, 40 + (24 + fmtBody) + 24 + padded, 8); // the whole file
+        detail::putBytes(out, detail::w64Id("wave").data(), 16);
+
+        detail::putBytes(out, detail::w64Id("fmt ").data(), 16);
+        detail::putLittleEndian(out, 24 + fmtBody, 8);
+        detail::putLittleEndian(out, extensible ? 0xfffe : (std::uint64_t) tag, 2);
+        detail::putLittleEndian(out, (std::uint64_t) channels, 2);
+        detail::putLittleEndian(out, (std::uint64_t) sampleRate, 4);
+        detail::putLittleEndian(out, (std::uint64_t) sampleRate * blockAlign, 4); // bytes a second
+        detail::putLittleEndian(out, blockAlign, 2);
+        detail::putLittleEndian(out, (std::uint64_t) bits, 2);
+        if (extensible)
+        {
+            // No speaker positions, then the sub-format: PCM's or float's GUID.
+            static constexpr std::uint8_t guidTail[] { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 };
+            detail::putLittleEndian(out, 22, 2);
+            detail::putLittleEndian(out, (std::uint64_t) bits, 2);
+            detail::putLittleEndian(out, 0, 4);
+            detail::putLittleEndian(out, (std::uint64_t) tag, 4);
+            detail::putBytes(out, guidTail, sizeof guidTail);
+        }
+
+        detail::putBytes(out, detail::w64Id("data").data(), 16);
+        detail::putLittleEndian(out, 24 + dataBytes, 8); // the padding isn't counted
+        return out;
+    }
+
+    /** Bytes to write at an offset in a file. */
+    struct Patch
+    {
+        std::uint64_t             offset = 0;
+        std::vector<std::uint8_t> bytes;
+    };
+
+    /** What to write over a RIFF or RF64 WAVE file, as JUCE's WAV writer
+        leaves one, to make it BW64 (ITU-R BS.2088): the id made BW64, the
+        padding chunk JUCE keeps after the header made the ds64 chunk with the
+        real sizes, and the 32-bit sizes set to -1, which says to read those.
+        Nothing moves, so a file of any length changes in a few bytes. Nothing
+        if the file isn't laid out that way. */
+    inline std::optional<std::vector<Patch>> bw64Patches(const ReadAt& read, std::uint64_t fileLength)
+    {
+        std::uint8_t header[12];
+        if (fileLength < 12 || ! read(0, header, sizeof header) || std::memcmp(header + 8, "WAVE", 4) != 0)
+            return std::nullopt;
+        const bool riff = std::memcmp(header, "RIFF", 4) == 0;
+        if (! riff && std::memcmp(header, "RF64", 4) != 0)
+            return std::nullopt;
+
+        std::uint64_t junkSize = 0, dataSize64 = 0, dataAt = 0, dataSize = 0, blockAlign = 0;
+        for (std::uint64_t at = 12; at + 8 <= fileLength;)
+        {
+            std::uint8_t chunk[8];
+            if (! read(at, chunk, sizeof chunk))
+                return std::nullopt;
+            const auto size = detail::littleEndian(chunk + 4, 4);
+
+            if (at == 12 && std::memcmp(chunk, "JUNK", 4) == 0)
+                junkSize = size;
+            else if (std::memcmp(chunk, "ds64", 4) == 0)
+            {
+                std::uint8_t ds64[16];
+                if (size < 16 || ! read(at + 8, ds64, sizeof ds64))
+                    return std::nullopt;
+                dataSize64 = detail::littleEndian(ds64 + 8, 8);
+            }
+            else if (std::memcmp(chunk, "fmt ", 4) == 0)
+            {
+                std::uint8_t fmt[16];
+                if (size < 16 || ! read(at + 8, fmt, sizeof fmt))
+                    return std::nullopt;
+                blockAlign = detail::littleEndian(fmt + 12, 2);
+            }
+            else if (std::memcmp(chunk, "data", 4) == 0)
+            {
+                dataAt   = at;
+                dataSize = size == 0xffffffffu ? dataSize64 : size;
+                break;
+            }
+            at += 8 + size + (size & 1);
+        }
+        if (dataAt == 0 || blockAlign == 0)
+            return std::nullopt;
+
+        std::vector<Patch> patches;
+        Patch              id { 0, {} };
+        detail::putId(id.bytes, "BW64");
+        detail::putLittleEndian(id.bytes, 0xffffffffu, 4);
+        patches.push_back(std::move(id));
+
+        if (riff)
+        {
+            // The padding chunk becomes ds64, and what it has left over stays
+            // padding. An RF64 file has its ds64 already.
+            constexpr std::uint64_t ds64Body = 28;
+            if (junkSize != ds64Body && junkSize < ds64Body + 8)
+                return std::nullopt;
+
+            Patch ds64 { 12, {} };
+            detail::putId(ds64.bytes, "ds64");
+            detail::putLittleEndian(ds64.bytes, ds64Body, 4);
+            detail::putLittleEndian(ds64.bytes, fileLength - 8, 8);           // the file's size
+            detail::putLittleEndian(ds64.bytes, dataSize, 8);                 // the samples'
+            detail::putLittleEndian(ds64.bytes, dataSize / blockAlign, 8);    // frames
+            detail::putLittleEndian(ds64.bytes, 0, 4);                        // no table of other sizes
+            if (junkSize > ds64Body)
+            {
+                detail::putId(ds64.bytes, "JUNK");
+                detail::putLittleEndian(ds64.bytes, junkSize - ds64Body - 8, 4);
+            }
+            patches.push_back(std::move(ds64));
+        }
+
+        Patch data { dataAt + 4, {} };
+        detail::putLittleEndian(data.bytes, 0xffffffffu, 4);
+        patches.push_back(std::move(data));
+        return patches;
     }
 
     /** A Sony Wave64 file: GUID chunk ids, 64-bit sizes that count the

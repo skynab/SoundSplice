@@ -53,10 +53,7 @@ inline int runHeadlessRender(const juce::StringArray& args)
     const juce::File reportFile(args[at + 6].unquoted());
 
     engine::ExportOptions options;
-    options.format = engine::ExportFormat::Wav;
-    for (int i = 0; i < engine::kNumExportFormats; ++i)
-        if (out.hasFileExtension(engine::extensionFor((engine::ExportFormat) i)))
-            options.format = (engine::ExportFormat) i;
+    options.format = engine::exportFormatForFile(out).value_or(engine::ExportFormat::Wav);
     options.sampleRate    = juce::jlimit(8000.0, 384000.0, args[at + 3].getDoubleValue());
     options.bitsPerSample = args[at + 4].getIntValue() == 16 ? 16 : args[at + 4].getIntValue() == 32 ? 32 : 24;
     options.contents      = (engine::ExportContents) juce::jlimit(0, engine::kNumExportContents - 1, args[at + 5].getIntValue());

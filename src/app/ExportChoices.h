@@ -23,7 +23,7 @@ namespace exportchoices
     inline void write(juce::XmlElement& e, const ExportChoice& c)
     {
         const auto& o = c.options;
-        e.setAttribute("format", engine::extensionFor(o.format));
+        e.setAttribute("format", engine::keyFor(o.format));
         e.setAttribute("contents", (int) o.contents);
         e.setAttribute("rate", o.sampleRate);
         e.setAttribute("bits", o.bitsPerSample);
@@ -44,10 +44,7 @@ namespace exportchoices
     {
         ExportChoice c;
         auto& o = c.options;
-        const auto extension = e.getStringAttribute("format", "wav");
-        for (const auto format : engine::allExportFormats())
-            if (engine::extensionFor(format) == extension)
-                o.format = format;
+        o.format = engine::exportFormatForKey(e.getStringAttribute("format", "wav")).value_or(engine::ExportFormat::Wav);
         o.contents          = (engine::ExportContents) juce::jlimit(0, engine::kNumExportContents - 1, e.getIntAttribute("contents"));
         o.sampleRate        = e.getDoubleAttribute("rate", 48000.0);
         o.bitsPerSample     = e.getIntAttribute("bits", 24);

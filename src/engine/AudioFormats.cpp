@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include <ogg/ogg.h>
@@ -96,7 +97,7 @@ namespace
 
     using ContainerParser = std::optional<PcmContainer> (*)(const pcmcontainer::ReadAt&, std::uint64_t);
 
-    class PcmContainerFormat final : public juce::AudioFormat
+    class PcmContainerFormat : public juce::AudioFormat
     {
     public:
         PcmContainerFormat(const juce::String& name, const juce::StringArray& extensions, ContainerParser parse)
@@ -140,6 +141,109 @@ namespace
 
     private:
         ContainerParser parse_;
+    };
+
+    //==========================================================================
+    /** Samples written as JUCE's WAV writer writes them, under the header
+        pcmcontainer::wave64Header builds: written first with nothing in it,
+        and again with the sizes once the samples are all there. */
+    class Wave64Writer final : public juce::AudioFormatWriter
+    {
+    public:
+        Wave64Writer(juce::OutputStream* out, double rate, unsigned int channels, unsigned int bits, bool floating)
+            : juce::AudioFormatWriter(out, "Wave64 file", rate, channels, bits), start_(out->getPosition())
+        {
+            usesFloatingPointData = floating;
+            writeHeader();
+        }
+
+        ~Wave64Writer() override
+        {
+            // The data chunk ends on 8 bytes, as every Wave64 chunk does.
+            if (const auto pad = (8 - dataBytes_ % 8) % 8; pad > 0)
+                output->writeRepeatedByte(0, (size_t) pad);
+            writeHeader();
+        }
+
+        bool write(const int** data, int numSamples) override
+        {
+            if (failed_ || numSamples < 0)
+                return false;
+
+            using namespace juce;
+            const auto bytes = (size_t) numChannels * (size_t) numSamples * (size_t) bitsPerSample / 8;
+            block_.ensureSize(bytes, false);
+            switch (bitsPerSample)
+            {
+                case 8:  WriteHelper<AudioData::UInt8, AudioData::Int32, AudioData::LittleEndian>::write(block_.getData(), (int) numChannels, data, numSamples); break;
+                case 16: WriteHelper<AudioData::Int16, AudioData::Int32, AudioData::LittleEndian>::write(block_.getData(), (int) numChannels, data, numSamples); break;
+                case 24: WriteHelper<AudioData::Int24, AudioData::Int32, AudioData::LittleEndian>::write(block_.getData(), (int) numChannels, data, numSamples); break;
+                case 32: WriteHelper<AudioData::Int32, AudioData::Int32, AudioData::LittleEndian>::write(block_.getData(), (int) numChannels, data, numSamples); break; // float's bits, if float
+                default: return false;
+            }
+
+            if (! output->write(block_.getData(), bytes))
+            {
+                failed_ = true;
+                return false;
+            }
+            dataBytes_ += bytes;
+            return true;
+        }
+
+        bool flush() override
+        {
+            const auto end = output->getPosition();
+            writeHeader();
+            if (! output->setPosition(end))
+                return false;
+            output->flush();
+            return true;
+        }
+
+    private:
+        void writeHeader()
+        {
+            const auto header = pcmcontainer::wave64Header((int) numChannels, sampleRate, (int) bitsPerSample,
+                                                           usesFloatingPointData, dataBytes_);
+            if (output->setPosition(start_))
+                output->write(header.data(), header.size());
+        }
+
+        juce::int64       start_;
+        std::uint64_t     dataBytes_ = 0;
+        juce::MemoryBlock block_;
+        bool              failed_ = false;
+    };
+
+    /** Wave64, read as the other containers are and written by Wave64Writer:
+        8 to 32 bits, 32 as float unless integers are asked for, as WAV. */
+    class Wave64Format final : public PcmContainerFormat
+    {
+    public:
+        Wave64Format() : PcmContainerFormat("Wave64 file", { ".w64" }, pcmcontainer::parseWave64) {}
+
+        juce::Array<int> getPossibleSampleRates() override
+        {
+            return { 8000, 11025, 12000, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000 };
+        }
+
+        juce::Array<int> getPossibleBitDepths() override { return { 8, 16, 24, 32 }; }
+
+        std::unique_ptr<juce::AudioFormatWriter> createWriterFor(std::unique_ptr<juce::OutputStream>& stream,
+                                                                 const juce::AudioFormatWriterOptions& options) override
+        {
+            const int bits = options.getBitsPerSample();
+            if (stream == nullptr || ! getPossibleBitDepths().contains(bits) || options.getNumChannels() < 1
+                || options.getSampleRate() <= 0.0)
+                return nullptr;
+
+            const bool floating = bits == 32 && options.getSampleFormat() != juce::AudioFormatWriterOptions::SampleFormat::integral;
+            return std::make_unique<Wave64Writer>(std::exchange(stream, {}).release(), options.getSampleRate(),
+                                                  (unsigned int) options.getNumChannels(), (unsigned int) bits, floating);
+        }
+
+        using juce::AudioFormat::createWriterFor;
     };
 
     //==========================================================================
@@ -697,10 +801,13 @@ void audioformats::registerAll(juce::AudioFormatManager& formats)
     // an ALAC .caf, say - which then still goes on to Core Audio.
     formats.registerFormat(new OpusAudioFormat(), false);
     formats.registerFormat(new WavPackAudioFormat(), false);
-    formats.registerFormat(new PcmContainerFormat("Wave64 file", { ".w64" }, pcmcontainer::parseWave64), false);
+    formats.registerFormat(new Wave64Format(), false);
     formats.registerFormat(new PcmContainerFormat("RF64 file", { ".rf64", ".bw64" }, pcmcontainer::parseRf64), false);
     formats.registerFormat(new PcmContainerFormat("CAF file", { ".caf" }, pcmcontainer::parseCaf), false);
     formats.registerBasicFormats();
+    // A BW64 file named .wav, as BS.2088 names them, which JUCE's WAV reader
+    // turns down: after it, so it keeps every .wav it can read.
+    formats.registerFormat(new PcmContainerFormat("BW64 file", { ".wav" }, pcmcontainer::parseRf64), false);
    #if JUCE_WINDOWS
     // Last, so the formats above keep their own files: Media Foundation can
     // read MP3 and WMA too, but JUCE's readers do those already.
@@ -710,6 +817,38 @@ void audioformats::registerAll(juce::AudioFormatManager& formats)
 
 namespace audioformats
 {
+    std::unique_ptr<juce::AudioFormat> createWave64Format()
+    {
+        return std::make_unique<Wave64Format>();
+    }
+
+    bool convertToBw64(const juce::File& file)
+    {
+        std::optional<std::vector<pcmcontainer::Patch>> patches;
+        {
+            juce::FileInputStream in(file);
+            if (in.failedToOpen())
+                return false;
+            const pcmcontainer::ReadAt read = [&in](std::uint64_t offset, std::uint8_t* destination, std::size_t count)
+            {
+                return in.setPosition((juce::int64) offset) && in.read(destination, (int) count) == (int) count;
+            };
+            patches = pcmcontainer::bw64Patches(read, (std::uint64_t) in.getTotalLength());
+        }
+        if (! patches)
+            return false;
+
+        // Opened for writing without being emptied: only the patches change.
+        juce::FileOutputStream out(file);
+        if (out.failedToOpen())
+            return false;
+        for (const auto& patch : *patches)
+            if (! out.setPosition((juce::int64) patch.offset) || ! out.write(patch.bytes.data(), patch.bytes.size()))
+                return false;
+        out.flush();
+        return out.getStatus().wasOk();
+    }
+
     bool writeWavPack(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate, int bits,
                       int level, bool dither, const ExportTags& tags, bool noiseShaping)
     {

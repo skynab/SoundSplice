@@ -2,6 +2,8 @@
 
 #include "app/ClipWindow.h"
 
+#include <cstring>
+
 // Part of MainComponent (shared pieces in MainComponentInternal.h).
 // Saving the files open in the Waveform editor: Save writes one back over
 // the file it was opened from, Save As somewhere new, with every edit, the
@@ -19,6 +21,15 @@ namespace
     {
         return file.hasFileExtension(".wav") || file.hasFileExtension(".aif") || file.hasFileExtension(".aiff")
             || file.hasFileExtension(".flac");
+    }
+
+    /** Whether @p file is a BW64 file: a .wav JUCE's WAV writer would write
+        back as a plain one. */
+    bool isBw64(const juce::File& file)
+    {
+        juce::FileInputStream in(file);
+        char                  id[4] {};
+        return in.openedOk() && in.read(id, 4) == 4 && std::memcmp(id, "BW64", 4) == 0;
     }
 
     /** Calls @p fn with every audio path of a clip or take in @p song, to
@@ -208,6 +219,13 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
             showError("Could not write " + target.getFileName());
             return false;
         }
+    }
+
+    // A BW64 file stays one: written as a WAV, then its header made BW64's.
+    if (isBw64(target) && ! engine::audioformats::convertToBw64(temp.getFile()))
+    {
+        showError("Could not write " + target.getFileName());
+        return false;
     }
 
     // Whatever else plays the file as it was goes on playing it as it was.

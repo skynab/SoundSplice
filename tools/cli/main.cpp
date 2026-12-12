@@ -44,7 +44,8 @@ const char* const kUsageText =
     "\n"
     "  convert <in> <out> [--rate HZ] [--bits 16|24|32] [--quality N] [--no-dither]\n"
     "      Write an audio file in another format (from <out>'s extension: wav, aiff,\n"
-    "      flac, ogg, mp3), sample rate or bit depth.\n"
+    "      w64, flac, wv, ogg, opus, mp3, or bw64 for a BW64 file), sample rate or\n"
+    "      bit depth.\n"
     "  analyze <file>...\n"
     "      Loudness (EBU R128), true peak, peak, RMS, DC offset and dynamic range.\n"
     "  apply <macro> <file or folder>... --out <folder> [--loudness LUFS] [--bits N]\n"
@@ -123,13 +124,14 @@ bool readWhole(const juce::File& file, juce::AudioBuffer<float>& audio, double& 
 
 std::optional<engine::ExportFormat> formatFor(const juce::File& file)
 {
-    for (int i = 0; i < engine::kNumExportFormats; ++i)
-        if (file.hasFileExtension(engine::extensionFor((engine::ExportFormat) i)))
-            return (engine::ExportFormat) i;
+    if (const auto format = engine::exportFormatForFile(file))
+        return format;
     if (file.hasFileExtension("aif"))
         return engine::ExportFormat::Aiff;
     return std::nullopt;
 }
+
+constexpr const char* kFormatHint = ": use .wav, .aiff, .w64, .bw64, .flac, .wv, .ogg, .opus or .mp3";
 
 bool bitsOption(Args& args, engine::ExportOptions& options, juce::String& error)
 {
@@ -164,7 +166,7 @@ int convert(Args args)
     const juce::File out(juce::File::getCurrentWorkingDirectory().getChildFile(args.words[1]));
     const auto       format = formatFor(out);
     if (! format)
-        return fail("can't tell the format from " + out.getFileName() + ": use .wav, .aiff, .flac, .wv, .ogg, .opus or .mp3");
+        return fail("can't tell the format from " + out.getFileName() + kFormatHint);
     options.format = *format;
     if (quality)
         options.qualityIndex = quality->getIntValue();
@@ -430,7 +432,7 @@ int render(Args args)
     {
         const auto format = formatFor(out);
         if (! format)
-            return fail("can't tell the format from " + out.getFileName() + ": use .wav, .aiff, .flac, .wv, .ogg, .opus or .mp3");
+            return fail("can't tell the format from " + out.getFileName() + kFormatHint);
         choice.options               = options;
         choice.options.format        = *format;
         choice.options.sampleRate    = 48000.0;
@@ -448,7 +450,8 @@ int render(Args args)
     if (choice.range == app::ExportRange::TimeSelection)
         choice.range = app::ExportRange::Project; // there's no selection from here
 
-    const auto output = out.withFileExtension(engine::extensionFor(choice.options.format));
+    // Named for its format, unless it already is (a .bw64 stays one).
+    const auto output = formatFor(out) == choice.options.format ? out : out.withFileExtension(engine::extensionFor(choice.options.format));
     const juce::TemporaryFile jobFile(".xml"), reportFile(".txt");
     if (! jobFile.getFile().replaceWithText(app::exportchoices::serializeJob({ project, output, choice, output.getFileName() })))
         return fail("couldn't write a temporary file");
