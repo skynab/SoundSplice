@@ -130,66 +130,105 @@ void MainComponent::separateTrackStems(int trackId, bool vocalsAndInstrumental, 
             const double rate  = reader->sampleRate;
             const auto   first = juce::jlimit<juce::int64>(0, reader->lengthInSamples, (juce::int64) std::llround(range.startSeconds * rate));
             const auto   end   = juce::jlimit<juce::int64>(first, reader->lengthInSamples, (juce::int64) std::llround(range.endSeconds * rate));
-            if (end - first <= 0 || end - first > std::numeric_limits<int>::max())
+            if (end - first <= 0)
             {
                 *error = "Could not read " + file.getFileName();
                 continue;
             }
-            const int frames   = (int) (end - first);
-            const int channels = (int) juce::jlimit(1u, 2u, reader->numChannels);
-            juce::AudioBuffer<float> audio((int) juce::jmax(1u, reader->numChannels), frames);
-            reader->read(&audio, 0, frames, first, true, true);
-            engine::stemsplit::Channels input((size_t) channels);
-            for (int ch = 0; ch < channels; ++ch)
-                input[(size_t) ch].assign(audio.getReadPointer(ch), audio.getReadPointer(ch) + frames);
-            audio.setSize(1, 0); // the stems need the memory more
+            const auto frames   = (std::int64_t) (end - first);
+            const int  channels = (int) juce::jlimit(1u, 2u, reader->numChannels);
 
-            auto separated = separator.separate(
-                input, rate,
+            // Read from the file and written to the stems a block at a time,
+            // so an hour-long recording takes the memory of a minute or two.
+            juce::AudioBuffer<float> scratch;
+            const engine::stemsplit::Source source = [&reader, &scratch, first, frames, channels](std::int64_t at, int count,
+                                                                                                engine::stemsplit::Channels& out)
+            {
+                out.assign((size_t) channels, std::vector<float>((size_t) count, 0.0f));
+                const auto lo = juce::jmax<std::int64_t>(0, at), hi = juce::jmin<std::int64_t>(frames, at + count);
+                if (hi <= lo)
+                    return true;
+                scratch.setSize((int) juce::jmax(1u, reader->numChannels), (int) (hi - lo), false, false, true);
+                if (! reader->read(&scratch, 0, (int) (hi - lo), first + lo, true, true))
+                    return false;
+                for (int ch = 0; ch < channels; ++ch)
+                    std::copy(scratch.getReadPointer(ch), scratch.getReadPointer(ch) + (hi - lo),
+                              out[(size_t) ch].begin() + (std::ptrdiff_t) (lo - at));
+                return true;
+            };
+
+            // 32-bit float WAVs, a stem can peak past the mix; made when the
+            // first block says how many stems there are.
+            juce::WavAudioFormat                                  wav;
+            std::vector<std::unique_ptr<juce::AudioFormatWriter>> writers;
+            std::vector<juce::File>                               outs;
+            std::vector<std::string>                              written;
+            juce::String                                          writeError;
+            bool                                                  noVocals = false;
+            const engine::StemSeparator::StemSink sink = [&](const std::vector<std::string>& modelNames,
+                                                             const std::vector<engine::stemsplit::Channels>& block)
+            {
+                auto stems     = block;
+                auto stemNames = modelNames;
+                if (vocalsAndInstrumental && ! engine::stemsplit::vocalsAndInstrumental(stems, stemNames))
+                    noVocals = true;
+
+                if (writers.empty())
+                    for (size_t s = 0; s < stems.size(); ++s)
+                    {
+                        const auto out = folder.getNonexistentChildFile(
+                            file.getFileNameWithoutExtension() + " " + juce::String::fromUTF8(stemNames[s].c_str()), ".wav");
+                        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(out);
+                        auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions{}
+                                                                      .withSampleRate(rate)
+                                                                      .withNumChannels((int) stems[s].size())
+                                                                      .withBitsPerSample(32)
+                                                                      .withSampleFormat(juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+                        outs.push_back(out);
+                        if (writer == nullptr)
+                        {
+                            writeError = "Could not write " + out.getFileName();
+                            return false;
+                        }
+                        writers.push_back(std::move(writer));
+                        written.push_back(out.getFullPathName().toStdString());
+                    }
+
+                for (size_t s = 0; s < stems.size() && s < writers.size(); ++s)
+                {
+                    std::vector<const float*> pointers;
+                    for (const auto& channel : stems[s])
+                        pointers.push_back(channel.data());
+                    if (! writers[s]->writeFromFloatArrays(pointers.data(), (int) pointers.size(), (int) stems[s][0].size()))
+                    {
+                        writeError = "Could not write " + outs[s].getFileName();
+                        return false;
+                    }
+                }
+                *names = stemNames;
+                return true;
+            };
+
+            const auto separated = separator.separate(
+                source, frames, channels, rate, sink,
                 [&job, r, count, file](double p)
                 {
                     job.report(app::overallProgress(r, count, p), "Separating " + file.getFileName());
                     return ! job.shouldAbort();
                 },
                 [&job] { return job.shouldAbort(); });
-            if (! separated.ok)
+            writers.clear(); // each file finished and closed
+
+            if (! separated.ok || writeError.isNotEmpty())
             {
-                *error = juce::String::fromUTF8(separated.error.c_str());
+                *error = writeError.isNotEmpty() ? writeError : juce::String::fromUTF8(separated.error.c_str());
+                for (const auto& out : outs)
+                    out.deleteFile();
                 continue;
             }
-            if (vocalsAndInstrumental && ! engine::stemsplit::vocalsAndInstrumental(separated.stems, separated.names))
+            if (noVocals)
                 *error = "this model has no vocals stem, so every stem is kept";
-
-            engine::ExportOptions options;
-            options.format        = engine::ExportFormat::Wav;
-            options.bitsPerSample = 32; // float: a stem can peak past the mix
-            options.sampleRate    = rate;
-            options.dither        = false;
-
-            model::stems::FileStems written { range.source, {}, (double) first / rate, (double) end / rate };
-            for (size_t s = 0; s < separated.stems.size(); ++s)
-            {
-                const auto& stem = separated.stems[s];
-                juce::AudioBuffer<float> buffer((int) stem.size(), frames);
-                for (int ch = 0; ch < (int) stem.size(); ++ch)
-                    buffer.copyFrom(ch, 0, stem[(size_t) ch].data(), frames);
-                const auto out = folder.getNonexistentChildFile(
-                    file.getFileNameWithoutExtension() + " " + juce::String::fromUTF8(separated.names[s].c_str()), ".wav");
-                if (! engine::writeAudioFile(out, buffer, options))
-                {
-                    *error = "Could not write " + out.getFileName();
-                    break;
-                }
-                written.stems.push_back(out.getFullPathName().toStdString());
-            }
-            if (written.stems.size() != separated.stems.size())
-            {
-                for (const auto& path : written.stems)
-                    juce::File(juce::String::fromUTF8(path.c_str())).deleteFile();
-                continue;
-            }
-            *names = separated.names;
-            results->push_back(std::move(written));
+            results->push_back({ range.source, written, (double) first / rate, (double) end / rate });
         }
     };
 

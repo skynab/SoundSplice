@@ -165,8 +165,8 @@ StemSeparator::StemSeparator(const juce::File& model, int threads)
 
 StemSeparator::~StemSeparator() = default;
 
-StemSeparation StemSeparator::separate(const stemsplit::Channels& audio, double sampleRate, std::function<bool(double)> progress,
-                                       std::function<bool()> shouldStop)
+StemSeparation StemSeparator::separate(const stemsplit::Source& source, std::int64_t frames, int channels, double sampleRate,
+                                       const StemSink& sink, std::function<bool(double)> progress, std::function<bool()> shouldStop)
 {
     StemSeparation result;
     if (session_ == nullptr)
@@ -238,15 +238,57 @@ StemSeparation StemSeparator::separate(const stemsplit::Channels& audio, double 
             return false;
         return ! progress || progress(p);
     };
-    auto separated = stemsplit::separate(audio, sampleRate, session.segment, run, told);
+    // Named once the first block says how many stems the model gives.
+    const stemsplit::Sink named = [&](const std::vector<stemsplit::Channels>& block)
+    {
+        if (result.names.size() != block.size())
+            result.names = stemsplit::stemNames((int) block.size(), session.declared);
+        return sink(result.names, block);
+    };
+    const auto separated = stemsplit::separateStream(source, frames, channels, sampleRate, session.segment, run, named, told);
     if (! separated.ok)
     {
         result.error = stopped ? std::string("Stopped") : separated.error;
+        result.names.clear();
         return result;
     }
-    result.names = stemsplit::stemNames((int) separated.stems.size(), session.declared);
-    result.stems = std::move(separated.stems);
-    result.ok    = true;
+    result.ok = true;
+    return result;
+}
+
+StemSeparation StemSeparator::separate(const stemsplit::Channels& audio, double sampleRate, std::function<bool(double)> progress,
+                                       std::function<bool()> shouldStop)
+{
+    if (audio.empty() || audio[0].empty())
+    {
+        StemSeparation nothing;
+        nothing.error = session_ == nullptr ? error_ : std::string("Nothing to separate");
+        return nothing;
+    }
+
+    std::vector<stemsplit::Channels> stems;
+    const stemsplit::Source source = [&audio](std::int64_t first, int count, stemsplit::Channels& out)
+    {
+        out.assign(audio.size(), std::vector<float>((std::size_t) count, 0.0f));
+        for (std::size_t ch = 0; ch < audio.size(); ++ch)
+            for (int i = 0; i < count; ++i)
+                if (const auto at = first + i; at >= 0 && at < (std::int64_t) audio[ch].size())
+                    out[ch][(std::size_t) i] = audio[ch][(std::size_t) at];
+        return true;
+    };
+    const StemSink sink = [&stems](const std::vector<std::string>&, const std::vector<stemsplit::Channels>& block)
+    {
+        if (stems.empty())
+            stems.assign(block.size(), stemsplit::Channels(block.empty() ? 0 : block[0].size()));
+        for (std::size_t s = 0; s < block.size(); ++s)
+            for (std::size_t ch = 0; ch < block[s].size(); ++ch)
+                stems[s][ch].insert(stems[s][ch].end(), block[s][ch].begin(), block[s][ch].end());
+        return true;
+    };
+    auto result = separate(source, (std::int64_t) audio[0].size(), (int) audio.size(), sampleRate, sink, std::move(progress),
+                           std::move(shouldStop));
+    if (result.ok)
+        result.stems = std::move(stems);
     return result;
 }
 
@@ -270,6 +312,14 @@ StemSeparator::StemSeparator(const juce::File&, int) : error_(kUnavailable) {}
 StemSeparator::~StemSeparator() = default;
 
 StemSeparation StemSeparator::separate(const stemsplit::Channels&, double, std::function<bool(double)>, std::function<bool()>)
+{
+    StemSeparation result;
+    result.error = error_;
+    return result;
+}
+
+StemSeparation StemSeparator::separate(const stemsplit::Source&, std::int64_t, int, double, const StemSink&,
+                                       std::function<bool(double)>, std::function<bool()>)
 {
     StemSeparation result;
     result.error = error_;

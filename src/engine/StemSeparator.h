@@ -53,6 +53,18 @@ public:
     StemSeparation separate(const stemsplit::Channels& audio, double sampleRate, std::function<bool(double)> progress = {},
                             std::function<bool()> shouldStop = {});
 
+    /** Each block's stems, in order, with what each stem is. False to stop. */
+    using StemSink = std::function<bool(const std::vector<std::string>& names, const std::vector<stemsplit::Channels>& block)>;
+
+    /** The same, for @p frames of @p channels read from @p source and given
+        to @p sink a block at a time (stemsplit::separateStream): a file of
+        any length in the memory of about a minute and a half of it, with
+        the same stems as separating it whole. The result has the names and
+        no stems. */
+    StemSeparation separate(const stemsplit::Source& source, std::int64_t frames, int channels, double sampleRate,
+                            const StemSink& sink, std::function<bool(double)> progress = {},
+                            std::function<bool()> shouldStop = {});
+
 private:
     struct Session;
     std::unique_ptr<Session> session_;

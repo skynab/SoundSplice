@@ -146,6 +146,76 @@ TEST_CASE("ONNX Runtime runs a model over a whole file, stretch by stretch", "[g
     REQUIRE(cancelled.error == "Stopped");
 }
 
+TEST_CASE("ONNX Runtime separates a long file a block at a time", "[gui][stems]")
+{
+   #if ! SOUNDSPLICE_ONNXRUNTIME
+    SKIP("no ONNX Runtime in this build");
+   #endif
+    // Six seconds at 48 kHz in stretches of a tenth: blocks of sixteen
+    // stretches are about 1.2 s each, so the stems come in several, each
+    // the model's share of its stretch of the file.
+    const std::vector<float> shares { 0.1f, 0.2f, 0.3f, 0.4f };
+    const juce::TemporaryFile file(".onnx");
+    engine::StemSeparator separator(writeModel(file, testing::standInStemModel(4410, shares)));
+    REQUIRE(separator.ok());
+
+    constexpr int    frames = 6 * 48000;
+    constexpr double rate   = 48000.0;
+    const auto       audio  = tones(frames, rate);
+
+    int                      reads = 0, longestRead = 0;
+    const engine::stemsplit::Source source = [&](std::int64_t first, int count, engine::stemsplit::Channels& out)
+    {
+        ++reads;
+        longestRead = std::max(longestRead, count);
+        out.assign(2, std::vector<float>((size_t) count, 0.0f));
+        for (size_t ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < count; ++i)
+                if (first + i >= 0 && first + i < frames)
+                    out[ch][(size_t) i] = audio[ch][(size_t) (first + i)];
+        return true;
+    };
+    std::vector<engine::stemsplit::Channels> stems;
+    std::vector<std::string>                 names;
+    int                                      blocks = 0;
+    const engine::StemSeparator::StemSink sink = [&](const std::vector<std::string>& n, const std::vector<engine::stemsplit::Channels>& block)
+    {
+        ++blocks;
+        names = n;
+        if (stems.empty())
+            stems.assign(block.size(), engine::stemsplit::Channels(2));
+        for (size_t s = 0; s < block.size(); ++s)
+            for (size_t ch = 0; ch < 2; ++ch)
+                stems[s][ch].insert(stems[s][ch].end(), block[s][ch].begin(), block[s][ch].end());
+        return true;
+    };
+    const auto result = separator.separate(source, frames, 2, rate, sink);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    CHECK(result.stems.empty()); // they went to the sink
+    CHECK(result.names == std::vector<std::string> { "Drums", "Bass", "Other", "Vocals" });
+    CHECK(names == result.names);
+    CHECK(blocks >= 4);
+    CHECK(longestRead < frames / 2); // never the whole file at once
+
+    REQUIRE(stems.size() == 4);
+    for (size_t s = 0; s < 4; ++s)
+        for (size_t ch = 0; ch < 2; ++ch)
+        {
+            REQUIRE(stems[s][ch].size() == (size_t) frames);
+            double worst = 0.0;
+            for (size_t i = 200; i < (size_t) frames - 200; ++i)
+                worst = std::max(worst, std::abs((double) stems[s][ch][i] - shares[s] * audio[ch][i]));
+            INFO("stem " << s << " channel " << ch);
+            CHECK(worst < 2.0e-3);
+        }
+
+    // A sink that says stop stops it.
+    const auto stopped = separator.separate(source, frames, 2, rate, [](const auto&, const auto&) { return false; });
+    CHECK_FALSE(stopped.ok);
+    CHECK(stopped.error == "Stopped");
+}
+
 /** Run with SOUNDSPLICE_STEM_MODEL set to an HTDemucs .onnx model
     (htdemucs_fp16weights.onnx, from engine::kStemModelsUrl), and optionally
     SOUNDSPLICE_STEM_SAMPLE to a piece of music and SOUNDSPLICE_STEM_THREADS

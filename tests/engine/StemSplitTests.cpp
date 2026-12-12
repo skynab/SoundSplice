@@ -217,3 +217,146 @@ TEST_CASE("Stems are named as the model says, or as HTDemucs's are", "[engine][s
     REQUIRE(stemNames(4, "vocals,other") == std::vector<std::string> { "Drums", "Bass", "Other", "Vocals" }); // too few
     REQUIRE(stemNames(3) == std::vector<std::string> { "Stem 1", "Stem 2", "Stem 3" });
 }
+
+namespace
+{
+    /** A network whose answer depends on where in the stretch a sample is
+        and on the whole stretch, as a real one's does, so how the stretches
+        are put back together shows: stem 0 the input times a slope across
+        the stretch, stem 1 the input plus the stretch's mean. */
+    Runner uneven()
+    {
+        return [](const std::vector<float>& input, std::vector<float>& output, std::string&)
+        {
+            const size_t half = input.size() / 2;
+            double       mean = 0.0;
+            for (const auto v : input)
+                mean += v;
+            mean /= (double) input.size();
+            output.assign(input.size() * 2, 0.0f);
+            for (size_t i = 0; i < input.size(); ++i)
+            {
+                const auto along = (float) (i % half) / (float) half;
+                output[i]                = input[i] * (0.25f + along);
+                output[input.size() + i] = input[i] + (float) mean;
+            }
+            return true;
+        };
+    }
+
+    Channels song(int channels, int frames, double rate)
+    {
+        Channels audio((size_t) channels, std::vector<float>((size_t) frames));
+        for (int i = 0; i < frames; ++i)
+            for (int ch = 0; ch < channels; ++ch)
+                audio[(size_t) ch][(size_t) i] = (float) (0.1 + 0.4 * std::sin(2.0 * kPi * (220.0 + 110.0 * ch) * i / rate)
+                                                          + 0.2 * std::sin(2.0 * kPi * 3.0 * i / rate));
+        return audio;
+    }
+
+    /** @p audio separated by separateStream, @p blockStretches at a time,
+        the blocks it gave, and how long each was. */
+    std::vector<Channels> streamed(const Channels& audio, double rate, int segment, int blockStretches,
+                                   std::vector<int>* blocks = nullptr)
+    {
+        std::vector<Channels> stems;
+        const Source source = [&audio](std::int64_t first, int count, Channels& out)
+        {
+            out.assign(audio.size(), std::vector<float>((size_t) count, 0.0f));
+            for (size_t ch = 0; ch < audio.size(); ++ch)
+                for (int i = 0; i < count; ++i)
+                    if (first + i >= 0 && first + i < (std::int64_t) audio[ch].size())
+                        out[ch][(size_t) i] = audio[ch][(size_t) (first + i)];
+            return true;
+        };
+        const Sink sink = [&](const std::vector<Channels>& block)
+        {
+            if (stems.empty())
+                stems.assign(block.size(), Channels(block[0].size()));
+            for (size_t s = 0; s < block.size(); ++s)
+                for (size_t ch = 0; ch < block[s].size(); ++ch)
+                    stems[s][ch].insert(stems[s][ch].end(), block[s][ch].begin(), block[s][ch].end());
+            if (blocks != nullptr)
+                blocks->push_back((int) block[0][0].size());
+            return true;
+        };
+        const auto result = separateStream(source, (std::int64_t) audio[0].size(), (int) audio.size(), rate, segment,
+                                           uneven(), sink, {}, blockStretches);
+        REQUIRE(result.ok);
+        REQUIRE(result.stems == 2);
+        return stems;
+    }
+}
+
+TEST_CASE("Separating a block at a time gives what separating it whole does", "[engine][stems]")
+{
+    // Short segments and blocks of as little as one stretch, so there are
+    // many joins; at the model's rate, and at 48 kHz, which is resampled
+    // both ways a block at a time; stereo and mono.
+    for (const double rate : { kModelRate, 48000.0 })
+        for (const int channels : { 2, 1 })
+        {
+            INFO(rate << " Hz, " << channels << " channels");
+            const auto audio = song(channels, 23456, rate);
+            const auto whole = streamed(audio, rate, 1000, 1 << 20);
+            for (const int perBlock : { 1, 2, 5 })
+            {
+                INFO(perBlock << " stretches a block");
+                std::vector<int> blocks;
+                const auto       pieces = streamed(audio, rate, 1000, perBlock, &blocks);
+                REQUIRE(blocks.size() > 3);
+
+                REQUIRE(pieces.size() == whole.size());
+                float worst = 0.0f;
+                for (size_t s = 0; s < whole.size(); ++s)
+                {
+                    REQUIRE(pieces[s].size() == (size_t) channels);
+                    for (size_t ch = 0; ch < whole[s].size(); ++ch)
+                    {
+                        REQUIRE(pieces[s][ch].size() == audio[0].size());
+                        for (size_t i = 0; i < whole[s][ch].size(); ++i)
+                            worst = std::max(worst, std::abs(pieces[s][ch][i] - whole[s][ch][i]));
+                    }
+                }
+                CHECK(worst < 1.0e-6f);
+
+                // No block is much longer than it was asked to be.
+                const double most = perBlock * 750.0 * rate / kModelRate + 2.0;
+                for (const int length : blocks)
+                    CHECK(length <= most);
+            }
+        }
+
+    // The in-memory separate is the same thing.
+    const auto audio  = song(2, 23456, 48000.0);
+    const auto memory = separate(audio, 48000.0, 1000, uneven());
+    REQUIRE(memory.ok);
+    const auto pieces = streamed(audio, 48000.0, 1000, 1);
+    for (size_t s = 0; s < 2; ++s)
+        for (size_t i = 0; i < audio[0].size(); i += 97)
+            REQUIRE(std::abs(memory.stems[s][0][i] - pieces[s][0][i]) < 1.0e-6f);
+}
+
+TEST_CASE("A sink that says stop stops the separation", "[engine][stems]")
+{
+    const auto   audio  = song(2, 20000, kModelRate);
+    int          given  = 0;
+    const Source source = [&audio](std::int64_t first, int count, Channels& out)
+    {
+        out.assign(2, std::vector<float>((size_t) count, 0.0f));
+        for (size_t ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < count; ++i)
+                if (first + i >= 0 && first + i < (std::int64_t) audio[ch].size())
+                    out[ch][(size_t) i] = audio[ch][(size_t) (first + i)];
+        return true;
+    };
+    const auto result = separateStream(source, 20000, 2, kModelRate, 1000, uneven(),
+                                       [&given](const std::vector<Channels>&) { return ++given < 2; }, {}, 1);
+    CHECK_FALSE(result.ok);
+    CHECK(result.error == "Stopped");
+    CHECK(given == 2);
+
+    const Source failing = [](std::int64_t, int, Channels&) { return false; };
+    CHECK(separateStream(failing, 20000, 2, kModelRate, 1000, uneven(), [](const std::vector<Channels>&) { return true; })
+              .error == "Could not read the audio to separate");
+}
