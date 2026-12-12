@@ -36,6 +36,11 @@ struct MainComponentTestAccess
     static void setTimeSelection(MainComponent& m, const model::TimeSelection& s) { m.setTimeSelection(s); }
     static bool modified(MainComponent& m, const model::Track& t) { return m.isWaveformFileModified(t); }
     static void save(MainComponent& m)                           { m.saveOpenFile(false); }
+    static bool canSaveInPlace(MainComponent& m)
+    {
+        const auto* clip = m.selectedAudioClip();
+        return clip != nullptr && m.canSaveOpenFileInPlace(clip->id);
+    }
     static void closeFile(MainComponent& m, int clipId)          { m.closeOpenFile(clipId); }
     static void addToMultitrack(MainComponent& m, int clipId)    { m.addOpenFileToMultitrack(clipId); }
     static void refreshOpenFiles(MainComponent& m)               { m.updateOpenFilesPane(); }

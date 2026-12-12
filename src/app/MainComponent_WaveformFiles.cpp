@@ -20,7 +20,7 @@ namespace
     bool canSaveInPlace(const juce::File& file)
     {
         return file.hasFileExtension(".wav") || file.hasFileExtension(".aif") || file.hasFileExtension(".aiff")
-            || file.hasFileExtension(".flac");
+            || file.hasFileExtension(".flac") || file.hasFileExtension(".w64");
     }
 
     /** Whether @p file is a BW64 file: a .wav JUCE's WAV writer would write
@@ -111,7 +111,7 @@ void MainComponent::saveOpenFile(bool askWhere)
     const auto name = source != juce::File{} ? source.getFileNameWithoutExtension() : juce::String(track.name);
 
     chooser_ = std::make_unique<juce::FileChooser>("Save " + name + " as...",
-                                                   start.getChildFile(name + ".wav"), "*.wav;*.aif;*.aiff;*.flac");
+                                                   start.getChildFile(name + ".wav"), "*.wav;*.aif;*.aiff;*.flac;*.w64");
     chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
                               | juce::FileBrowserComponent::warnAboutOverwriting,
                           [this](const juce::FileChooser& fc)
@@ -177,6 +177,7 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
     buffer.applyGain(juce::Decibels::decibelsToGain(clip->gainDb));
 
     juce::AudioFormatManager formats;
+    formats.registerFormat(engine::audioformats::createWave64Format().release(), false);
     formats.registerBasicFormats();
     auto* format = formats.findFormatForFileExtension(target.getFileExtension());
     if (format == nullptr)
@@ -193,6 +194,12 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
     {
         bits     = (int) was->bitsPerSample;
         floating = was->usesFloatingPointData;
+    }
+    // Ours (Wave64, BW64) read as float whatever they hold: what they hold.
+    if (const auto stored = engine::audioformats::storedSamples(target))
+    {
+        bits     = stored->bits;
+        floating = stored->floating;
     }
     if (! format->getPossibleBitDepths().contains(bits))
         bits = format->getPossibleBitDepths().contains(24) ? 24 : format->getPossibleBitDepths().getLast();

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include "engine/ExportTags.h"
@@ -28,6 +30,18 @@ namespace audioformats
         integers are asked for), any rate, no tags. */
     std::unique_ptr<juce::AudioFormat> createWave64Format();
 
+    /** How a file in one of the containers above (Wave64, RF64, BW64, a
+        .wav one too, and CAF) stores its samples: the reader decodes every
+        one to float, so this is what keeps a 16-bit file 16-bit when it's
+        saved again. U-law and A-law count as 16-bit. Nothing for any other
+        file. */
+    struct StoredSamples
+    {
+        int  bits     = 0;
+        bool floating = false;
+    };
+    std::optional<StoredSamples> storedSamples(const juce::File& file);
+
     /** Makes the RIFF or RF64 WAV that JUCE's writer left at @p file a BW64
         file (ITU-R BS.2088), in place: its header gains the 64-bit sizes,
         and its tags (BWF, iXML, INFO) and samples stay as they are. False,
@@ -52,7 +66,8 @@ namespace audioformats
     /** M4A (AAC in MPEG-4) at @p bitrateKbps (96-192), one or two channels,
         44.1 or 48 kHz, written by the system's own encoder: Media Foundation
         on Windows. False elsewhere, or if the system can't. No tags: the
-        system's writer has no way to add them. */
+        system's writer has no way to add them, so writeAudioFile puts them
+        in afterwards (tags::finishFile, engine/Mp4Tags.h). */
     bool writeM4a(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate, int bitrateKbps);
 }
 

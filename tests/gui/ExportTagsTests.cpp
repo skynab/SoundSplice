@@ -6,6 +6,7 @@
 #include <engine/AudioExport.h>
 #include <engine/AudioFormats.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -101,6 +102,37 @@ TEST_CASE("An MP3 export carries an ID3v2.4 tag with cover and chapters", "[gui]
     auto decoded = reader(out.getFile());
     REQUIRE(decoded != nullptr);
     REQUIRE(decoded->lengthInSamples > 40000);
+}
+
+TEST_CASE("An M4A export carries iTunes tags, a cover and chapters", "[gui][tags]")
+{
+   #if ! JUCE_WINDOWS
+    SKIP("M4A is written by Media Foundation, on Windows only");
+   #endif
+    JuceFixture fixture;
+    const juce::TemporaryFile coverFile(".png"), out(".m4a");
+
+    engine::ExportOptions options;
+    options.format     = engine::ExportFormat::M4a;
+    options.sampleRate = 44100.0;
+    options.tags       = someTags(writeCover(coverFile));
+    REQUIRE(engine::writeAudioFile(out.getFile(), tone(), options));
+
+    juce::MemoryBlock data;
+    REQUIRE(out.getFile().loadFileAsData(data));
+    for (const auto* id : { "ilst", "covr", "trkn", "chpl", "tref", "chap", "tx3g" })
+        REQUIRE(contains(data, id));
+    const char  title[] = "\xa9nam"; // the copyright sign as one byte, as MP4 has it
+    const auto* begin   = static_cast<const char*>(data.getData());
+    REQUIRE(std::search(begin, begin + data.getSize(), title, title + 4) != begin + data.getSize());
+    REQUIRE(contains(data, juce::String::fromUTF8("Episode 12: Caf\xc3\xa9")));
+    REQUIRE(contains(data, "Interview"));
+
+    // And the system still plays it, all of it.
+    auto decoded = reader(out.getFile());
+    REQUIRE(decoded != nullptr);
+    CHECK(decoded->lengthInSamples > 40000);
+    CHECK(decoded->numChannels == 2);
 }
 
 TEST_CASE("A FLAC export carries Vorbis comments, chapters and a picture", "[gui][tags]")

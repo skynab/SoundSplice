@@ -399,9 +399,11 @@ inline bool writeAudioFile (const juce::File& file,
 
     if (options.format == ExportFormat::M4a)
     {
+        // The system's writer can't tag, so the tags go in afterwards.
         static constexpr int kM4aKbps[] { 96, 128, 160, 192 };
         const bool ok = audioformats::writeM4a (file, buffer, options.sampleRate,
-                                                kM4aKbps[juce::jlimit (0, 3, options.qualityIndex)]);
+                                                kM4aKbps[juce::jlimit (0, 3, options.qualityIndex)])
+                     && tags::finishFile (file, false, false, options.tags, true);
         if (! ok)
             file.deleteFile();
         return ok;

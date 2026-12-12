@@ -6,6 +6,8 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "engine/Mp4Tags.h"
+
 namespace soundsplice::engine
 {
 /**
@@ -22,6 +24,9 @@ namespace soundsplice::engine
       - MP3:  an ID3v2.4 tag in front of the audio: text frames, APIC for
               the cover, and CHAP and CTOC frames for chapters (the podcast
               chapter format).
+      - M4A:  iTunes' tag list and cover, Nero's chapter list and a
+              QuickTime chapter track, put into the file's moov after the
+              system's writer has finished (engine/Mp4Tags.h).
     AIFF carries none of it.
 */
 struct ExportChapter
@@ -344,16 +349,54 @@ namespace tags
         return true;
     }
 
+    /** @p t as the MP4 rewrite takes them: UTF-8, the cover's bytes, and
+        a title for every chapter. */
+    inline mp4tags::Tags mp4Tags(const ExportTags& t)
+    {
+        mp4tags::Tags m;
+        m.title   = t.title.toStdString();
+        m.artist  = t.artist.toStdString();
+        m.album   = t.album.toStdString();
+        m.year    = t.year.toStdString();
+        m.genre   = t.genre.toStdString();
+        m.comment = t.comment.toStdString();
+        m.track   = t.track.toStdString();
+
+        juce::MemoryBlock image;
+        if (t.coverArt.existsAsFile() && t.coverArt.loadFileAsData(image) && image.getSize() > 0)
+        {
+            const auto* bytes = static_cast<const uint8_t*>(image.getData());
+            m.cover.assign(bytes, bytes + image.getSize());
+            m.coverIsPng = detail::imageMime(t.coverArt) == "image/png";
+        }
+
+        for (size_t i = 0; i < t.chapters.size(); ++i)
+        {
+            const auto& chapter = t.chapters[i];
+            m.chapters.push_back({ chapter.startSeconds, (chapter.title.isNotEmpty() ? chapter.title
+                                                                                     : "Chapter " + juce::String((int) i + 1))
+                                                             .toStdString() });
+        }
+        return m;
+    }
+
     /** After the writer has finished: the tags the writer couldn't put in.
         False if the file couldn't be rewritten. */
-    inline bool finishFile(const juce::File& file, bool flac, bool mp3, const ExportTags& t)
+    inline bool finishFile(const juce::File& file, bool flac, bool mp3, const ExportTags& t, bool m4a = false)
     {
-        if (t.empty() || (! flac && ! mp3))
+        if (t.empty() || (! flac && ! mp3 && ! m4a))
             return true;
 
         juce::MemoryBlock data;
         if (! file.loadFileAsData(data))
             return false;
+
+        if (m4a)
+        {
+            const auto* bytes  = static_cast<const uint8_t*>(data.getData());
+            const auto  tagged = mp4tags::rewrite(std::vector<uint8_t>(bytes, bytes + data.getSize()), mp4Tags(t));
+            return tagged && file.replaceWithData(tagged->data(), tagged->size());
+        }
 
         if (flac)
         {

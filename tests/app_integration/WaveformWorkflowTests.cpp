@@ -5,6 +5,7 @@
 
 #include "AppFixture.h"
 #include "CommandTable.h"
+#include "engine/AudioExport.h"
 #include "engine/AudioFormats.h"
 
 using namespace soundsplice;
@@ -184,28 +185,72 @@ TEST_CASE("Save writes the edits into the file, and undoing it brings the old au
     REQUIRE(std::abs(AppFixture::secondsIn(juce::File(juce::String::fromUTF8(original->audioFile.c_str()))) - 2.0) < 0.01);
 }
 
-TEST_CASE("Save keeps a BW64 file BW64", "[app][waveform][save]")
+namespace
+{
+    /** Two seconds of tone written as @p format at 16 bits, beside the
+        fixture's other files. */
+    juce::File writeToneAs(AppFixture& app, const juce::String& name, engine::ExportFormat format)
+    {
+        juce::AudioBuffer<float> tone(2, 96000);
+        for (int i = 0; i < tone.getNumSamples(); ++i)
+            for (int ch = 0; ch < 2; ++ch)
+                tone.setSample(ch, i, 0.5f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * 440.0 * i / 48000.0));
+        engine::ExportOptions options;
+        options.format        = format;
+        options.sampleRate    = 48000.0;
+        options.bitsPerSample = 16;
+        const auto file       = app.folder.getChildFile(name + "." + engine::extensionFor(format));
+        return engine::writeAudioFile(file, tone, options) ? file : juce::File();
+    }
+
+    /** Opens @p file, deletes half a second of it and saves it in place. */
+    void editAndSave(AppFixture& app, const juce::File& file)
+    {
+        T::open(*app, file);
+        REQUIRE(waveformTrack(*app) != nullptr);
+        T::editor(*app).selectRange({ 0.5, 1.0 });
+        REQUIRE(T::run(*app, commands::deleteAudio));
+        REQUIRE(T::canSaveInPlace(*app)); // or Save would ask where, in a window
+        T::save(*app);
+    }
+}
+
+TEST_CASE("Save keeps a BW64 file BW64, at its depth", "[app][waveform][save]")
 {
     // A .wav that's BW64 inside: JUCE's WAV writer would write it back as
     // a plain WAV, so the save makes its header BW64's again.
     AppFixture app;
     T::workspace(*app, layouts::Workspace::AudioEditing);
-    const auto wav  = app.writeTone("broadcast", 2.0);
-    const auto file = wav.getSiblingFile("broadcast-bw64.wav");
-    REQUIRE(wav.copyFileTo(file));
-    REQUIRE(engine::audioformats::convertToBw64(file));
-    REQUIRE(file.loadFileAsString().startsWith("BW64"));
+    const auto file = writeToneAs(app, "broadcast", engine::ExportFormat::Bw64);
+    REQUIRE(file.existsAsFile());
+    REQUIRE(engine::audioformats::storedSamples(file)->bits == 16);
 
-    T::open(*app, file);
-    REQUIRE(waveformTrack(*app) != nullptr);
-    T::editor(*app).selectRange({ 0.5, 1.0 });
-    REQUIRE(T::run(*app, commands::deleteAudio));
-    T::save(*app);
+    editAndSave(app, file);
 
     juce::MemoryBlock saved;
     REQUIRE(file.loadFileAsData(saved));
     REQUIRE(saved.getSize() > 4);
     CHECK(std::memcmp(saved.getData(), "BW64", 4) == 0);
+    CHECK(engine::audioformats::storedSamples(file)->bits == 16);
+    CHECK(std::abs(AppFixture::secondsIn(file) - 1.5) < 0.01);
+}
+
+TEST_CASE("Save writes a Wave64 file back as Wave64, at its depth", "[app][waveform][save]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    const auto file = writeToneAs(app, "long take", engine::ExportFormat::Wave64);
+    REQUIRE(file.existsAsFile());
+
+    editAndSave(app, file);
+
+    const auto stored = engine::audioformats::storedSamples(file);
+    REQUIRE(stored);
+    CHECK(stored->bits == 16);
+    CHECK_FALSE(stored->floating);
+    juce::MemoryBlock saved;
+    REQUIRE(file.loadFileAsData(saved));
+    CHECK(std::memcmp(saved.getData(), "riff", 4) == 0); // Wave64's own header
     CHECK(std::abs(AppFixture::secondsIn(file) - 1.5) < 0.01);
 }
 

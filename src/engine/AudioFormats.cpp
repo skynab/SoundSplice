@@ -822,6 +822,32 @@ namespace audioformats
         return std::make_unique<Wave64Format>();
     }
 
+    std::optional<StoredSamples> storedSamples(const juce::File& file)
+    {
+        juce::FileInputStream in(file);
+        if (in.failedToOpen() || in.getTotalLength() <= 0)
+            return std::nullopt;
+        const pcmcontainer::ReadAt read = [&in](std::uint64_t offset, std::uint8_t* destination, std::size_t count)
+        {
+            return in.setPosition((juce::int64) offset) && in.read(destination, (int) count) == (int) count;
+        };
+        const auto length = (std::uint64_t) in.getTotalLength();
+
+        std::optional<PcmContainer> container = pcmcontainer::parseWave64(read, length);
+        if (! container)
+            container = pcmcontainer::parseRf64(read, length);
+        if (! container)
+            container = pcmcontainer::parseCaf(read, length);
+        if (! container)
+            return std::nullopt;
+
+        const auto encoding = container->format.encoding;
+        if (encoding == RawEncoding::MuLaw || encoding == RawEncoding::ALaw)
+            return StoredSamples { 16, false };
+        const bool floating = encoding == RawEncoding::Float32 || encoding == RawEncoding::Float64;
+        return StoredSamples { floating ? 32 : bytesPerSample(encoding) * 8, floating };
+    }
+
     bool convertToBw64(const juce::File& file)
     {
         std::optional<std::vector<pcmcontainer::Patch>> patches;

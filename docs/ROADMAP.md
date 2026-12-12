@@ -303,18 +303,21 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
 - ✅ WAV/AIFF/FLAC/Ogg/MP3, mix or stems, dither · ✅ **Opus** (resampled to 48 kHz, 64-256 kbps) and
   **WavPack** (16/24/32-bit float, four compression levels), each written by its own BSD library with tags and
   cover (`src/engine/AudioFormats.cpp`) · ✅ RF64 (JUCE's WAV writer switches to it past 4 GB) · 🟡 M4A/AAC: on Windows, by
-  the system's own AAC encoder (Media Foundation; 96-192 kbps, no tags - the system's writer can't add them) ✅,
+  the system's own AAC encoder (Media Foundation; 96-192 kbps; its writer can't tag, so the tags, cover and
+  chapters are put into the file's moov afterwards, `src/engine/Mp4Tags.h`) ✅,
   not yet on macOS or Linux · ✅ **BW64** (ITU-R BS.2088, named .wav as it says: JUCE's WAV writer, BWF, iXML
   and INFO tags included, then its header made BW64's in place, `pcmcontainer::bw64Patches`; the container,
   without ADM metadata) and **Wave64** (16/24/32-bit float, any rate, no tags; `pcmcontainer::wave64Header`),
-  each read back by the app's own readers (`src/engine/PcmContainers.h`)
+  each read back by the app's own readers (`src/engine/PcmContainers.h`), and saved in place from the
+  Waveform editor as itself, at the depth it had (`audioformats::storedSamples`)
 - ✅ **Export multiple**: one file per label, region or track, with **filename wildcards**: Export Audio's Range
   writes one file per marker range, named by a pattern ($project $region $index $date), with stems per range
   when asked; per track is stems (`src/app/ExportNaming.h`). ✅ One file per point label: Range > Split at every
   marker
 - ✅ **Metadata**: ID3, Vorbis comments, BWF/iXML, cover art: File > Project Info (kept in the project); Export
   Audio's Tags writes ID3v2.4 with APIC into MP3, Vorbis comments and a PICTURE block into FLAC, Vorbis comments
-  into Ogg, and RIFF INFO, BWF bext and iXML (ASWG) into WAV (`src/engine/ExportTags.h`)
+  into Ogg, RIFF INFO, BWF bext and iXML (ASWG) into WAV, and iTunes' tag list with its cover into M4A
+  (`src/engine/ExportTags.h`)
 - ✅ **Loudness-normalize on export** and a true-peak limiter: Export Audio's Loudness (-14 to -24 LUFS, true
   peak under -1 dBTP; the limiter is run until the true peak fits); stems get the mix's gain so they still sum;
   `soundsplice-cli render --loudness` (`src/engine/ExportLoudness.h`)
@@ -331,8 +334,11 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
   noise-shaped (Wannamaker's F-weighted filter at 44.1/48 kHz, second-order above; `src/engine/Dither.h`)
 - ✅ Export selection only (Export Audio > Range) · ✅ CD image (CUE/BIN) from labels: File > Export CD Image, a
   track at each marker on CD frames, Red Book limits kept, CD-TEXT from Project Info (`src/engine/CdImage.h`)
-- 🟡 Chapter markers for podcast files (MP3 CHAP, M4A chapters): markers become MP3 CHAP/CTOC chapters and
-  FLAC CHAPTERnnn comments, timed from each file's own start ✅ · M4A ⬜ (no AAC encoder)
+- ✅ Chapter markers for podcast files (MP3 CHAP, M4A chapters): markers become MP3 CHAP/CTOC chapters and
+  FLAC CHAPTERnnn comments, timed from each file's own start ✅ · M4A ✅ (where M4A is written, Windows):
+  each chapter twice, in Nero's chpl list (FFmpeg, VLC, most podcast apps) and a QuickTime chapter track of
+  tx3g titles the audio track points to (Apple's players); the first chapter starts the file, since a chapter
+  track covers all of it
 
 ### Phase 9 — Beyond the three (differentiators)
 
