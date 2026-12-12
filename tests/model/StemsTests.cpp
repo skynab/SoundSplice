@@ -2,6 +2,7 @@
 
 #include <model/Stems.h>
 
+#include <cmath>
 #include <set>
 
 using namespace soundsplice::model;
@@ -141,6 +142,78 @@ TEST_CASE("Stems stay out of a folder track's own tracks, and in the folder of a
     REQUIRE(folderedit::childIndices(s, 0) == std::vector<int> { 1, 2 });
     REQUIRE(s.tracks[0].muted);
     REQUIRE_FALSE(s.tracks[1].muted); // muting a folder here is the folder's alone
+}
+
+TEST_CASE("Only the stretches the clips play are separated, with room either side", "[model][stems]")
+{
+    // 120 bpm: half a second a beat. An hour-long file and a short one.
+    Song s;
+    s.bpm         = 120.0;
+    const int id  = addTrack(s, TrackType::Audio, "Long").id;
+    const auto seconds = [](const std::string& file) { return file == "hour.wav" ? 3600.0 : file == "short.wav" ? 5.0 : 0.0; };
+    const auto clipOf  = [](const std::string& file, double offset, double lengthSeconds)
+    {
+        Clip c;
+        c.audioFile           = file;
+        c.sourceOffsetSeconds = offset;
+        c.lengthBeats         = lengthSeconds * 2.0;
+        return c;
+    };
+
+    addClip(s, id, clipOf("hour.wav", 600.0, 60.0));  // ten minutes in
+    addClip(s, id, clipOf("hour.wav", 665.0, 10.0));  // close after it: joined
+    addClip(s, id, clipOf("hour.wav", 3000.0, 30.0)); // far on: a range of its own
+    addClip(s, id, clipOf("short.wav", 1.0, 3.5));    // runs out at the end of the file
+    addClip(s, id, clipOf("gone.wav", 0.0, 3.0));     // can't be read: left out
+
+    using stems::Range;
+    REQUIRE(stems::separationRanges(s, id, seconds) == std::vector<Range> {
+        { "hour.wav", 598.0, 677.0 },
+        { "hour.wav", 2998.0, 3032.0 },
+        { "short.wav", 0.0, 5.0 },
+    });
+
+    // A warped clip's file is separated whole.
+    s.tracks[0].clips[2].warp = true;
+    REQUIRE(stems::separationRanges(s, id, seconds).front() == Range { "hour.wav", 0.0, 3600.0 });
+    REQUIRE(stems::separationRanges(s, id + 999, seconds).empty());
+}
+
+TEST_CASE("A clip is moved onto stems that start part way into its file", "[model][stems]")
+{
+    int  trackId = 0;
+    auto s       = song(trackId);
+    auto& first  = s.tracks[0].clips[0]; // 1.5 s into song.wav
+    first.envelope.addPoint(0.5, 0.25f);
+    first.envelope.addPoint(2.0, 1.0f);
+    first.envelope.addPoint(3.0, 0.5f);
+    first.spectralEdits.push_back({ 0.2, 0.8, 100.0, 200.0, -12.0f }); // before the range: dropped
+    first.spectralEdits.push_back({ 2.5, 3.5, 100.0, 200.0, -12.0f });
+    const auto before = first;
+
+    // Stems of song.wav from 1 s to 30 s, and of loop.wav whole.
+    auto ranged       = stemsOf("song.wav");
+    ranged.startSeconds = 1.0;
+    ranged.endSeconds   = 30.0;
+    REQUIRE(stems::addStemTracks(s, trackId, kNames, { ranged, stemsOf("loop.wav") }, false).size() == 4);
+    REQUIRE_FALSE(s.tracks[0].muted); // asked not to
+
+    const auto& copy = s.tracks[1].clips[0];
+    REQUIRE(copy.sourceOffsetSeconds == 0.5);
+    // The curve from the stems' start on, and the level it had there.
+    REQUIRE(copy.envelope.points().size() == 3);
+    REQUIRE(copy.envelope.points()[0].seconds == 0.0);
+    for (const double at : { 0.0, 0.25, 1.0, 1.5, 2.0 })
+        REQUIRE(std::abs(copy.envelope.gainAt(at) - before.envelope.gainAt(at + 1.0)) < 1e-6f);
+    REQUIRE(copy.spectralEdits.size() == 1);
+    REQUIRE(copy.spectralEdits[0].startSeconds == 1.5);
+    REQUIRE(copy.spectralEdits[0].endSeconds == 2.5);
+
+    // The clip of song.wav from its start is before the range, so isn't
+    // copied; loop.wav's is, from the whole file's stems.
+    REQUIRE(s.tracks[1].clips.size() == 2);
+    REQUIRE(s.tracks[1].clips[1].audioFile == "loop.wav.drums");
+    REQUIRE(s.tracks[1].clips[1].sourceOffsetSeconds == 0.0);
 }
 
 TEST_CASE("Nothing to separate changes nothing", "[model][stems]")

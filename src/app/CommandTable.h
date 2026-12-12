@@ -309,7 +309,7 @@ inline const std::vector<Definition>& all()
         { pitchCorrection,  "Pitch Correction...",  "Edit", "Pull a voice or instrument onto the notes of a key, over the selection or the whole clip.", {} },
         { detectPitch,      "Detect Pitch",         "Analyze", "The note the audio editor's selection (or the clip's start) is nearest, and how many cents off it is.", {} },
         { slidingStretch,   "Sliding Stretch...",   "Edit", "Change the whole clip's tempo and pitch gradually, from one amount at its start to another at its end.", {} },
-        { separateStems,    "Separate Stems",       "Edit", "Split the selected track's music into drums, bass, vocals and the rest, each on a track of its own, with a trained network (Demucs) on this computer; the original is muted.", {} },
+        { separateStems,    "Separate Stems...",    "Edit", "Split the selected track's music into drums, bass, vocals and the rest (or vocals and instrumental), each on a track of its own, with a trained network (Demucs) on this computer.", {} },
         { vocalReduction,   "Vocal Reduction and Isolation...", "Edit", "Take what's panned to the centre of a stereo clip (usually the vocal) out, or keep it alone, over the selection or the whole clip.", {} },
         { spectralShelf,    "Spectral Shelf...",    "Edit", "A shelf of gain ramping across a box dragged on the spectrogram and holding above or below it.", {} },
         { studioFadeOut,    "Studio Fade Out",      "Edit", "Fade the audio editor's selection out while a low-pass filter darkens it, as a mixed fade sounds.", {} },

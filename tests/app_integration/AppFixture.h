@@ -55,6 +55,11 @@ struct MainComponentTestAccess
     static void selectTrack(MainComponent& m, int index)         { m.selectTrack(index); }
     static bool writeTranscript(MainComponent& m, const juce::File& f) { return m.writeTranscriptTo(f); }
     static auto& settings(MainComponent& m)                      { return m.settings_; }
+    /** Separate Stems, as its dialog's Separate does. */
+    static void separateStems(MainComponent& m, int trackId, bool vocalsAndInstrumental = false, bool muteOriginal = true)
+    {
+        m.separateTrackStems(trackId, vocalsAndInstrumental, muteOriginal);
+    }
     static const auto& status(MainComponent& m)                  { return m.status_; }
 
     /** Runs the message loop until the background job (a render, a

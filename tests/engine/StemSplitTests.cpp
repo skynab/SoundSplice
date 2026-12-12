@@ -191,6 +191,24 @@ TEST_CASE("Mono stays mono, and failures say why", "[engine][stems]")
     REQUIRE(stopped.error == "Stopped");
 }
 
+TEST_CASE("Vocals and instrumental: every stem but the vocals in one", "[engine][stems]")
+{
+    std::vector<Channels>    stems { { { 1.0f, 2.0f } }, { { 10.0f, 20.0f } }, { { 100.0f, 200.0f } }, { { 0.5f, 0.25f } } };
+    std::vector<std::string> names = stemNames(4);
+    REQUIRE(vocalsAndInstrumental(stems, names));
+    REQUIRE(names == std::vector<std::string> { "Vocals", "Instrumental" });
+    REQUIRE(stems.size() == 2);
+    REQUIRE(stems[0][0] == std::vector<float> { 0.5f, 0.25f });
+    REQUIRE(stems[1][0] == std::vector<float> { 111.0f, 222.0f });
+
+    // A model without a vocals stem is left as it is.
+    std::vector<Channels>    three(3, Channels { { 1.0f } });
+    std::vector<std::string> numbered = stemNames(3);
+    REQUIRE_FALSE(vocalsAndInstrumental(three, numbered));
+    REQUIRE(three.size() == 3);
+    REQUIRE(numbered.size() == 3);
+}
+
 TEST_CASE("Stems are named as the model says, or as HTDemucs's are", "[engine][stems]")
 {
     REQUIRE(stemNames(4) == std::vector<std::string> { "Drums", "Bass", "Other", "Vocals" });

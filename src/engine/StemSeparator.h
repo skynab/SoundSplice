@@ -36,16 +36,22 @@ struct StemSeparation
 class StemSeparator
 {
 public:
-    /** Loads @p model, which takes a second or two; error() says why not. */
-    explicit StemSeparator(const juce::File& model);
+    /** Loads @p model, which takes a second or two; error() says why not.
+        It runs on @p threads, or for 0 on as many as the CPU has cores, as
+        ONNX Runtime chooses (hyperthreads only slow it down). */
+    explicit StemSeparator(const juce::File& model, int threads = 0);
     ~StemSeparator();
 
     bool               ok() const noexcept { return session_ != nullptr; }
     const std::string& error() const noexcept { return error_; }
 
     /** Separates @p audio (planar, at @p sampleRate). @p progress is told
-        0-1 as it goes and returns false to stop, which leaves it not ok. */
-    StemSeparation separate(const stemsplit::Channels& audio, double sampleRate, std::function<bool(double)> progress = {});
+        0-1 as it goes and returns false to stop, which leaves it not ok.
+        @p shouldStop is asked from a thread of its own every few
+        hundredths of a second, and when it says so stops the network in
+        the middle of a stretch - each takes seconds - rather than after. */
+    StemSeparation separate(const stemsplit::Channels& audio, double sampleRate, std::function<bool(double)> progress = {},
+                            std::function<bool()> shouldStop = {});
 
 private:
     struct Session;

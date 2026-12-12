@@ -252,6 +252,7 @@ private:
     bool                   writeTranscriptTo(const juce::File& file);
     bool                   canSeparateStems() const;
     void                   separateSelectedTrackStems();
+    void                   separateTrackStems(int trackId, bool vocalsAndInstrumental, bool muteOriginal);
     void                   chooseStemModel();
     /** A dialog remembering its fields in settings_ (see FormDialog.h);
         previewedDialog's has a Preview strip as well. */

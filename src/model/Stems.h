@@ -1,25 +1,34 @@
 #pragma once
 
+#include <algorithm>
+#include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "model/Folders.h"
 #include "model/Song.h"
+#include "model/TempoChanges.h"
 
 namespace soundsplice::model
 {
 /**
     Stem separation's result in the song: a track per stem under the track
     that was separated, each with a copy of every one of its clips playing
-    that stem instead, and the original muted, so the song sounds as it did
-    until a stem is changed. Edit > Separate Stems makes the stem files
-    (engine/StemSeparator.h); this is where they go.
+    that stem instead, and the original muted (unless asked not to), so the
+    song sounds as it did until a stem is changed. Edit > Separate Stems
+    makes the stem files (engine/StemSeparator.h); this is where they go.
 
-    A stem file is the same length and rate as the file it came from, so a
-    copied clip keeps everything that places and shapes it - its start,
-    trim, gain, fades, volume curve, spectral edits, its own effects and its
-    warp - and plays the same stretch of the stem. Takes and the transcript
-    aren't copied: a stem has one take, and its words stay with the original.
+    Only what the clips play is separated, with a margin either side to
+    trim into: a two-minute clip of an hour-long recording is two minutes'
+    work, not an hour's (separationRanges). A stem file then starts where
+    its range does, so each copied clip is moved back onto it by that much -
+    its offset, and the volume curve and spectral edits kept in seconds into
+    the file - and plays the same audio. Everything else that places and
+    shapes it is kept: start, length, gain, fades, its own effects and warp.
+    A warped clip's file is separated whole, its times being in the
+    stretched time. Takes and the transcript aren't copied: a stem has one
+    take, and the words stay with the original.
 
     The new tracks start at unity, centred and without effects, as fresh
     tracks do, but go where the original went (its output, its folder) in
@@ -28,18 +37,122 @@ namespace soundsplice::model
 */
 namespace stems
 {
-    /** One separated file's stems, in the order of the stems' names. */
+    /** A stretch of one file to separate, in seconds into it. */
+    struct Range
+    {
+        std::string source;
+        double      startSeconds = 0.0;
+        double      endSeconds   = 0.0;
+
+        bool operator==(const Range&) const = default;
+    };
+
+    /** One separated range's stems, in the order of the stems' names, each a
+        file that starts @c startSeconds into @c source. */
     struct FileStems
     {
         std::string              source;
         std::vector<std::string> stems;
+        double                   startSeconds = 0.0;
+        double                   endSeconds   = std::numeric_limits<double>::infinity();
     };
 
-    /** Adds a track per stem named in @p names under track @p trackId, and
-        mutes it. Clips of files not in @p files aren't copied. Returns the
-        new tracks' ids, or none if there's no such track or nothing to copy. */
+    /** The stretches of its files track @p trackId's clips play, each
+        @p marginSeconds wider either side (within the file), and stretches
+        less than @p joinSeconds apart joined into one. @p fileSeconds says how
+        long a file is (0 for one that can't be read, which is left out). */
+    inline std::vector<Range> separationRanges(const Song& song, int trackId,
+                                               const std::function<double(const std::string&)>& fileSeconds,
+                                               double marginSeconds = 2.0, double joinSeconds = 10.0)
+    {
+        const Track* track = findTrack(song, trackId);
+        if (track == nullptr)
+            return {};
+
+        const auto        clock = clockFor(song);
+        std::vector<Range> spans;
+        std::vector<std::string> whole; // files a warped clip plays
+        for (const auto& clip : track->clips)
+            if (clip.warp && ! clip.audioFile.empty())
+                whole.push_back(clip.audioFile);
+
+        for (const auto& clip : track->clips)
+        {
+            if (clip.audioFile.empty())
+                continue;
+            const double length = fileSeconds(clip.audioFile);
+            if (length <= 0.0)
+                continue;
+            Range span { clip.audioFile, 0.0, length };
+            if (std::find(whole.begin(), whole.end(), clip.audioFile) == whole.end())
+            {
+                const double played = clock.secondsBetween(clip.startBeats, clip.startBeats + clip.lengthBeats);
+                span.startSeconds   = std::clamp(clip.sourceOffsetSeconds - marginSeconds, 0.0, length);
+                span.endSeconds     = std::clamp(clip.sourceOffsetSeconds + played + marginSeconds, span.startSeconds, length);
+            }
+            if (span.endSeconds > span.startSeconds)
+                spans.push_back(span);
+        }
+
+        std::sort(spans.begin(), spans.end(), [](const Range& a, const Range& b)
+        {
+            return a.source != b.source ? a.source < b.source : a.startSeconds < b.startSeconds;
+        });
+        std::vector<Range> ranges;
+        for (const auto& span : spans)
+        {
+            if (! ranges.empty() && ranges.back().source == span.source
+                && span.startSeconds <= ranges.back().endSeconds + joinSeconds)
+                ranges.back().endSeconds = std::max(ranges.back().endSeconds, span.endSeconds);
+            else
+                ranges.push_back(span);
+        }
+        return ranges;
+    }
+
+    /** @p clip moved onto a file that starts @p seconds into the one it
+        plays: its offset, and what it keeps in seconds into the file (its
+        volume curve and spectral edits), moved back by as much. A volume
+        curve keeps, at the new file's start, the level it had there. */
+    inline Clip rebased(const Clip& clip, double seconds)
+    {
+        Clip out = clip;
+        if (seconds <= 0.0)
+            return out;
+        out.sourceOffsetSeconds = std::max(0.0, clip.sourceOffsetSeconds - seconds);
+
+        out.envelope.clear();
+        if (! clip.envelope.isEmpty())
+        {
+            bool before = false;
+            for (const auto& point : clip.envelope.points())
+                before = before || point.seconds < seconds;
+            if (before)
+                out.envelope.addPoint(0.0, clip.envelope.gainAt(seconds));
+            for (const auto& point : clip.envelope.points())
+                if (point.seconds >= seconds)
+                    out.envelope.addPoint(point.seconds - seconds, point.gain);
+        }
+
+        out.spectralEdits.clear();
+        for (auto region : clip.spectralEdits)
+        {
+            if (region.endSeconds <= seconds)
+                continue;
+            region.startSeconds = std::max(0.0, region.startSeconds - seconds);
+            region.endSeconds -= seconds;
+            out.spectralEdits.push_back(region);
+        }
+        return out;
+    }
+
+    /** Adds a track per stem named in @p names under track @p trackId and,
+        with @p muteOriginal, mutes it. A clip is copied onto the stems of the
+        range of its file its offset is in; clips of files not separated
+        aren't. Returns the new tracks' ids, or none if there's no such track
+        or nothing to copy. */
     inline std::vector<int> addStemTracks(Song& song, int trackId, const std::vector<std::string>& names,
-                                          const std::vector<FileStems>& files)
+                                          const std::vector<FileStems>& files, bool muteOriginal = true)
     {
         int index = -1;
         for (int i = 0; i < (int) song.tracks.size(); ++i)
@@ -49,11 +162,13 @@ namespace stems
             return {};
 
         const Track original = song.tracks[(size_t) index];
-        const auto  stemFile = [&files](const std::string& source, std::size_t stem) -> const std::string*
+        const auto  rangeFor = [&files](const Clip& clip) -> const FileStems*
         {
+            constexpr double slack = 1.0e-6;
             for (const auto& file : files)
-                if (file.source == source && stem < file.stems.size())
-                    return &file.stems[stem];
+                if (file.source == clip.audioFile && clip.sourceOffsetSeconds >= file.startSeconds - slack
+                    && clip.sourceOffsetSeconds < file.endSeconds)
+                    return &file;
             return nullptr;
         };
 
@@ -67,10 +182,10 @@ namespace stems
             track.outputBusId    = original.outputBusId;
             track.folderParentId = original.folderParentId;
             for (const auto& clip : original.clips)
-                if (const auto* file = stemFile(clip.audioFile, s))
+                if (const auto* file = rangeFor(clip); file != nullptr && s < file->stems.size())
                 {
-                    Clip copy       = clip;
-                    copy.audioFile  = *file;
+                    Clip copy       = rebased(clip, file->startSeconds);
+                    copy.audioFile  = file->stems[s];
                     copy.takes.clear();
                     copy.activeTake = 0;
                     copy.transcript.clear();
@@ -94,7 +209,8 @@ namespace stems
         const auto children = folderedit::childIndices(song, index);
         const int  after    = children.empty() ? index : children.back();
         song.tracks.insert(song.tracks.begin() + after + 1, added.begin(), added.end());
-        song.tracks[(size_t) index].muted = true;
+        if (muteOriginal)
+            song.tracks[(size_t) index].muted = true;
         return ids;
     }
 }

@@ -139,12 +139,18 @@ TEST_CASE("ONNX Runtime runs a model over a whole file, stretch by stretch", "[g
     const auto stopped = separator.separate(audio, rate, [](double p) { return p < 0.3; });
     REQUIRE_FALSE(stopped.ok);
     REQUIRE(stopped.error == "Stopped");
+
+    // Asked to stop from elsewhere (a job's Cancel).
+    const auto cancelled = separator.separate(audio, rate, {}, [] { return true; });
+    REQUIRE_FALSE(cancelled.ok);
+    REQUIRE(cancelled.error == "Stopped");
 }
 
 /** Run with SOUNDSPLICE_STEM_MODEL set to an HTDemucs .onnx model
     (htdemucs_fp16weights.onnx, from engine::kStemModelsUrl), and optionally
-    SOUNDSPLICE_STEM_SAMPLE to a piece of music: the real thing. Skipped
-    without them - a model is 166 MB. */
+    SOUNDSPLICE_STEM_SAMPLE to a piece of music and SOUNDSPLICE_STEM_THREADS
+    to a thread count to time: the real thing. Skipped without them - a
+    model is 166 MB. */
 TEST_CASE("A real HTDemucs model separates music", "[gui][stems][.model]")
 {
     const juce::File model(juce::SystemStats::getEnvironmentVariable("SOUNDSPLICE_STEM_MODEL", {}));
@@ -181,14 +187,25 @@ TEST_CASE("A real HTDemucs model separates music", "[gui][stems][.model]")
         }
     }
 
-    engine::StemSeparator separator(model);
+    const int threads = juce::SystemStats::getEnvironmentVariable("SOUNDSPLICE_STEM_THREADS", "0").getIntValue();
+    engine::StemSeparator separator(model, threads);
     INFO(separator.error());
     REQUIRE(separator.ok());
     const auto started = juce::Time::getMillisecondCounterHiRes();
     const auto result  = separator.separate(audio, rate);
     INFO(result.error);
     REQUIRE(result.ok);
-    WARN("Separated " << audio[0].size() / rate << " s in " << (juce::Time::getMillisecondCounterHiRes() - started) / 1000.0 << " s");
+    WARN("Separated " << audio[0].size() / rate << " s in " << (juce::Time::getMillisecondCounterHiRes() - started) / 1000.0
+                      << " s on " << (threads > 0 ? juce::String(threads) : juce::String("ONNX Runtime's choice of")) << " threads");
+
+    // Cancel stops it in the middle of a stretch, not after: each takes
+    // seconds on a CPU.
+    const auto asked   = juce::Time::getMillisecondCounterHiRes() + 500.0;
+    const auto stopped = separator.separate(audio, rate, {}, [asked] { return juce::Time::getMillisecondCounterHiRes() >= asked; });
+    const auto late    = juce::Time::getMillisecondCounterHiRes() - asked;
+    WARN("Stopped " << late << " ms after being asked");
+    REQUIRE(stopped.error == "Stopped");
+    REQUIRE(late < 500.0);
 
     REQUIRE(result.names == std::vector<std::string> { "Drums", "Bass", "Other", "Vocals" });
     REQUIRE(result.stems.size() == 4);

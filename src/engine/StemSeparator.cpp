@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <thread>
 
 #if SOUNDSPLICE_ONNXRUNTIME
@@ -90,7 +92,7 @@ struct StemSeparator::Session
     std::string  declared; // the stems' names, if the model says
 };
 
-StemSeparator::StemSeparator(const juce::File& model)
+StemSeparator::StemSeparator(const juce::File& model, int threads)
 {
     if (! model.existsAsFile())
     {
@@ -108,8 +110,8 @@ StemSeparator::StemSeparator(const juce::File& model)
     try
     {
         Ort::SessionOptions options;
-        // A core left for the app, which stays usable while it works.
-        options.SetIntraOpNumThreads(std::max(1, (int) std::thread::hardware_concurrency() - 1));
+        // 0: ONNX Runtime's own choice, a thread per physical core.
+        options.SetIntraOpNumThreads(std::max(0, threads));
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
 
         auto session = std::make_unique<Session>();
@@ -163,7 +165,8 @@ StemSeparator::StemSeparator(const juce::File& model)
 
 StemSeparator::~StemSeparator() = default;
 
-StemSeparation StemSeparator::separate(const stemsplit::Channels& audio, double sampleRate, std::function<bool(double)> progress)
+StemSeparation StemSeparator::separate(const stemsplit::Channels& audio, double sampleRate, std::function<bool(double)> progress,
+                                       std::function<bool()> shouldStop)
 {
     StemSeparation result;
     if (session_ == nullptr)
@@ -174,7 +177,40 @@ StemSeparation StemSeparator::separate(const stemsplit::Channels& audio, double 
 
     auto&      session = *session_;
     const auto memory  = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    const auto run = [&session, &memory](const std::vector<float>& input, std::vector<float>& output, std::string& error)
+
+    // Stopping mid-stretch: ONNX Runtime's terminate flag, set from a
+    // watcher while Run works, makes Run give up and throw.
+    Ort::RunOptions   runOptions;
+    std::atomic<bool> stopped { false }, finished { false };
+    std::thread       watcher;
+    if (shouldStop)
+        watcher = std::thread([&]
+        {
+            while (! finished.load())
+            {
+                if (shouldStop())
+                {
+                    stopped = true;
+                    runOptions.SetTerminate();
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+    struct Joiner
+    {
+        std::atomic<bool>& finished;
+        std::thread&       watcher;
+        ~Joiner()
+        {
+            finished = true;
+            if (watcher.joinable())
+                watcher.join();
+        }
+    } joiner { finished, watcher };
+
+    const auto run = [&session, &memory, &runOptions](const std::vector<float>& input, std::vector<float>& output,
+                                                      std::string& error)
     {
         try
         {
@@ -183,7 +219,7 @@ StemSeparation StemSeparator::separate(const stemsplit::Channels& audio, double 
                                                           shape.size());
             const char* inputs[]  = { session.inputName.c_str() };
             const char* outputs[] = { session.outputName.c_str() };
-            auto results = session.session.Run(Ort::RunOptions { nullptr }, inputs, &tensor, 1, outputs, 1);
+            auto results = session.session.Run(runOptions, inputs, &tensor, 1, outputs, 1);
             const auto  count = results[0].GetTensorTypeAndShapeInfo().GetElementCount();
             const auto* data  = results[0].GetTensorData<float>();
             output.assign(data, data + count);
@@ -196,10 +232,16 @@ StemSeparation StemSeparator::separate(const stemsplit::Channels& audio, double 
         }
     };
 
-    auto separated = stemsplit::separate(audio, sampleRate, session.segment, run, progress);
+    const auto told = [&](double p)
+    {
+        if (stopped || (shouldStop && shouldStop()))
+            return false;
+        return ! progress || progress(p);
+    };
+    auto separated = stemsplit::separate(audio, sampleRate, session.segment, run, told);
     if (! separated.ok)
     {
-        result.error = separated.error;
+        result.error = stopped ? std::string("Stopped") : separated.error;
         return result;
     }
     result.names = stemsplit::stemNames((int) separated.stems.size(), session.declared);
@@ -224,10 +266,10 @@ namespace
     constexpr const char* kUnavailable = "Stem separation isn't part of this build: ONNX Runtime has none for this platform";
 }
 
-StemSeparator::StemSeparator(const juce::File&) : error_(kUnavailable) {}
+StemSeparator::StemSeparator(const juce::File&, int) : error_(kUnavailable) {}
 StemSeparator::~StemSeparator() = default;
 
-StemSeparation StemSeparator::separate(const stemsplit::Channels&, double, std::function<bool(double)>)
+StemSeparation StemSeparator::separate(const stemsplit::Channels&, double, std::function<bool(double)>, std::function<bool()>)
 {
     StemSeparation result;
     result.error = error_;

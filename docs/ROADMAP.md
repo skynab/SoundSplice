@@ -352,8 +352,9 @@ voice, podcast and restoration work:
    Find Fillers and Find Long Pauses select them in the Transcript pane; Ctrl-click keeps any one, and nothing
    changes until Delete (pauses are shortened, not closed up)
 4. ✅ **Stem separation** (vocals/drums/bass/other) via a local ONNX model (Demucs-class): Edit > Separate
-   Stems puts each of the selected track's stems on a track of its own under it, with copies of its clips,
-   and mutes the original. HTDemucs exported to ONNX (a model the user picks in Preferences; Get Models opens
+   Stems puts each of the selected track's stems - all four, or vocals and instrumental - on a track of its
+   own under it, with copies of its clips, and mutes the original if asked. Only what the clips play is
+   separated, two seconds wider either side, and Cancel stops it mid-stretch. HTDemucs exported to ONNX (a model the user picks in Preferences; Get Models opens
    where it comes from - its weights' licence is Meta's to settle, MusDB being for research), run on the CPU by
    ONNX Runtime 1.32 (MIT, Microsoft's prebuilt library beside the app, opened at run time;
    `cmake/onnxruntime.cmake`), in Demucs's own overlapping stretches (`src/engine/StemSplit.h`,

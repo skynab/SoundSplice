@@ -25,10 +25,9 @@ bool MainComponent::canSeparateStems() const
         && std::any_of(track.clips.begin(), track.clips.end(), [](const model::Clip& c) { return ! c.audioFile.empty(); });
 }
 
-/** Separates every file the selected track's clips play, on a background
-    job, into stem files in the edits folder; then, as one undo step, a
-    track per stem under it with copies of its clips, and the original
-    muted. Stopping it keeps nothing. */
+/** Edit > Separate Stems: what's needed is checked first, so the dialog
+    only asks once it can run - which stems, and whether to mute the
+    original - and then the selected track is separated. */
 void MainComponent::separateSelectedTrackStems()
 {
     if (renderJob_ != nullptr)
@@ -53,26 +52,58 @@ void MainComponent::separateSelectedTrackStems()
         showPreferences(4);
         return;
     }
-    // HTDemucs gives four; a six-stem model is checked again at the end.
-    if (trackCount() + 4 > engine_.maxTracks())
-    {
-        showError("Separating needs room for four more tracks (" + juce::String(engine_.maxTracks()) + " at most)");
-        return;
-    }
 
     const auto& track   = history_.current().tracks[(size_t) selectedTrackIndex_];
     const int   trackId = track.id;
-    std::vector<std::string> files;
-    for (const auto& clip : track.clips)
-        if (! clip.audioFile.empty() && std::find(files.begin(), files.end(), clip.audioFile) == files.end())
-            files.push_back(clip.audioFile);
+    dialog("Separate Stems",
+           "Splits " + juce::String::fromUTF8(track.name.c_str()) + "'s music on this computer, with " + model.getFileName()
+               + ". A song takes a few minutes.")
+        .choice("stems.split", "Stems:", { "Drums, bass, other and vocals", "Vocals and instrumental" }, 0)
+        .toggle("stems.muteOriginal", "Mute the original track", true)
+        .show("Separate", [this, trackId](const FormDialog::Values& v)
+        {
+            separateTrackStems(trackId, v.choice("stems.split") == 1, v.toggle("stems.muteOriginal"));
+        });
+}
+
+/** Separates the stretches of its files track @p trackId's clips play, on
+    a background job, into stem files in the edits folder; then, as one undo
+    step, a track per stem under it with copies of its clips, and the
+    original muted if @p muteOriginal. With @p vocalsAndInstrumental, the
+    stems but the vocals are mixed into one. Stopping it keeps nothing. */
+void MainComponent::separateTrackStems(int trackId, bool vocalsAndInstrumental, bool muteOriginal)
+{
+    if (renderJob_ != nullptr)
+    {
+        showError("Something is already rendering");
+        return;
+    }
+    const juce::File model(settings_.getValue("stems.model"));
+    // HTDemucs gives four; a six-stem model is checked again at the end.
+    const int wanted = vocalsAndInstrumental ? 2 : 4;
+    if (trackCount() + wanted > engine_.maxTracks())
+    {
+        showError("Separating needs room for " + juce::String(wanted) + " more tracks (" + juce::String(engine_.maxTracks())
+                  + " at most)");
+        return;
+    }
+
+    const auto ranges = model::stems::separationRanges(history_.current(), trackId, [this](const std::string& file)
+    {
+        return engine_.probeDurationSeconds(juce::File(juce::String::fromUTF8(file.c_str())));
+    });
+    if (ranges.empty())
+    {
+        showError("The track's audio can't be read to separate");
+        return;
+    }
 
     const auto folder  = audioDirectoryFor(editsDirectory());
     auto       results = std::make_shared<std::vector<model::stems::FileStems>>();
     auto       names   = std::make_shared<std::vector<std::string>>();
     auto       error   = std::make_shared<juce::String>();
 
-    auto work = [files, model, folder, results, names, error](app::OfflineRenderJob& job)
+    auto work = [ranges, model, folder, vocalsAndInstrumental, results, names, error](app::OfflineRenderJob& job)
     {
         job.report(0.0, "Loading " + model.getFileName());
         engine::StemSeparator separator(model);
@@ -84,43 +115,58 @@ void MainComponent::separateSelectedTrackStems()
 
         juce::AudioFormatManager formats;
         engine::audioformats::registerAll(formats);
-        const int count = (int) files.size();
-        for (int f = 0; f < count && ! job.shouldAbort(); ++f)
+        const int count = (int) ranges.size();
+        for (int r = 0; r < count && ! job.shouldAbort(); ++r)
         {
-            const juce::File file(juce::String::fromUTF8(files[(size_t) f].c_str()));
+            const auto&      range = ranges[(size_t) r];
+            const juce::File file(juce::String::fromUTF8(range.source.c_str()));
             std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-            if (reader == nullptr || reader->lengthInSamples <= 0 || reader->lengthInSamples > std::numeric_limits<int>::max())
+            if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
             {
                 *error = "Could not read " + file.getFileName();
                 continue;
             }
-            const int frames   = (int) reader->lengthInSamples;
+            // Sample-exact, so a clip moved onto the stems plays the same audio.
+            const double rate  = reader->sampleRate;
+            const auto   first = juce::jlimit<juce::int64>(0, reader->lengthInSamples, (juce::int64) std::llround(range.startSeconds * rate));
+            const auto   end   = juce::jlimit<juce::int64>(first, reader->lengthInSamples, (juce::int64) std::llround(range.endSeconds * rate));
+            if (end - first <= 0 || end - first > std::numeric_limits<int>::max())
+            {
+                *error = "Could not read " + file.getFileName();
+                continue;
+            }
+            const int frames   = (int) (end - first);
             const int channels = (int) juce::jlimit(1u, 2u, reader->numChannels);
             juce::AudioBuffer<float> audio((int) juce::jmax(1u, reader->numChannels), frames);
-            reader->read(&audio, 0, frames, 0, true, true);
+            reader->read(&audio, 0, frames, first, true, true);
             engine::stemsplit::Channels input((size_t) channels);
             for (int ch = 0; ch < channels; ++ch)
                 input[(size_t) ch].assign(audio.getReadPointer(ch), audio.getReadPointer(ch) + frames);
             audio.setSize(1, 0); // the stems need the memory more
 
-            const auto separated = separator.separate(input, reader->sampleRate, [&job, f, count, file](double p)
-            {
-                job.report(app::overallProgress(f, count, p), "Separating " + file.getFileName());
-                return ! job.shouldAbort();
-            });
+            auto separated = separator.separate(
+                input, rate,
+                [&job, r, count, file](double p)
+                {
+                    job.report(app::overallProgress(r, count, p), "Separating " + file.getFileName());
+                    return ! job.shouldAbort();
+                },
+                [&job] { return job.shouldAbort(); });
             if (! separated.ok)
             {
                 *error = juce::String::fromUTF8(separated.error.c_str());
                 continue;
             }
+            if (vocalsAndInstrumental && ! engine::stemsplit::vocalsAndInstrumental(separated.stems, separated.names))
+                *error = "this model has no vocals stem, so every stem is kept";
 
             engine::ExportOptions options;
             options.format        = engine::ExportFormat::Wav;
             options.bitsPerSample = 32; // float: a stem can peak past the mix
-            options.sampleRate    = reader->sampleRate;
+            options.sampleRate    = rate;
             options.dither        = false;
 
-            model::stems::FileStems written { files[(size_t) f], {} };
+            model::stems::FileStems written { range.source, {}, (double) first / rate, (double) end / rate };
             for (size_t s = 0; s < separated.stems.size(); ++s)
             {
                 const auto& stem = separated.stems[s];
@@ -147,7 +193,8 @@ void MainComponent::separateSelectedTrackStems()
         }
     };
 
-    auto onFinished = [self = juce::Component::SafePointer<MainComponent>(this), trackId, results, names, error](bool cancelled)
+    auto onFinished = [self = juce::Component::SafePointer<MainComponent>(this), trackId, muteOriginal, results, names,
+                       error](bool cancelled)
     {
         const auto discard = [results]
         {
@@ -183,7 +230,7 @@ void MainComponent::separateSelectedTrackStems()
         std::vector<int> added;
         self->history_.edit("Separate stems", [&](model::Song& s)
         {
-            added = model::stems::addStemTracks(s, trackId, *names, *results);
+            added = model::stems::addStemTracks(s, trackId, *names, *results, muteOriginal);
         });
         if (added.empty())
         {
@@ -202,10 +249,9 @@ void MainComponent::separateSelectedTrackStems()
         juce::StringArray list;
         for (const auto& name : *names)
             list.add(juce::String::fromUTF8(name.c_str()));
-        auto spoken = list.joinIntoString(", ");
-        if (list.size() > 1)
-            spoken = list.joinIntoString(", ", 0, list.size() - 1) + " and " + list[list.size() - 1];
-        self->showStatus("Separated into " + spoken + " tracks - the original is muted"
+        const auto spoken = list.size() > 1 ? list.joinIntoString(", ", 0, list.size() - 1) + " and " + list[list.size() - 1]
+                                            : list.joinIntoString(", ");
+        self->showStatus("Separated into " + spoken + " tracks" + (muteOriginal ? " - the original is muted" : "")
                          + (error->isNotEmpty() ? " (" + *error + ")" : juce::String()));
     };
 

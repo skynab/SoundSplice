@@ -235,6 +235,37 @@ inline Separated separate(const Channels& audio, double sampleRate, int segment,
     return result;
 }
 
+/** Folds every stem but the vocals into one, "Instrumental": karaoke, a
+    remix's bed, music out from under speech. Leaves @p stems and @p names
+    alone, and returns false, when no stem is called "Vocals" or there's
+    nothing else to fold. */
+inline bool vocalsAndInstrumental(std::vector<Channels>& stems, std::vector<std::string>& names)
+{
+    const auto vocals = std::find(names.begin(), names.end(), "Vocals");
+    if (vocals == names.end() || stems.size() != names.size() || stems.size() < 2)
+        return false;
+
+    const auto keep = (std::size_t) (vocals - names.begin());
+    Channels   instrumental;
+    for (std::size_t s = 0; s < stems.size(); ++s)
+    {
+        if (s == keep)
+            continue;
+        if (instrumental.empty())
+            instrumental = stems[s];
+        else
+            for (std::size_t ch = 0; ch < instrumental.size() && ch < stems[s].size(); ++ch)
+                for (std::size_t i = 0; i < instrumental[ch].size() && i < stems[s][ch].size(); ++i)
+                    instrumental[ch][i] += stems[s][ch][i];
+    }
+    std::vector<Channels> two;
+    two.push_back(std::move(stems[keep]));
+    two.push_back(std::move(instrumental));
+    stems = std::move(two);
+    names = { "Vocals", "Instrumental" };
+    return true;
+}
+
 /** What to call a model's stems, in its output's order: what the model
     says (@p declared, a list like "drums,bass,other,vocals" from its
     metadata) when it names as many as it gives, otherwise HTDemucs's order
