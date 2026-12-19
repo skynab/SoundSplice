@@ -428,7 +428,12 @@ voice, podcast and restoration work:
     the ambisonics a WAV has no way to say it is (`model::Clip::ambisonic`). Marked, the Waveform editor names
     its lanes W Y Z X (then ACN 4...), plays it decoded to stereo and saves it as AmbiX - numbered channels,
     not quad; in Multitrack it goes into an ambisonic mix in place and onto speakers decoded, a cardioid at
-    each (`speakers::ambisonicDecode`, first order). ⬜ A binaural decode to listen by · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ BW64's ADM metadata ·
+    each (`speakers::ambisonicDecode`, first order). ✅ **Listening on headphones**: File > Listen on Headphones
+    (Binaural) hears a surround or ambisonic mix, and a file of more than two channels in the Waveform editor,
+    as speakers round the listener would sound - Brown and Duda's spherical head, no measured HRTF to license:
+    each ear late by the way round the head and through its shadow, a little less treble from behind;
+    ambisonics decoded first onto eighteen virtual speakers all round, max-rE (`engine/Binaural.h`). Exports
+    are as they were. ⬜ Height a sphere can't give, which measured HRTFs would · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ BW64's ADM metadata ·
     ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no say in it)
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays

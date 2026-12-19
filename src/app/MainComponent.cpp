@@ -173,6 +173,7 @@ MainComponent::MainComponent(bool headless)
     // dragging its divider — this is what makes a one-row pane worth dragging
     // down to, rather than resizing the region from under them.
     followSystemOutput_ = settings_.getValue("followSystemOutput", "1") != "0";
+    engine_.setBinauralMonitoring(settings_.getValue("binauralMonitoring", "0") == "1");
     arrangementView_.setSnapToGrid(settings_.getValue("snapClipsToGrid", "1") != "0");
     arrangementView_.setSnapToMarkers(settings_.getValue("snapToMarkers", "1") != "0");
     arrangementView_.setSnapToClipEdges(settings_.getValue("snapToClipEdges", "1") != "0");

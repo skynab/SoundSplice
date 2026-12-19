@@ -64,6 +64,10 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             info.setActive(! model::textedit::wordsOn(history_.current(), selectedTrackIndex_).empty());
             break;
 
+        case commands::binauralMonitoring:
+            info.setTicked(engine_.binauralMonitoring());
+            break;
+
         case commands::followSystemOutput:
             info.setTicked(followSystemOutput_);
             break;
@@ -538,6 +542,18 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
             break;
         }
 
+        case commands::binauralMonitoring:
+        {
+            const bool on = ! engine_.binauralMonitoring();
+            engine_.setBinauralMonitoring(on);
+            settings_.setValue("binauralMonitoring", on ? "1" : "0");
+            settings_.saveIfNeeded();
+            commandManager_.commandStatusChanged();
+            showStatus(on ? "Listening on headphones: a mix wider than stereo is heard binaurally"
+                          : "Listening on speakers: a mix wider than stereo is heard folded down");
+            break;
+        }
+
         case commands::followSystemOutput:
             followSystemOutput_ = ! followSystemOutput_;
             settings_.setValue("followSystemOutput", followSystemOutput_ ? "1" : "0");
@@ -927,6 +943,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         // Right next to Audio Settings, which is where anyone whose sound is
         // coming out of the wrong device goes looking.
         add(commands::followSystemOutput);
+        add(commands::binauralMonitoring);
         add(commands::recordingFormat);
         add(commands::recordingLatency);
         add(commands::measureLatency);

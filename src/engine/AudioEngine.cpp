@@ -171,9 +171,12 @@ void AudioEngine::startAudition(const juce::AudioBuffer<float>& audio, double sa
     // Copied into a ClipData here, on the message thread, so the audio thread
     // receives a finished buffer it never has to allocate for. More than two
     // channels are folded down on the way, so a 5.1 file's centre and
-    // surrounds are heard too, not only its front left and right.
+    // surrounds are heard too, not only its front left and right - or, for
+    // headphones, heard by the ears.
     auto clip = std::make_unique<ClipData>();
-    if (audio.getNumChannels() > 2)
+    if (audio.getNumChannels() > 2 && binauralMonitoring())
+        clip->audio = binaural::render(audio, layout, sampleRate);
+    else if (audio.getNumChannels() > 2)
         clip->audio = speakers::foldToStereo(audio, layout);
     else
         clip->audio.makeCopyOf(audio);
@@ -1157,7 +1160,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
             juce::AudioBuffer<float> mix(mixScratch_.getArrayOfWritePointers(), mixChannels_, numSamples);
             mix.clear();
             processBlock(mix, context);
-            foldForDevice(mix, output, numSamples);
+            mixForDevice(mix, output, numSamples);
         }
         else
             processBlock(output, context);
@@ -1218,8 +1221,18 @@ void AudioEngine::renderAtSpeed(juce::AudioBuffer<float>& output, double speed, 
 
         processBlock(block, context);
 
-        // Played at speed, a wider mix is heard folded down to stereo.
-        if (block.getNumChannels() > 2)
+        // Played at speed, a wider mix is heard folded down to stereo, or
+        // by the ears.
+        if (block.getNumChannels() > 2 && binauralMonitoring() && binaural_.isPrepared()
+            && n <= binauralScratch_.getNumSamples())
+        {
+            juce::AudioBuffer<float> ears(binauralScratch_.getArrayOfWritePointers(), 2, n);
+            ears.clear();
+            mixForDevice(block, ears, n);
+            block.copyFrom(0, 0, ears, 0, 0, n);
+            block.copyFrom(1, 0, ears, 1, 0, n);
+        }
+        else if (block.getNumChannels() > 2)
             foldInPlace(block, n);
         varispeed_.push(block.getArrayOfReadPointers(), juce::jmin(2, block.getNumChannels()), n);
         need -= n;
@@ -1243,6 +1256,20 @@ void AudioEngine::foldForDevice(const juce::AudioBuffer<float>& mix, juce::Audio
         if (gain.right != 0.0f && outputs > 1)
             device.addFrom(1, 0, mix, ch, 0, numSamples, gain.right);
     }
+}
+
+void AudioEngine::mixForDevice(const juce::AudioBuffer<float>& mix, juce::AudioBuffer<float>& device,
+                               int numSamples) noexcept
+{
+    const bool binaural = binauralMonitoring() && binaural_.isPrepared() && device.getNumChannels() >= 2;
+    if (binaural && ! binauralWasOn_)
+        binaural_.reset(); // from silence, not from where it was when last on
+    binauralWasOn_ = binaural;
+
+    if (binaural)
+        binaural_.process(mix, numSamples, device);
+    else
+        foldForDevice(mix, device, numSamples);
 }
 
 void AudioEngine::foldInPlace(juce::AudioBuffer<float>& block, int numSamples) const noexcept
@@ -1630,6 +1657,8 @@ void AudioEngine::prepareAll(double sampleRate, int blockSize)
     for (auto& track : tracks_)
         track.prepare(sampleRate, blockSize, MixerTrack::MixShape::of(mixLayout_));
     mixScratch_.setSize(mixChannels_ > 2 ? mixChannels_ : 0, mixChannels_ > 2 ? juce::jmax(8192, blockSize * 2) : 0);
+    binaural_.prepare(sampleRate, mixLayout_);
+    binauralScratch_.setSize(2, juce::jmax(1, blockSize));
 
     // A chain must be prepared for the rate it will actually run at, and one
     // submitted before the device started (or before a rate change) was

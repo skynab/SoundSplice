@@ -18,6 +18,7 @@
 #include "engine/AudioClipSlot.h"
 #include "engine/AudioFilePlayerNode.h"
 #include "engine/AuditionPlayer.h"
+#include "engine/Binaural.h"
 #include "engine/AudioRecorder.h"
 #include "engine/DelayEffect.h"
 #include "engine/FilterEffect.h"
@@ -421,6 +422,13 @@ public:
         direction - its speakers', or its panner's - and the device hears
         it decoded to stereo. Anything else is stereo. */
     bool setMixLayout(const juce::AudioChannelSet& layout);
+
+    /** Whether a mix wider than stereo - and a file of more than two
+        channels played in the Waveform editor - is heard binaurally, for
+        headphones (engine/Binaural.h), rather than folded down for two
+        speakers. Only what's heard: an export is as it was. */
+    void setBinauralMonitoring(bool on) noexcept { binauralMonitoring_.store(on, std::memory_order_relaxed); }
+    bool binauralMonitoring() const noexcept { return binauralMonitoring_.load(std::memory_order_relaxed); }
     int  mixChannels() const noexcept { return mixChannels_; }
     const juce::AudioChannelSet& mixLayout() const noexcept { return mixLayout_; }
 
@@ -869,6 +877,19 @@ private:
     // down: sized in prepareAll, generously, since a device may hand over
     // more than the block it promised.
     juce::AudioBuffer<float> mixScratch_;
+
+    // Heard on headphones instead (setBinauralMonitoring): the renderer,
+    // prepared for the mix in prepareAll, and the ears' buffer for a block
+    // played at speed. binauralWasOn_ is the audio thread's, to start the
+    // renderer from silence when it's switched on.
+    std::atomic<bool>        binauralMonitoring_ { false };
+    BinauralRenderer         binaural_;
+    juce::AudioBuffer<float> binauralScratch_;
+    bool                     binauralWasOn_ = false;
+
+    /** The mix as the device hears it, into its first two channels: the
+        ears' hearing of it, or folded down. Audio thread. */
+    void mixForDevice(const juce::AudioBuffer<float>& mix, juce::AudioBuffer<float>& device, int numSamples) noexcept;
 
     std::array<TrackSpeakers, kMaxTracks> trackSpeakers_ {};
 

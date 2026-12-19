@@ -5,6 +5,7 @@
 
 #include "engine/AudioEngine.h"
 #include "engine/AudioExport.h"
+#include "engine/Binaural.h"
 #include "engine/ClipRouting.h"
 #include "engine/ExportLoudness.h"
 #include "engine/SpeakerLayout.h"
@@ -866,4 +867,157 @@ TEST_CASE("A clip marked as AmbiX is ambisonics, decoded onto speakers", "[gui][
     CHECK_THAT(middlePeak(rendered, 0), WithinAbs(0.3, 0.003));
     CHECK_THAT(middlePeak(rendered, 3), WithinAbs(0.3, 0.003));
     CHECK(middlePeak(rendered, 1) < 1.0e-4f);
+}
+
+namespace
+{
+    /** The first sample of @p ear whose size passes @p threshold. */
+    int onsetIn(const juce::AudioBuffer<float>& ears, int ear, float threshold = 1.0e-3f)
+    {
+        for (int i = 0; i < ears.getNumSamples(); ++i)
+            if (std::abs(ears.getSample(ear, i)) > threshold)
+                return i;
+        return -1;
+    }
+
+    /** One channel of @p layout playing @p signal, the rest silent. */
+    juce::AudioBuffer<float> onChannel(const S& layout, int channel, const std::vector<float>& signal)
+    {
+        juce::AudioBuffer<float> audio(layout.size(), (int) signal.size());
+        audio.clear();
+        audio.copyFrom(channel, 0, signal.data(), (int) signal.size());
+        return audio;
+    }
+
+    std::vector<float> tone(double hz, int samples, float level = 0.5f)
+    {
+        std::vector<float> out((size_t) samples);
+        for (int i = 0; i < samples; ++i)
+            out[(size_t) i] = level * (float) std::sin(2.0 * juce::MathConstants<double>::pi * hz * i / kRate);
+        return out;
+    }
+
+    float rms(const juce::AudioBuffer<float>& audio, int ch) { return audio.getRMSLevel(ch, audio.getNumSamples() / 2, audio.getNumSamples() / 2); }
+}
+
+TEST_CASE("The head the binaural decode hears with", "[gui][multichannel][binaural]")
+{
+    using namespace engine::binaural;
+
+    // From the left: the left ear faces it, the right is as far from it as
+    // an ear can be.
+    CHECK_THAT(cosToEar(-90.0f, 0.0f, -1), WithinAbs(1.0, 1.0e-6));
+    CHECK_THAT(cosToEar(-90.0f, 0.0f, 1), WithinAbs(-1.0, 1.0e-6));
+    CHECK_THAT(cosToEar(0.0f, 0.0f, 1), WithinAbs(0.0, 1.0e-6));
+
+    // Reached at once by the ear it faces; round the head, about 0.66 ms.
+    CHECK(delaySeconds(1.0f) == 0.0f);
+    CHECK_THAT(delaySeconds(-1.0f), WithinAbs(kHeadRadius / kSpeedOfSound * (1.0 + juce::MathConstants<double>::halfPi), 1.0e-7));
+    CHECK_THAT(delaySeconds(0.0f), WithinAbs(kHeadRadius / kSpeedOfSound, 1.0e-7)); // ahead: both ears the same
+
+    // The shadow: treble doubled facing it, a tenth 150 degrees away.
+    CHECK_THAT(shadowAlpha(1.0f), WithinAbs(2.0, 1.0e-5));
+    CHECK_THAT(shadowAlpha(std::cos(juce::degreesToRadians(150.0f))), WithinAbs(0.1, 1.0e-4));
+
+    // A shelf is unity at DC and alpha at the top.
+    const auto shelf = Shelf::of(0.25f, 2.0f * kSpeedOfSound / kHeadRadius, kRate);
+    CHECK_THAT(shelf.b0 + shelf.b1, WithinAbs(1.0 + shelf.a1, 1.0e-6));          // H(1) = 1
+    CHECK_THAT((shelf.b0 - shelf.b1) / (1.0 - shelf.a1), WithinAbs(0.25, 1.0e-5)); // H(-1) = alpha
+
+    // The ambisonic decode comes out, all round, about as loud as it went in.
+    const auto decode = ambisonicDecode(1);
+    REQUIRE(decode.size() == ambisonicSpeakers().size());
+    for (const auto [azimuth, elevation] : { std::pair { 0.0f, 0.0f }, std::pair { 100.0f, 30.0f }, std::pair { -150.0f, -60.0f } })
+    {
+        std::array<float, engine::speakers::kMaxMixChannels> source {};
+        engine::speakers::ambisonicGains(1, azimuth, elevation, source);
+        double power = 0.0;
+        for (const auto& speaker : decode)
+        {
+            double feed = 0.0;
+            for (int acn = 0; acn < 4; ++acn)
+                feed += speaker[(size_t) acn] * source[(size_t) acn];
+            power += feed * feed;
+        }
+        INFO(azimuth << " " << elevation);
+        CHECK(std::abs(10.0 * std::log10(power)) < 1.5);
+    }
+}
+
+TEST_CASE("A 5.1 mix heard binaurally", "[gui][multichannel][binaural]")
+{
+    std::vector<float> click(256, 0.0f);
+    click[16] = 1.0f;
+
+    // The front left reaches the left ear first.
+    auto ears = engine::binaural::render(onChannel(fivePointOne, 0, click), fivePointOne, kRate);
+    REQUIRE(ears.getNumChannels() == 2);
+    const int toLeft = onsetIn(ears, 0), toRight = onsetIn(ears, 1);
+    CHECK(toLeft >= 0);
+    CHECK(toRight > toLeft);
+
+    // The centre, both at once and alike.
+    ears = engine::binaural::render(onChannel(fivePointOne, 2, click), fivePointOne, kRate);
+    for (int i = 0; i < ears.getNumSamples(); ++i)
+        REQUIRE(ears.getSample(0, i) == ears.getSample(1, i));
+
+    // The left surround's treble: far louder in the left ear. The LFE in
+    // both, alike.
+    const auto high = tone(4000.0, 9600);
+    ears = engine::binaural::render(onChannel(fivePointOne, 4, high), fivePointOne, kRate);
+    CHECK(juce::Decibels::gainToDecibels(rms(ears, 0) / rms(ears, 1)) > 6.0f);
+    ears = engine::binaural::render(onChannel(fivePointOne, 3, tone(60.0, 9600)), fivePointOne, kRate);
+    CHECK_THAT(rms(ears, 0), WithinAbs(rms(ears, 1), 1.0e-6));
+    CHECK(rms(ears, 0) > 0.2f);
+
+    // And ambisonics: a sound from the left, louder in the left ear.
+    std::array<float, engine::speakers::kMaxMixChannels> gains {};
+    engine::speakers::ambisonicGains(1, -90.0f, 0.0f, gains);
+    juce::AudioBuffer<float> field(4, (int) high.size());
+    for (int acn = 0; acn < 4; ++acn)
+        for (int i = 0; i < field.getNumSamples(); ++i)
+            field.setSample(acn, i, gains[(size_t) acn] * high[(size_t) i]);
+    ears = engine::binaural::render(field, S::ambisonic(1), kRate);
+    CHECK(rms(ears, 0) > 2.0f * rms(ears, 1));
+}
+
+TEST_CASE("Listening on headphones hears a 5.1 mix binaurally, and only then", "[gui][multichannel][binaural]")
+{
+    JuceFixture              fixture;
+    const juce::TemporaryFile mono(".wav");
+    engine::AudioEngine      engine(false);
+    FakeDevice               device;
+    engine.audioDeviceAboutToStart(&device);
+    engine.setMixChannels(6);
+    engine.setTrackSpeakers(0, engine::TrackSpeakers::Panned);
+    engine.setTrackSurroundPan(0, -110.0f, 60.0f, 0.0f); // the left surround
+    playFile(engine, writeChannels(mono.getFile(), 1));
+    engine.setActiveTrackCount(1);
+
+    const auto listen = [&]
+    {
+        engine.postCommand({ engine::EngineCommand::Type::Seek, 0.0 });
+        engine.postCommand({ engine::EngineCommand::Type::SetPlaying, 1.0 });
+        juce::AudioBuffer<float> out(2, 512);
+        float                    peaks[2] {};
+        for (int block = 0; block < 94; ++block)
+        {
+            engine.audioDeviceIOCallbackWithContext(nullptr, 0, out.getArrayOfWritePointers(), 2, 512, {});
+            if (block >= 47)
+                for (int ch = 0; ch < 2; ++ch)
+                    peaks[ch] = std::max(peaks[ch], out.getMagnitude(ch, 0, 512));
+        }
+        return std::pair { peaks[0], peaks[1] };
+    };
+
+    // Folded down: the left surround on the left speaker alone, at -3 dB.
+    auto [left, right] = listen();
+    CHECK_THAT(left, WithinAbs(levelOf(0) * 0.7071, 0.003));
+    CHECK(right < 1.0e-4f);
+
+    // On headphones: both ears hear it, the left more.
+    engine.setBinauralMonitoring(true);
+    std::tie(left, right) = listen();
+    CHECK(left > right);
+    CHECK(right > 0.01f * levelOf(0));
 }

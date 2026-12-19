@@ -289,3 +289,22 @@ TEST_CASE("An AmbiX file marked as ambisonics is named, heard and saved as AmbiX
     CHECK_FALSE(T::selectedClip(*app)->ambisonic);
     CHECK(T::editor(*app).channelNames().joinIntoString(" ") == "1 2 3 4");
 }
+
+TEST_CASE("Listen on Headphones is kept, and a 5.1 file plays through it", "[app][waveform][multichannel][binaural]")
+{
+    AppFixture app;
+    CHECK_FALSE(T::engine(*app).binauralMonitoring());
+    REQUIRE(T::run(*app, commands::binauralMonitoring));
+    CHECK(T::engine(*app).binauralMonitoring());
+    CHECK(T::settings(*app).getValue("binauralMonitoring") == "1");
+
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    T::open(*app, writeWav(app, "mix", S::create5point1()));
+    T::play(*app);
+    CHECK(T::filePlayback(*app).active);
+    CHECK(T::engine(*app).isAuditioning());
+    T::play(*app);
+
+    REQUIRE(T::run(*app, commands::binauralMonitoring));
+    CHECK_FALSE(T::engine(*app).binauralMonitoring());
+}
