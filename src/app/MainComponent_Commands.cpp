@@ -206,6 +206,14 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             info.setActive(renderJob_ == nullptr && ! arrangementEditTracks().empty());
             break;
 
+        case commands::ambisonicChannels:
+        {
+            const auto* clip = selectedAudioClip();
+            info.setActive(clip != nullptr && engine::speakers::ambisonicOrderFor(selectedClipChannels()) > 0);
+            info.setTicked(clip != nullptr && clip->ambisonic);
+            break;
+        }
+
         case commands::splitStereoToMono:
         case commands::swapChannels:
         {
@@ -622,6 +630,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::addBusTrack:     addBusTrack(); break;
         case commands::splitStereoToMono: splitSelectedTrackToMono(); break;
         case commands::swapChannels:    swapSelectedTrackChannels(); break;
+        case commands::ambisonicChannels: toggleSelectedClipAmbisonic(); break;
         case commands::makeStereoTrack: makeStereoTrack(); break;
         case commands::measureLoudness: measureLoudnessOfSelection(); break;
         case commands::plotSpectrum:    analyseSelection(); break;
@@ -996,6 +1005,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         add(commands::addBusTrack);
         add(commands::splitStereoToMono);
         add(commands::swapChannels);
+        add(commands::ambisonicChannels);
         add(commands::makeStereoTrack);
         {
             // How many channels the whole mix has: a surround mix's tracks

@@ -264,6 +264,25 @@ namespace speakers
         return defaultLayout(mixChannelsFrom(channels));
     }
 
+    /** The ambisonic order @p channels channels are, if they're a whole
+        order's - 4 the first, 9 the second, 16 the third - or 0. */
+    inline int ambisonicOrderFor(int channels)
+    {
+        for (int order = 1; order <= kMaxAmbisonicOrder; ++order)
+            if (channels == (order + 1) * (order + 1))
+                return order;
+        return 0;
+    }
+
+    /** A file's own speakers, or ambisonics if it's @p markedAmbisonic (a
+        WAV has no way to say it's AmbiX) and has a whole order's channels. */
+    inline juce::AudioChannelSet clipLayout(const juce::AudioChannelSet& stated, int channels, bool markedAmbisonic)
+    {
+        if (const int order = ambisonicOrderFor(channels); markedAmbisonic && order > 0)
+            return juce::AudioChannelSet::ambisonic(order);
+        return layoutFor(stated, channels);
+    }
+
     /** "First-order ambisonics" and so on, for an order of 1 to 3. */
     inline juce::String ambisonicFormatName(int order)
     {
@@ -508,6 +527,33 @@ namespace speakers
             gains[14] = b * std::cos(2.0f * phi) * st * ct * ct;
             gains[15] = a * std::cos(3.0f * phi) * ct * ct * ct;
         }
+    }
+
+    /** A first-order decode of ambisonics onto @p speakerLayout's ring
+        (ringAngles): for each speaker a virtual cardioid pointing at it,
+        (W + X cos a + Y sin a) / 2 in AmbiX's terms, turned down for how many
+        share the ring, so that a source, on average round it, comes out as
+        loud as it went in. gains[speaker][acn], ACN 0 to 3; Z and the higher
+        orders aren't used, and the LFE and anything off the ring get none. */
+    inline std::vector<std::array<float, 4>> ambisonicDecode(const juce::AudioChannelSet& speakerLayout)
+    {
+        const auto angles = ringAngles(speakerLayout);
+        int        onRing = 0;
+        for (int ch = 0; ch < juce::jmin(speakerLayout.size(), kMaxMixChannels); ++ch)
+            onRing += angles[(size_t) ch] < kOffRing ? 1 : 0;
+
+        // A cardioid's mean power round the circle is 3/8.
+        const float scale = onRing > 0 ? 1.0f / std::sqrt(0.375f * (float) onRing) : 0.0f;
+
+        std::vector<std::array<float, 4>> gains((size_t) speakerLayout.size(), std::array<float, 4> {});
+        for (int ch = 0; ch < juce::jmin(speakerLayout.size(), kMaxMixChannels); ++ch)
+        {
+            if (angles[(size_t) ch] >= kOffRing)
+                continue;
+            const float phi = juce::degreesToRadians(-angles[(size_t) ch]); // AmbiX counts to the left
+            gains[(size_t) ch] = { 0.5f * scale, 0.5f * scale * std::sin(phi), 0.0f, 0.5f * scale * std::cos(phi) };
+        }
+        return gains;
     }
 
     /** BS.1770's weight for each channel of @p layout in a loudness reading:

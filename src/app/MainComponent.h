@@ -515,6 +515,9 @@ private:
     // Track channel operations — see model/TrackChannels.h.
     void                   splitSelectedTrackToMono();
     void                   swapSelectedTrackChannels();
+    void                   toggleSelectedClipAmbisonic();
+    int                    selectedClipChannels() const;
+    mutable std::map<std::string, int> fileChannelCounts_; // by path: see selectedClipChannels
     /** Joins the selected audio track and the one below it into one stereo
         track: back into one without rendering if they are split halves,
         otherwise by rendering each to a side of a new file. */

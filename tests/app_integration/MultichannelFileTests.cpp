@@ -247,3 +247,45 @@ TEST_CASE("A 5.1 file plays in the Waveform editor", "[app][waveform][multichann
     CHECK(T::filePlayback(*app).active);
     CHECK(T::engine(*app).isAuditioning());
 }
+
+TEST_CASE("An AmbiX file marked as ambisonics is named, heard and saved as AmbiX", "[app][waveform][multichannel][ambisonic]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+
+    // Six channels are no whole order: nothing to mark.
+    T::open(*app, writeWav(app, "mix", S::create5point1()));
+    CHECK_FALSE(T::active(*app, commands::ambisonicChannels));
+
+    // Four numbered channels, as an AmbiX WAV is.
+    const auto file = writeWav(app, "field", S::discreteChannels(4));
+    T::open(*app, file);
+    REQUIRE(T::selectedClip(*app) != nullptr);
+    CHECK(T::editor(*app).channelNames().joinIntoString(" ") == "1 2 3 4");
+    REQUIRE(T::active(*app, commands::ambisonicChannels));
+
+    REQUIRE(T::run(*app, commands::ambisonicChannels));
+    CHECK(T::selectedClip(*app)->ambisonic);
+    CHECK(T::editor(*app).channelNames().joinIntoString(" ") == "W Y Z X");
+    CHECK_FALSE(T::modified(*app, T::history(*app).current().tracks[(size_t) T::selectedTrack(*app)]));
+
+    // Heard, decoded.
+    T::play(*app);
+    CHECK(T::filePlayback(*app).active);
+    CHECK(T::engine(*app).isAuditioning());
+    T::play(*app);
+
+    // Edited and saved: AmbiX still, four numbered channels, not quad.
+    T::editor(*app).selectRange({ 0.5, 1.0 });
+    REQUIRE(T::run(*app, commands::deleteAudio));
+    REQUIRE(T::canSaveInPlace(*app));
+    T::save(*app);
+    CHECK(engine::audioformats::channelLayoutOf(file) == S::discreteChannels(4));
+    requireEachChannelItsOwn(readSeconds(file, 0.0, 1.5));
+    CHECK(T::selectedClip(*app)->ambisonic);
+
+    // And unmarked, numbered again.
+    REQUIRE(T::run(*app, commands::ambisonicChannels));
+    CHECK_FALSE(T::selectedClip(*app)->ambisonic);
+    CHECK(T::editor(*app).channelNames().joinIntoString(" ") == "1 2 3 4");
+}

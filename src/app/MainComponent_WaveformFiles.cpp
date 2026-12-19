@@ -70,6 +70,10 @@ juce::AudioChannelSet MainComponent::selectedClipLayout(int channels) const
     if (clip == nullptr || channels <= 2)
         return engine::speakers::defaultLayout(channels);
 
+    // Marked as AmbiX: what its file can't say.
+    if (clip->ambisonic && engine::speakers::ambisonicOrderFor(channels) > 0)
+        return juce::AudioChannelSet::ambisonic(engine::speakers::ambisonicOrderFor(channels));
+
     const auto& track = history_.current().tracks[(size_t) selectedTrackIndex_];
     for (const auto* path : { &track.waveformSource, &clip->audioFile })
     {
@@ -84,6 +88,61 @@ juce::AudioChannelSet MainComponent::selectedClipLayout(int channels) const
     return engine::speakers::defaultLayout(channels);
 }
 
+/** How many channels the selected clip's file has, 0 for no clip or a
+    file that can't be read. Asked whenever the menus are, so each file is
+    read once: its channel count doesn't change when it's saved over. */
+int MainComponent::selectedClipChannels() const
+{
+    const auto* clip = selectedAudioClip();
+    if (clip == nullptr)
+        return 0;
+
+    const auto& track = history_.current().tracks[(size_t) selectedTrackIndex_];
+    for (const auto* path : { &track.waveformSource, &clip->audioFile })
+    {
+        if (path->empty())
+            continue;
+        if (const auto known = fileChannelCounts_.find(*path); known != fileChannelCounts_.end())
+            return known->second;
+
+        const auto file = app::media::fileFromPath(*path);
+        if (! file.existsAsFile() || engine::sequencefile::isSequenceFile(file))
+            continue;
+        const int channels = engine::audioformats::channelLayoutOf(file).size();
+        fileChannelCounts_[*path] = channels;
+        return channels;
+    }
+    return 0;
+}
+
+/** Edit > Channels Are Ambisonics: the selected file's or clip's channels
+    taken as AmbiX, or numbered again. */
+void MainComponent::toggleSelectedClipAmbisonic()
+{
+    const auto* clip  = selectedAudioClip();
+    const int   order = engine::speakers::ambisonicOrderFor(selectedClipChannels());
+    if (clip == nullptr || order == 0)
+    {
+        showError("Select a file or clip of 4, 9 or 16 channels: a whole ambisonic order's");
+        return;
+    }
+
+    const int  clipId = clip->id;
+    const bool marked = ! clip->ambisonic;
+    history_.edit(marked ? "Mark as ambisonics" : "Mark as channels", [clipId, marked](model::Song& s)
+    {
+        for (auto& track : s.tracks)
+            for (auto& each : track.clips)
+                if (each.id == clipId)
+                    each.ambisonic = marked;
+    });
+    refreshAfterArrangementEdit();
+    commandManager_.commandStatusChanged();
+    showStatus(marked ? engine::speakers::ambisonicFormatName(order)
+                            + " (AmbiX): lanes W Y Z X, heard decoded to stereo"
+                      : juce::String("Numbered channels again"));
+}
+
 bool MainComponent::isWaveformFileModified(const model::Track& track) const
 {
     // A file with no record - opened in a session before this one - has no
@@ -92,7 +151,13 @@ bool MainComponent::isWaveformFileModified(const model::Track& track) const
     const auto saved = waveformSaved_.find(track.id);
     if (saved == waveformSaved_.end())
         return false;
-    return track.clips.size() != 1 || ! (track.clips.front() == saved->second);
+    if (track.clips.size() != 1)
+        return true;
+
+    // Marking it as ambisonics changes how it's heard, not what's in it.
+    auto now      = track.clips.front();
+    now.ambisonic = saved->second.ambisonic;
+    return ! (now == saved->second);
 }
 
 void MainComponent::noteWaveformFileSaved(int trackId)
@@ -232,7 +297,10 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
     // With the speakers the file had: given only a channel count, the writer
     // would make every six-channel file 5.1, six microphones included, and
     // a 7.1 one a different 7.1. Formats with no say in it get the count.
-    const auto layout       = selectedClipLayout(buffer.getNumChannels());
+    // AmbiX has no WAV speakers: its channels are written numbered, in ACN
+    // order, as the format has it.
+    const auto heard        = selectedClipLayout(buffer.getNumChannels());
+    const auto layout       = heard.getAmbisonicOrder() > 0 ? juce::AudioChannelSet::discreteChannels(heard.size()) : heard;
     const bool sayLayout    = buffer.getNumChannels() > 2 && format->isChannelLayoutSupported(layout);
     const bool markNumbered = sayLayout && layout.isDiscreteLayout() && target.hasFileExtension(".wav");
 

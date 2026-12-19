@@ -351,7 +351,8 @@ bool AudioEngine::setTrackAudioClips(int index, const std::vector<AudioClipSpec>
 
         // Where each of its channels goes in the mix, from the file's
         // speakers, the mix's and the track's.
-        const auto routes = routeClip(speakers::layoutFor(clip->layout, clip->numChannels), into, spec.channels, speakers);
+        const auto routes = routeClip(speakers::clipLayout(clip->layout, clip->numChannels, spec.ambisonic), into,
+                                      spec.channels, speakers);
         slots->push_back({ clip, spec.startBeats, spec.lengthBeats,
                            juce::Decibels::decibelsToGain(spec.gainDb), spec.sourceOffsetSeconds,
                            spec.fades, spec.channels, spec.envelope, clipChainFor(index, spec), routes });

@@ -424,8 +424,11 @@ voice, podcast and restoration work:
     there (`speakers::ambisonicGains`); the device hears it as two cardioids, left and right, and it exports
     as AmbiX, decoded to stereo for a format of two. Loudness reads W; the mastering rack keeps only its
     limiter, the rest would bend the sound field; effects run on each channel alone, a plugin on W and Y.
-    ⬜ An AmbiX file marked as one in the Waveform editor (lanes W Y Z X, heard decoded), and a binaural
-    decode to listen by · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ BW64's ADM metadata ·
+    ✅ **AmbiX files**: Edit > Channels Are Ambisonics (AmbiX) marks a file or clip of 4, 9 or 16 channels as
+    the ambisonics a WAV has no way to say it is (`model::Clip::ambisonic`). Marked, the Waveform editor names
+    its lanes W Y Z X (then ACN 4...), plays it decoded to stereo and saves it as AmbiX - numbered channels,
+    not quad; in Multitrack it goes into an ambisonic mix in place and onto speakers decoded, a cardioid at
+    each (`speakers::ambisonicDecode`, first order). ⬜ A binaural decode to listen by · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ BW64's ADM metadata ·
     ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no say in it)
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays

@@ -1106,3 +1106,19 @@ TEST_CASE("An ambisonic mix keeps its order, and a panned track its height", "[m
     REQUIRE(deserialize(odd, clamped));
     REQUIRE(clamped.mixAmbisonicOrder == 3);
 }
+
+TEST_CASE("A clip marked as AmbiX stays marked", "[model][io]")
+{
+    Song original = makeSampleSong();
+    REQUIRE(! original.tracks.front().clips.empty());
+    original.tracks.front().clips.front().ambisonic = true;
+
+    const auto text = serialize(original);
+    REQUIRE(text.find("CLIPAMBISONIC 1") != std::string::npos);
+    REQUIRE(serialize(makeSampleSong()).find("CLIPAMBISONIC") == std::string::npos);
+
+    Song restored;
+    REQUIRE(deserialize(text, restored));
+    REQUIRE(restored.tracks.front().clips.front().ambisonic);
+    REQUIRE(restored == original);
+}

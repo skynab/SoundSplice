@@ -795,3 +795,75 @@ TEST_CASE("A stereo device hears an ambisonic mix decoded", "[gui][multichannel]
     CHECK_THAT(peaks[0], WithinAbs(levelOf(0), 0.003));
     CHECK(peaks[1] < 1.0e-4f);
 }
+
+TEST_CASE("A clip marked as AmbiX is ambisonics, decoded onto speakers", "[gui][multichannel][ambisonic]")
+{
+    CHECK(engine::speakers::ambisonicOrderFor(4) == 1);
+    CHECK(engine::speakers::ambisonicOrderFor(9) == 2);
+    CHECK(engine::speakers::ambisonicOrderFor(16) == 3);
+    CHECK(engine::speakers::ambisonicOrderFor(6) == 0);
+    CHECK(engine::speakers::clipLayout(S::discreteChannels(4), 4, true) == S::ambisonic(1));
+    CHECK(engine::speakers::clipLayout(S::discreteChannels(4), 4, false) == S::discreteChannels(4));
+    CHECK(engine::speakers::clipLayout(fivePointOne, 6, true) == fivePointOne); // no whole order: as it says
+
+    // The decode onto 5.1: a cardioid at each speaker, none at the LFE.
+    const auto  decode = engine::speakers::ambisonicDecode(fivePointOne);
+    const float scale  = 1.0f / std::sqrt(0.375f * 5.0f);
+    CHECK_THAT(decode[2][0], WithinAbs(0.5 * scale, 1.0e-5)); // the centre's W
+    CHECK_THAT(decode[2][3], WithinAbs(0.5 * scale, 1.0e-5)); // and X: it points ahead
+    CHECK_THAT(decode[0][1], WithinAbs(0.5 * scale * 0.5, 1.0e-5)); // the left's Y: 30 degrees left
+    for (float gain : decode[3])
+        CHECK(gain == 0.0f);
+
+    // A sound straight ahead, as AmbiX: W and X, nothing to the side.
+    JuceFixture              fixture;
+    const juce::TemporaryFile temp(".wav");
+    {
+        juce::AudioBuffer<float> audio(4, (int) (kRate * 4.0));
+        audio.clear();
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+        {
+            const auto v = 0.3f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * i / kRate);
+            audio.setSample(0, i, v);
+            audio.setSample(3, i, v);
+        }
+        engine::ExportOptions options;
+        options.channelLayout = S::ambisonic(1); // written as AmbiX is: numbered
+        REQUIRE(engine::writeAudioFile(temp.getFile(), audio, options));
+    }
+
+    engine::AudioEngine engine(false);
+    engine.setMixChannels(6);
+    const auto playAs = [&](bool ambisonic)
+    {
+        engine::AudioClipSpec clip;
+        clip.file        = temp.getFile();
+        clip.lengthBeats = 8.0;
+        clip.clipId      = 1;
+        clip.ambisonic   = ambisonic;
+        REQUIRE(engine.setTrackAudioClips(0, { clip }));
+        engine.setActiveTrackCount(1);
+        return render(engine);
+    };
+
+    // Marked: loudest in the centre, the fronts close by, the LFE silent.
+    auto rendered = playAs(true);
+    CHECK_THAT(middlePeak(rendered, 2), WithinAbs(0.3 * scale, 0.003));
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(0.3 * 0.5 * scale * (1.0 + std::cos(juce::degreesToRadians(30.0))), 0.003));
+    CHECK(middlePeak(rendered, 3) < 1.0e-4f);
+    CHECK(middlePeak(rendered, 4) < middlePeak(rendered, 0));
+
+    // Not marked: four numbered channels, channel for channel - W on the
+    // left, X on the LFE.
+    rendered = playAs(false);
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(0.3, 0.003));
+    CHECK_THAT(middlePeak(rendered, 3), WithinAbs(0.3, 0.003));
+    CHECK(middlePeak(rendered, 2) < 1.0e-4f);
+
+    // And in an ambisonic mix, marked or not, in place.
+    engine.setMixLayout(S::ambisonic(1));
+    rendered = playAs(true);
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(0.3, 0.003));
+    CHECK_THAT(middlePeak(rendered, 3), WithinAbs(0.3, 0.003));
+    CHECK(middlePeak(rendered, 1) < 1.0e-4f);
+}

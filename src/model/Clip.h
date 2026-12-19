@@ -98,6 +98,12 @@ struct Clip
         engine/ClipChannels.h and model/TrackChannels.h. */
     engine::ClipChannels channels = engine::ClipChannels::Both;
 
+    /** Its file's channels are ambisonics - AmbiX: ACN order, SN3D - rather
+        than for speakers or numbered: what a WAV has no way to say, so it's
+        said here (Edit > Channels Are Ambisonics). Only means something for
+        a file of a whole order's channels, 4, 9 or 16. */
+    bool ambisonic = false;
+
     /** A volume curve drawn on the clip, in seconds into its file so trims
         and splits keep it on the audio it was drawn over. Empty is unity.
         Non-destructive, like the fades; see engine/ClipEnvelope.h. */

@@ -233,3 +233,37 @@ TEST_CASE("An ambisonic mix exports as AmbiX", "[app][multitrack][multichannel][
     CHECK(T::history(*app).current().mixAmbisonicOrder == 0);
     CHECK(T::engine(*app).mixLayout() == S::create5point1());
 }
+
+TEST_CASE("An AmbiX clip marked as ambisonics is decoded into a 5.1 mix", "[app][multitrack][multichannel][ambisonic]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    T::setMixChannels(*app, 6);
+
+    // A sound straight ahead: W and X.
+    juce::AudioBuffer<float> audio(4, (int) (kSeconds * kRate));
+    audio.clear();
+    for (int i = 0; i < audio.getNumSamples(); ++i)
+    {
+        const auto v = 0.3f * (float) std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * i / kRate);
+        audio.setSample(0, i, v);
+        audio.setSample(3, i, v);
+    }
+    engine::ExportOptions options;
+    options.channelLayout = S::ambisonic(1);
+    const auto ambix      = app.folder.getChildFile("ahead.wav");
+    REQUIRE(engine::writeAudioFile(ambix, audio, options));
+
+    T::open(*app, ambix);
+    const int track = trackFor(app, ambix);
+    T::selectTrack(*app, track);
+    REQUIRE(T::run(*app, commands::ambisonicChannels));
+    CHECK(T::history(*app).current().tracks[(size_t) track].clips.front().ambisonic);
+
+    const auto out = readAll(exportAs(app, "decoded", engine::ExportFormat::Wav));
+    REQUIRE(out.getNumChannels() == 6);
+    CHECK(middlePeak(out, 2) > middlePeak(out, 4));      // ahead, not behind
+    CHECK(middlePeak(out, 2) > 0.2f);
+    CHECK(middlePeak(out, 3) < 1.0e-3f);                 // ambisonics has no LFE
+    CHECK_THAT(middlePeak(out, 0), WithinAbs(middlePeak(out, 1), 0.002)); // and no side
+}

@@ -304,6 +304,16 @@ inline ClipRoutes routeClip(const juce::AudioChannelSet& clip, const juce::Audio
         return routes;
     }
 
+    // Ambisonics onto a ring of speakers: decoded, a cardioid at each.
+    if (clip.getAmbisonicOrder() > 0)
+    {
+        const auto decode = speakers::ambisonicDecode(mix);
+        for (int ch = 0; ch < routes.outputs && ch < (int) decode.size(); ++ch)
+            for (int acn = 0; acn < juce::jmin(4, inputs); ++acn)
+                routes.add(ch, acn, decode[(size_t) ch][(size_t) acn]);
+        return routes;
+    }
+
     if (clip == mix)
     {
         for (int ch = 0; ch < routes.outputs; ++ch)

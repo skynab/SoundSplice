@@ -93,6 +93,8 @@ namespace detail
         out << "CLIPFADE " << num(clip.fades.inSeconds) << " " << (int) clip.fades.inShape << " "
             << num(clip.fades.outSeconds) << " " << (int) clip.fades.outShape << "\n";
         out << "CLIPCHANS " << (int) clip.channels << "\n";
+        if (clip.ambisonic)
+            out << "CLIPAMBISONIC 1\n";
         if (clip.autoFadeIn || clip.autoFadeOut)
             out << "CLIPAUTOXF " << (clip.autoFadeIn ? 1 : 0) << " " << (clip.autoFadeOut ? 1 : 0) << "\n";
         if (clip.warp || clip.sourceBpm > 0.0)
@@ -725,6 +727,9 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
 
         if (readTagged("CLIPCHANS", rest))
             clip.channels = engine::clipChannelsFrom(std::atoi(rest.c_str()));
+
+        if (readTagged("CLIPAMBISONIC", rest))
+            clip.ambisonic = std::atoi(rest.c_str()) != 0;
 
         if (readTagged("CLIPAUTOXF", rest))
         {

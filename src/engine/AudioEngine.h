@@ -52,6 +52,7 @@ struct AudioClipSpec
     double     sourceOffsetSeconds = 0.0; // see model::Clip::sourceOffsetSeconds
     ClipFades  fades;                     // see model::Clip::fades
     ClipChannels channels = ClipChannels::Both; // see model::Clip::channels
+    bool       ambisonic   = false;             // see model::Clip::ambisonic
     ClipEnvelope envelope;                      // see model::Clip::envelope
 
     /** The clip's own effects, one entry per slot in order, each carrying its

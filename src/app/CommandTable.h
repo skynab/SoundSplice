@@ -237,6 +237,7 @@ enum Id : int
     saveFile,
     saveFileAs,
     separateStems,
+    ambisonicChannels,
 };
 
 /** One command's fixed description. */
@@ -367,6 +368,7 @@ inline const std::vector<Definition>& all()
         { addBusTrack,      "Add Bus Track",        "Edit", "Add a bus: a track with no clips that mixes what other tracks route or send to it, through its own effects and fader.", {} },
         { splitStereoToMono, "Split Stereo to Mono", "Edit", "Make the selected audio track two mono tracks, one playing its left channel and one its right.", {} },
         { swapChannels,     "Swap Channels",        "Edit", "Exchange the left and right channels of the selected audio track.", {} },
+        { ambisonicChannels, "Channels Are Ambisonics (AmbiX)", "Edit", "Take the selected file's or clip's 4, 9 or 16 channels as ambisonics in AmbiX's order (W Y Z X...) rather than numbered: named so, heard decoded, mixed where they point.", {} },
         { makeStereoTrack,  "Make Stereo Track",    "Edit", "Join the selected audio track and the one below it into one stereo track, the selected one on the left.", {} },
         { resampleTrack,    "Resample Track...",    "Edit", "Convert the selected audio track's audio to another sample rate, keeping its timing.", {} },
         { mixAndRender,     "Mix and Render to New Track", "Edit", "Render the time selection's tracks, or the selected track, into one audio file on a new track.", {} },

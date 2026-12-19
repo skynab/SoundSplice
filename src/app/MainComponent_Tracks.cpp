@@ -1944,6 +1944,7 @@ void MainComponent::syncEngineTracks()
             spec.sourceOffsetSeconds = clip.sourceOffsetSeconds;
             spec.fades               = clip.fades;
             spec.channels            = clip.channels;
+            spec.ambisonic           = clip.ambisonic;
             spec.envelope            = clip.envelope;
             spec.clipId              = clip.id;
             spec.stretch             = model::warpedit::factorFor(song, clip);

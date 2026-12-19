@@ -90,8 +90,9 @@ void MainComponent::refreshAudioEditorForSelected()
     // signal that the peaks are stale.
     // The spectrogram is only built while it's shown, so turning it on is a
     // change of key too.
+    // Marking it as ambisonics is one too: its lanes are named again.
     const auto peaksKey = file.getFullPathName() + "|" + juce::String(clip->sourceOffsetSeconds, 9)
-                        + "|" + juce::String(clipSeconds, 9)
+                        + "|" + juce::String(clipSeconds, 9) + (clip->ambisonic ? "|ambix" : "")
                         + (audioEditor_.showsSpectrogram()
                                ? "|spectrogram" + juce::String(spectrogramSettings_.fftSize) + "/"
                                      + juce::String((int) spectrogramSettings_.window)
