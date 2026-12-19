@@ -173,6 +173,7 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/PaneWiringTests.cpp
     gui/AudioFormatsTests.cpp
     gui/SpeakerLayoutTests.cpp
+    gui/MultichannelMixTests.cpp
     gui/MasterLoudnessTests.cpp
     gui/SpectrogramImageTests.cpp
     gui/SpectrogramCacheTests.cpp
@@ -265,6 +266,7 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/TranscriptExportTests.cpp
     app_integration/StemSeparationTests.cpp
     app_integration/MultichannelFileTests.cpp
+    app_integration/MultichannelMixTests.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)

@@ -4,6 +4,7 @@
 
 #include "engine/ClipChannels.h"
 #include "engine/ClipData.h"
+#include "engine/ClipRouting.h"
 #include "engine/ClipEnvelope.h"
 #include "engine/ClipFade.h"
 #include "engine/EffectChain.h"
@@ -60,6 +61,11 @@ struct AudioClipSlot
         chain, and its tails, rather than building a new one; the audio thread
         only reads it through the raw pointer, like clipData. */
     std::shared_ptr<EffectChain> effects;
+
+    /** Where each of the file's channels goes in the mix (routeClip): worked
+        out from the file's speakers, the mix's and the track's. Left invalid,
+        @c channels's rule plays onto the first two channels. */
+    ClipRoutes routes;
 };
 
 } // namespace soundsplice::engine

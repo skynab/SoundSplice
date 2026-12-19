@@ -404,9 +404,19 @@ voice, podcast and restoration work:
     its default; a WAV's channels for no speaker are marked so in its header, `pcmcontainer::discreteChannelPatch`,
     and Wave64 keeps its channel mask). Lanes are named for their speakers (L R C LFE Ls Rs), the file is heard
     folded down to stereo as ITU-R BS.775 has it (numbered channels alternate sides; `src/engine/SpeakerLayout.h`),
-    and Apply Effects runs on every channel, a pair at a time. ⬜ Multichannel tracks and buses in the
-    Multitrack mix, and export of more than two channels · ⬜ ambisonics (AmbiX) and BW64's ADM metadata ·
-    ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no say in it)
+    and Apply Effects runs on every channel, a speaker group at a time. ✅ **Surround Multitrack mixes**:
+    Edit > Mix Format makes the whole mix quad, 5.0, 5.1, 7.0 or 7.1 (`model::Song::mixChannels`), and every
+    track, bus, send and the master is that wide. A clip of the mix's speakers plays in place; a wider one in a
+    narrower mix goes speaker by speaker, to the nearest one the mix has, or folds down; a mono or stereo clip
+    plays on its track's Speakers (front, centre, LFE, surround or side, from the track's settings menu), pan
+    moving it between that pair (`engine/ClipRouting.h`). A built-in effect runs on each speaker group (L R, C,
+    LFE, Ls Rs...) with state of its own (`engine::WideNode`); a plugin gets the front pair, as REAPER's default
+    pins give it. The mastering rack limits every channel together, loudness counts them with BS.1770's
+    weights, the device hears the mix folded down to stereo, and an export keeps every channel with its
+    speakers - folded down for MP3, Opus, Vorbis and M4A. ⬜ A surround panner (a stereo source placed
+    anywhere between speakers) and tracks of their own channel count, as REAPER has them · ⬜ ambisonics
+    (AmbiX) and BW64's ADM metadata · ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no
+    say in it)
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane

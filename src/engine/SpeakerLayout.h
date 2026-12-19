@@ -1,10 +1,13 @@
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 
 namespace soundsplice::engine
 {
@@ -206,6 +209,144 @@ namespace speakers
                 out.addFrom(1, 0, audio, ch, 0, audio.getNumSamples(), gain.right);
         }
         return out;
+    }
+
+    /** The most channels a Multitrack mix has: 7.1's eight. */
+    inline constexpr int kMaxMixChannels = 8;
+
+    /** The channel counts a Multitrack mix can be, in the order they're
+        offered: stereo, quad, 5.0, 5.1, 7.0 and 7.1, each with the speakers
+        defaultLayout gives that many - the ones a WAV says without help. */
+    inline const std::array<int, 6>& mixChannelCounts()
+    {
+        static const std::array<int, 6> counts { 2, 4, 5, 6, 7, 8 };
+        return counts;
+    }
+
+    /** @p channels as a mix's channel count: one of mixChannelCounts, or
+        stereo for anything else. */
+    inline int mixChannelsFrom(int channels)
+    {
+        for (int count : mixChannelCounts())
+            if (count == channels)
+                return count;
+        return 2;
+    }
+
+    /** What a mix of @p channels is called: "Stereo", "Quad", "5.1"... */
+    inline juce::String mixFormatName(int channels)
+    {
+        switch (channels)
+        {
+            case 4:  return "Quad";
+            case 5:  return "5.0";
+            case 6:  return "5.1";
+            case 7:  return "7.0";
+            case 8:  return "7.1";
+            default: return "Stereo";
+        }
+    }
+
+    /** The speakers a file read by @p reader is for. Only WAV-family files
+        say: any other reader reports JUCE's own layout for its channel count,
+        whose 7.0 and 7.1 aren't the WAV ones (rear speakers where a WAV has
+        side ones), so a file that doesn't say is taken as defaultLayout has
+        it - which is also the order FLAC keeps up to eight channels in. */
+    inline juce::AudioChannelSet layoutOfReader(juce::AudioFormatReader& reader)
+    {
+        const int  channels = juce::jmax(1, (int) reader.numChannels);
+        const auto stated   = reader.getChannelLayout();
+        if (stated == juce::AudioChannelSet::canonicalChannelSet(channels))
+            return defaultLayout(channels);
+        return layoutFor(stated, channels);
+    }
+
+    /** The channels of @p layout an effect works on together, as (first,
+        count): each left speaker with its right one beside it (L and R, Ls
+        and Rs...), and every other speaker - the centre, the LFE - on its
+        own; numbered channels two at a time. So a stereo effect on a 5.1 bus
+        runs four times, never treating the centre and the LFE as a pair. */
+    inline std::vector<std::pair<int, int>> channelGroups(const juce::AudioChannelSet& layout)
+    {
+        using S = juce::AudioChannelSet;
+        const auto types = layout.getChannelTypes();
+
+        const auto partnerOf = [](S::ChannelType type) -> S::ChannelType
+        {
+            switch (type)
+            {
+                case S::left:              return S::right;
+                case S::leftCentre:        return S::rightCentre;
+                case S::leftSurround:      return S::rightSurround;
+                case S::leftSurroundSide:  return S::rightSurroundSide;
+                case S::leftSurroundRear:  return S::rightSurroundRear;
+                case S::wideLeft:          return S::wideRight;
+                case S::topFrontLeft:      return S::topFrontRight;
+                case S::topRearLeft:       return S::topRearRight;
+                default:                   return S::unknown;
+            }
+        };
+
+        std::vector<std::pair<int, int>> groups;
+        for (int i = 0; i < types.size();)
+        {
+            const auto type     = types[i];
+            const bool numbered = type >= S::discreteChannel0 || type == S::unknown;
+            const bool paired   = i + 1 < types.size()
+                               && (numbered ? (types[i + 1] >= S::discreteChannel0 || types[i + 1] == S::unknown)
+                                            : partnerOf(type) != S::unknown && types[i + 1] == partnerOf(type));
+            groups.push_back({ i, paired ? 2 : 1 });
+            i += paired ? 2 : 1;
+        }
+        return groups;
+    }
+
+    /** Which of a stereo meter's two bars each channel of @p layout shows
+        on: 1 the left, 2 the right, 3 both - the sides stereoFoldDown hears
+        it on, and both for one heard on neither (the LFE), so no channel
+        goes unmetered. Stereo's are 1 and 2: each channel its own bar. */
+    inline std::array<std::uint8_t, kMaxMixChannels> meterSides(const juce::AudioChannelSet& layout)
+    {
+        std::array<std::uint8_t, kMaxMixChannels> sides {};
+        const auto gains = stereoFoldDown(layout);
+        for (size_t ch = 0; ch < gains.size() && ch < sides.size(); ++ch)
+        {
+            const int side = (gains[ch].left > 0.0f ? 1 : 0) | (gains[ch].right > 0.0f ? 2 : 0);
+            sides[ch]      = (std::uint8_t) (side != 0 ? side : 3);
+        }
+        return sides;
+    }
+
+    /** BS.1770's weight for each channel of @p layout in a loudness reading:
+        the surrounds (beside and behind) count 1.41, the LFE nothing, every
+        other channel 1. */
+    inline std::vector<double> loudnessWeights(const juce::AudioChannelSet& layout)
+    {
+        using S = juce::AudioChannelSet;
+        std::vector<double> weights;
+        for (auto type : layout.getChannelTypes())
+        {
+            switch (type)
+            {
+                case S::LFE:
+                case S::LFE2:
+                    weights.push_back(0.0);
+                    break;
+                case S::leftSurround:
+                case S::rightSurround:
+                case S::leftSurroundSide:
+                case S::rightSurroundSide:
+                case S::leftSurroundRear:
+                case S::rightSurroundRear:
+                case S::centreSurround:
+                    weights.push_back(1.41);
+                    break;
+                default:
+                    weights.push_back(1.0);
+                    break;
+            }
+        }
+        return weights;
     }
 }
 

@@ -7,6 +7,7 @@
 
 #include "engine/Loudness.h"
 #include "engine/Maximizer.h"
+#include "engine/SpeakerLayout.h"
 
 namespace soundsplice::engine
 {
@@ -39,12 +40,26 @@ namespace exportloudness
         both sides), so the reading is what's heard. BS.1770 would read a
         lone channel 3 LU quieter, the convention behind "-19 LUFS mono"
         beside "-16 LUFS stereo" - the same loudness out of two speakers.
-        Exports are always rendered in stereo, so a target never meets this. */
+        Exports are rendered at least in stereo, so a target never meets this.
+
+        More than two channels are a surround mix, its speakers
+        speakers::defaultLayout's for that many: measured on every channel
+        with BS.1770's weights, the surrounds counting more and the LFE not
+        at all. */
     inline LoudnessReport measure(const juce::AudioBuffer<float>& audio, double sampleRate)
     {
         LoudnessMeter meter;
+        const int     channels = audio.getNumChannels();
+        if (channels > 2)
+        {
+            meter.prepare(sampleRate, channels);
+            meter.setChannelWeights(speakers::loudnessWeights(speakers::defaultLayout(channels)));
+            meter.process(audio.getArrayOfReadPointers(), channels, audio.getNumSamples());
+            return LoudnessReport::of(meter, audio.getNumSamples() / sampleRate);
+        }
+
         meter.prepare(sampleRate, 2);
-        const int    last = audio.getNumChannels() - 1;
+        const int    last = channels - 1;
         const float* both[2] { audio.getReadPointer(0), audio.getReadPointer(std::min(1, last)) };
         meter.process(both, 2, audio.getNumSamples());
         return LoudnessReport::of(meter, audio.getNumSamples() / sampleRate);
@@ -54,7 +69,7 @@ namespace exportloudness
     inline void limit(juce::AudioBuffer<float>& audio, double sampleRate, float ceilingDb)
     {
         Maximizer limiter;
-        const int channels = std::min(2, audio.getNumChannels());
+        const int channels = std::min(Maximizer::kMaxChannels, audio.getNumChannels());
         limiter.prepare(sampleRate, channels);
         limiter.setInputGainDb(0.0f);
         limiter.setCeilingDb(ceilingDb);
@@ -62,7 +77,7 @@ namespace exportloudness
 
         const int latency = limiter.latencySamples();
         const int total   = audio.getNumSamples();
-        float     frame[2] {};
+        float     frame[Maximizer::kMaxChannels] {};
         for (int i = 0; i < total + latency; ++i)
         {
             for (int ch = 0; ch < channels; ++ch)
@@ -72,8 +87,8 @@ namespace exportloudness
                 for (int ch = 0; ch < channels; ++ch)
                     audio.setSample(ch, i - latency, frame[ch]);
         }
-        // A third channel and up (not that a mix has one) gets the same
-        // gain as neither - leave it as it was rather than guess.
+        // Every channel of a surround mix through the one limiter, so its
+        // ceiling holds for all of them.
     }
 }
 

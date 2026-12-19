@@ -70,6 +70,11 @@ public:
         maxShortTerm_    = kSilence;
     }
 
+    /** Each channel's BS.1770 weight (speakers::loudnessWeights), for a
+        mix whose speakers aren't 5.1's in its order. Empty, as it starts:
+        1 for every channel, and 5.1's weights for six or more. */
+    void setChannelWeights(std::vector<double> weights) { weights_ = std::move(weights); }
+
     double sampleRate() const noexcept { return sampleRate_; }
     int    channels() const noexcept { return channels_; }
     bool   isPrepared() const noexcept { return ! filters_.empty(); }
@@ -297,6 +302,8 @@ private:
         1.41 and the LFE not at all. */
     double channelWeight(int channel) const noexcept
     {
+        if (! weights_.empty())
+            return channel < (int) weights_.size() ? weights_[(size_t) channel] : 1.0;
         if (channels_ < 6)
             return 1.0;
         return channel == 3 ? 0.0 : channel == 4 || channel == 5 ? 1.41 : 1.0;
@@ -398,6 +405,7 @@ private:
 
     double sampleRate_ = 48000.0;
     int    channels_   = 2;
+    std::vector<double> weights_; // see setChannelWeights
     int    hopLength_  = 4800;
 
     std::vector<KWeighting>         filters_;

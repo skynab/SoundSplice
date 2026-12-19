@@ -53,6 +53,11 @@ struct MainComponentTestAccess
     /** Apply Effects' Apply, with @p chain, on the editor's selection. */
     static void applyEffects(MainComponent& m, const std::vector<model::EffectSlot>& chain) { m.applyEffectsToSelection(chain); }
     static bool saveProjectTo(MainComponent& m, const juce::File& f) { return m.writeProjectTo(f); }
+    /** Export Audio, once the file is chosen; finishJob waits for it. */
+    static void exportTo(MainComponent& m, const juce::File& f, const app::ExportChoice& choice) { m.exportProjectTo(f, choice); }
+    /** Edit > Mix Format, and a track's Speakers in its settings menu. */
+    static void setMixChannels(MainComponent& m, int channels)          { m.setMixChannels(channels); }
+    static void setTrackSpeakers(MainComponent& m, int track, int speakers) { m.setTrackSpeakers(track, speakers); }
     static void setProjectFile(MainComponent& m, const juce::File& f) { m.projectFile_ = f; }
     static void syncEngine(MainComponent& m)                     { m.syncEngineTracks(); }
     static double songEndBeats(MainComponent& m)                 { return m.songEndBeats(); }

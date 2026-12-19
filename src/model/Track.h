@@ -104,6 +104,11 @@ struct Track
     int                    outputBusId = 0;
     std::vector<TrackSend> sends;
 
+    // In a mix wider than stereo (Song::mixChannels), the speakers this
+    // track's mono and stereo clips play on: an engine::TrackSpeakers, 0
+    // for the front pair. Pan moves the track between that pair.
+    int                    speakers = 0;
+
     std::vector<Clip> clips;
 
     // Automation lanes, keyed by TrackParam. A parameter with no lane (or an

@@ -11,6 +11,7 @@
 #include "engine/EffectChain.h"
 #include "engine/MixRouting.h"
 #include "engine/ProcessContext.h"
+#include "engine/SpeakerLayout.h"
 
 namespace soundsplice::engine
 {
@@ -85,6 +86,12 @@ struct MixerTrack
     std::atomic<float>       gainDb      { 0.0f };
     std::atomic<float>       pan         { 0.0f }; // -1 = hard left, 0 = centre, +1 = hard right
 
+    // The pair of the mix's channels pan moves the track between: the front
+    // left and right, or in a mix wider than stereo the pair its speakers
+    // are (TrackSpeakers). -1 for a track on one speaker, which pan leaves.
+    std::atomic<int>         panFirst    { 0 };
+    std::atomic<int>         panSecond   { 1 };
+
     // Routing (engine/MixRouting.h), set from the message thread: whether
     // this is a bus, which track its output feeds (-1: the master), and its
     // sends. A bus mixes what reaches busInput into its own chain and fader.
@@ -104,6 +111,12 @@ struct MixerTrack
     juce::AudioBuffer<float> scratch;
 
     std::atomic<float>       channelPeak_[2] {};
+
+    // How many channels the track renders (the mix's), and which of the
+    // meter's two bars each shows on (speakers::meterSides). Set while the
+    // audio thread is stopped, in prepare.
+    int                                                 channels_   = 2;
+    std::array<std::uint8_t, speakers::kMaxMixChannels> meterSides_ { 1, 2, 3, 3, 3, 3, 3, 3 };
 
     TrackAutomation*                     automation_ = nullptr; // audio-thread owned
 
@@ -166,15 +179,22 @@ struct MixerTrack
             delete retired;
     }
 
-    void prepare(double sampleRate, int blockSize)
+    /** For a mix of @p channels channels (2 for stereo), whose meter
+        @p sides are those speakers::meterSides gives: every buffer the
+        track renders through is that wide. */
+    void prepare(double sampleRate, int blockSize, int channels = 2,
+                 const std::array<std::uint8_t, speakers::kMaxMixChannels>& sides = { 1, 2, 3, 3, 3, 3, 3, 3 })
     {
+        channels_   = juce::jlimit(1, speakers::kMaxMixChannels, channels);
+        meterSides_ = sides;
+
         audioPlayer.prepare(sampleRate, blockSize);
-        scratch.setSize(2, juce::jmax(1, blockSize));
-        busInput.setSize(2, juce::jmax(1, blockSize));
+        scratch.setSize(channels_, juce::jmax(1, blockSize));
+        busInput.setSize(channels_, juce::jmax(1, blockSize));
         busInput.clear();
-        keyOutput.setSize(2, juce::jmax(1, blockSize));
+        keyOutput.setSize(channels_, juce::jmax(1, blockSize));
         keyOutput.clear();
-        compensation_.setSize(2, kMaxCompensation);
+        compensation_.setSize(channels_, kMaxCompensation);
         compensation_.clear();
         compensationWrite_ = 0;
         compensationDelay_ = 0;
@@ -202,6 +222,19 @@ struct MixerTrack
         const float p = juce::jlimit(-1.0f, 1.0f, panPosition);
         if (channel == 0) return p <= 0.0f ? 1.0f : 1.0f - p;
         if (channel == 1) return p >= 0.0f ? 1.0f : 1.0f + p;
+        return 1.0f;
+    }
+
+    /** panGainFor, for channel @p channel of the mix, panning between
+        @p first and @p second rather than the first two channels: the pair
+        a track's speakers are (MixerTrack::panFirst). Every other channel,
+        and every channel of a track on one speaker (-1), is left at unity. */
+    static float panGainBetween(int channel, int first, int second, float panPosition) noexcept
+    {
+        if (first < 0 || second < 0 || first == second)
+            return 1.0f;
+        if (channel == first)  return panGainFor(0, panPosition);
+        if (channel == second) return panGainFor(1, panPosition);
         return 1.0f;
     }
 
@@ -335,7 +368,7 @@ public:
         const int numSamples = context.numSamples;
 
         // No reallocation: scratch was prepared to the maximum block size.
-        scratch.setSize(2, juce::jmax(1, numSamples), false, false, true);
+        scratch.setSize(channels_, juce::jmax(1, numSamples), false, false, true);
         scratch.clear();
         audioPlayer.process(scratch, context); // adds in
         if (isBus.load(std::memory_order_relaxed))
@@ -388,7 +421,10 @@ public:
         const float panStart  = automationPan() != nullptr ? automationPan()->valueAt(beatAtStart, staticPan) : staticPan;
         const float panEnd    = automationPan() != nullptr ? automationPan()->valueAt(beatAtEnd, staticPan) : staticPan;
 
-        const int channels = scratch.getNumChannels();
+        const int channels  = scratch.getNumChannels();
+        const int panPairA  = panFirst.load(std::memory_order_relaxed);
+        const int panPairB  = panSecond.load(std::memory_order_relaxed);
+        float     peaks[2] { 0.0f, 0.0f };
 
         // Into @p target from @p ch, at the fader's ramp times @p scale.
         const auto addFaded = [&](juce::AudioBuffer<float>& target, int ch, float start, float end, float scale)
@@ -406,8 +442,8 @@ public:
             // A linear pan law with a unity centre: at pan 0 both sides stay at 1.0, so a centred track sums
             // bit-identically to how it did before panning existed. An
             // equal-power law would drop every centred track to ~0.707.
-            const float channelGainStart = gainStart * panGainFor(ch, panStart);
-            const float channelGainEnd   = gainEnd   * panGainFor(ch, panEnd);
+            const float channelGainStart = gainStart * panGainBetween(ch, panPairA, panPairB, panStart);
+            const float channelGainEnd   = gainEnd   * panGainBetween(ch, panPairA, panPairB, panEnd);
 
             if (to.output != nullptr)
                 addFaded(*to.output, ch, channelGainStart, channelGainEnd, 1.0f);
@@ -423,18 +459,22 @@ public:
                 if (auto* target = to.sends[(size_t) s]; target != nullptr && ! to.sendPreFader[(size_t) s])
                     addFaded(*target, ch, channelGainStart, channelGainEnd, to.sendGains[(size_t) s]);
 
-            if (ch < 2)
-            {
-                // Metered against the loudest end of the ramp, so a peak can't
-                // hide inside a fade.
-                const float peakGain = std::max(std::abs(channelGainStart), std::abs(channelGainEnd));
-                float       peak     = 0.0f;
-                const float* data    = scratch.getReadPointer(ch);
-                for (int i = 0; i < numSamples; ++i)
-                    peak = std::max(peak, std::abs(data[i]) * peakGain);
-                channelPeak_[ch].store(peak, std::memory_order_relaxed);
-            }
+            // Metered against the loudest end of the ramp, so a peak can't
+            // hide inside a fade. In a mix wider than stereo each channel
+            // shows on the bar of the side it's heard on (meterSides_).
+            const float peakGain = std::max(std::abs(channelGainStart), std::abs(channelGainEnd));
+            float       peak     = 0.0f;
+            const float* data    = scratch.getReadPointer(ch);
+            for (int i = 0; i < numSamples; ++i)
+                peak = std::max(peak, std::abs(data[i]) * peakGain);
+
+            const auto side = ch < speakers::kMaxMixChannels ? meterSides_[(size_t) ch] : 3;
+            if (side & 1) peaks[0] = std::max(peaks[0], peak);
+            if (side & 2) peaks[1] = std::max(peaks[1], peak);
         }
+
+        channelPeak_[0].store(peaks[0], std::memory_order_relaxed);
+        channelPeak_[1].store(peaks[1], std::memory_order_relaxed);
     }
 };
 

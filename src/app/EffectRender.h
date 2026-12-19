@@ -6,6 +6,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include "engine/EffectChain.h"
+#include "engine/SpeakerLayout.h"
 #include "engine/EffectSlotFactory.h"
 #include "engine/PluginHost.h"
 #include "engine/PluginNode.h"
@@ -36,25 +37,28 @@ struct EffectRenderResult
     chain applied to the audio would be worse than an honest refusal. */
 inline EffectRenderResult renderEffectChain(const std::vector<model::EffectSlot>& chain,
                                             juce::AudioBuffer<float>& block, double sampleRate, double bpm,
-                                            engine::PluginHost& plugins)
+                                            engine::PluginHost& plugins, const juce::AudioChannelSet& layout = {})
 {
     constexpr int kRenderBlockSize = 512;
 
     // A chain runs on two channels at most - a built-in effect keeps state
     // for two, and a plugin is prepared for stereo - so audio of more runs
-    // through it a pair at a time (1-2, 3-4, 5-6...), each pair through a
-    // chain of its own: every channel gets the effect, and whatever an
-    // effect links across channels, such as a compressor's gain, it links
-    // within each pair. Into a copy, so a failure leaves nothing half done.
+    // through it a group at a time, each through a chain of its own: the
+    // groups engine::speakers::channelGroups makes of the audio's speakers
+    // (@p layout, or the default for that many), L and R together, the
+    // centre and the LFE each alone, numbered channels two by two. Every
+    // channel gets the effect, and whatever an effect links across channels,
+    // such as a compressor's gain, it links within each group. Into a copy,
+    // so a failure leaves nothing half done.
     if (block.getNumChannels() > 2)
     {
         juce::AudioBuffer<float> work;
         work.makeCopyOf(block);
-        for (int first = 0; first < work.getNumChannels(); first += 2)
+        const auto groups = engine::speakers::channelGroups(engine::speakers::layoutFor(layout, work.getNumChannels()));
+        for (const auto& [first, count] : groups)
         {
-            juce::AudioBuffer<float> pair(work.getArrayOfWritePointers() + first,
-                                          juce::jmin(2, work.getNumChannels() - first), work.getNumSamples());
-            if (auto result = renderEffectChain(chain, pair, sampleRate, bpm, plugins); ! result.ok)
+            juce::AudioBuffer<float> group(work.getArrayOfWritePointers() + first, count, work.getNumSamples());
+            if (auto result = renderEffectChain(chain, group, sampleRate, bpm, plugins); ! result.ok)
                 return result;
         }
         for (int ch = 0; ch < block.getNumChannels(); ++ch)

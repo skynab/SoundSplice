@@ -1393,7 +1393,8 @@ void MainComponent::previewEffectsOnSelection(const std::vector<model::EffectSlo
 
     showBusy("Rendering preview...");
     if (const auto result = renderEffectChain(withScratchPluginStates(chain), block, sampleRate,
-                                              history_.current().bpm, engine_.pluginHost());
+                                              history_.current().bpm, engine_.pluginHost(),
+                                              selectedClipLayout(numChannels));
         ! result.ok)
     {
         showError(result.error);
@@ -1461,7 +1462,8 @@ void MainComponent::applyEffectsToSelection(const std::vector<model::EffectSlot>
 
     showBusy("Applying effects...");
     if (const auto result = renderEffectChain(withScratchPluginStates(chain), rendered, sampleRate,
-                                              history_.current().bpm, engine_.pluginHost());
+                                              history_.current().bpm, engine_.pluginHost(),
+                                              selectedClipLayout(numChannels));
         ! result.ok)
     {
         showError(result.error);

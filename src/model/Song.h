@@ -88,6 +88,11 @@ struct Song
     std::string videoFile;
     double      videoOffsetSeconds = 0.0;
 
+    // How many channels the Multitrack mix has: 2 for stereo, or a surround
+    // format's (4, 5, 6, 7, 8 for quad, 5.0, 5.1, 7.0, 7.1), its speakers
+    // those engine::speakers::defaultLayout gives. Every track, bus and the
+    // master mixes that wide, and the mix exports that many channels.
+    int         mixChannels = 2;
 
     bool operator==(const Song&) const = default;
 };

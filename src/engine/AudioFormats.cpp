@@ -940,11 +940,12 @@ namespace audioformats
         std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
         if (reader == nullptr || reader->numChannels == 0)
             return {};
-        return speakers::layoutFor(reader->getChannelLayout(), (int) reader->numChannels);
+        return speakers::layoutOfReader(*reader);
     }
 
     bool writeWavPack(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate, int bits,
-                      int level, bool dither, const ExportTags& tags, bool noiseShaping)
+                      int level, bool dither, const ExportTags& tags, bool noiseShaping,
+                      const juce::AudioChannelSet& layout)
     {
         const int channels = audio.getNumChannels();
         const int frames   = audio.getNumSamples();
@@ -964,7 +965,8 @@ namespace audioformats
 
         WavpackConfig config {};
         config.num_channels     = channels;
-        config.channel_mask     = channels == 1 ? 4 : channels == 2 ? 3 : 0;
+        config.channel_mask     = channels == 1 ? 4 : channels == 2 ? 3
+                                                          : (int) speakers::maskFor(speakers::layoutFor(layout, channels));
         config.sample_rate      = (int32_t) std::lround(sampleRate);
         config.bytes_per_sample = bits / 8;
         config.bits_per_sample  = bits;

@@ -110,6 +110,16 @@ public:
         if (instance_ == nullptr || ! prepared_ || bypassed_)
             return;
 
+        // A mix wider than stereo: the plugin, asked for stereo, is given
+        // the first two channels - the front pair - as REAPER's default pin
+        // mapping gives a stereo plugin on a multichannel track.
+        if (buffer.getNumChannels() > 2)
+        {
+            juce::AudioBuffer<float> front(buffer.getArrayOfWritePointers(), 2, buffer.getNumSamples());
+            process(front);
+            return;
+        }
+
         midi_.clear();
 
         const int pluginChannels = juce::jmax(instance_->getTotalNumInputChannels(),

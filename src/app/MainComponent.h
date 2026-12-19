@@ -229,6 +229,7 @@ private:
     void                   exportAudioDialog(std::optional<app::ExportChoice> initial = std::nullopt);
     struct ExportTask;
     void                   exportProject(const app::ExportChoice& choice);
+    void                   exportProjectTo(const juce::File& file, const app::ExportChoice& choice);
     std::vector<ExportTask> tasksForChoice(const juce::File& chosenFile, const app::ExportChoice& choice, bool& folderFailed);
     void                   addReportDetails(std::vector<ExportTask>& tasks) const;
     struct TaskOutcome;
@@ -870,6 +871,8 @@ private:
     void                   renameTrackAt(int trackIndex);
     void                   showTrackSettingsMenu(int trackIndex);
     void                   setTrackColour(int trackIndex, unsigned int argb);
+    void                   setTrackSpeakers(int trackIndex, int speakers);
+    void                   setMixChannels(int channels);
     void                   moveClipToTrack(int srcTrackIndex, int clipIndex, int destTrackIndex, double newStartBeats);
     void                   setTimeSignature(int numerator, int denominator);
     void                   updateTimeSignatureControls();

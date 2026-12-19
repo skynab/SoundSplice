@@ -485,29 +485,32 @@ void MainComponent::exportProject(const app::ExportChoice& choice)
 
     chooser_->launchAsync(flags, [this, choice, extension](const juce::FileChooser& fc)
     {
-        auto file = fc.getResult();
-        if (file == juce::File{})
-            return;
-
-        file = file.withFileExtension(extension);
-
-        bool       folderFailed = false;
-        const auto tasks        = tasksForChoice(file, choice, folderFailed);
-
-        if (folderFailed)
-        {
-            showError("Export failed (could not create the stems folder)");
-            return;
-        }
-
-        if (tasks.empty())
-        {
-            showError("Nothing to export - every track is muted or silenced by a solo");
-            return;
-        }
-
-        startExport(tasks, file);
+        const auto file = fc.getResult();
+        if (file != juce::File{})
+            exportProjectTo(file.withFileExtension(extension), choice);
     });
+}
+
+/** The export @p choice asks for, to @p file: what Export Audio does once
+    it knows where. */
+void MainComponent::exportProjectTo(const juce::File& file, const app::ExportChoice& choice)
+{
+    bool       folderFailed = false;
+    const auto tasks        = tasksForChoice(file, choice, folderFailed);
+
+    if (folderFailed)
+    {
+        showError("Export failed (could not create the stems folder)");
+        return;
+    }
+
+    if (tasks.empty())
+    {
+        showError("Nothing to export - every track is muted or silenced by a solo");
+        return;
+    }
+
+    startExport(tasks, file);
 }
 
 /** Renders @p task and writes it, with its loudness and report. */
@@ -524,19 +527,27 @@ MainComponent::TaskOutcome MainComponent::renderAndWrite(const ExportTask& task,
         return outcome;
     outcome.rendered = true;
 
+    // A surround mix keeps its speakers, in a format that can hold them, and
+    // is folded down to stereo for one that can't - before its loudness is
+    // measured, so the measurement is of what's written.
+    auto write          = task.write;
+    write.channelLayout = engine_.mixLayout();
+    if (! engine::keepsChannels(write.format, buffer.getNumChannels()))
+        buffer = engine::speakers::foldToStereo(buffer, write.channelLayout);
+
     if (task.render.soloTrack < 0)
         mixGainDb.reset(); // a new range: its own mix sets its stems' gain
-    outcome.loudness = applyExportLoudness(task.render.soloTrack >= 0, task.write, buffer, mixGainDb);
+    outcome.loudness = applyExportLoudness(task.render.soloTrack >= 0, write, buffer, mixGainDb);
 
-    if (! engine::writeAudioFile(task.file, buffer, task.write))
+    if (! engine::writeAudioFile(task.file, buffer, write))
         return outcome;
     outcome.written = true;
 
     if (task.writeReport)
     {
-        auto report     = app::renderreport::analyse(buffer, task.write.sampleRate);
+        auto report     = app::renderreport::analyse(buffer, write.sampleRate);
         report.fileName = task.file.getFileName();
-        report.format   = engine::displayNameFor(task.write.format);
+        report.format   = engine::displayNameFor(write.format);
         report.project  = task.project;
         report.clips    = task.clips;
         app::renderreport::fileFor(task.file).replaceWithText(app::renderreport::html(report));
@@ -1271,6 +1282,10 @@ void MainComponent::exportCdImage()
             if (mix.getNumSamples() == 0)
                 return;
 
+            // A CD is stereo: a surround mix goes on it folded down.
+            if (mix.getNumChannels() > 2)
+                mix = engine::speakers::foldToStereo(mix, {});
+
             // CD audio is 16-bit: dithered, as a 16-bit export would be.
             engine::TpdfDither left(16, 0x9E3779B9u), right(16, 0x2545F491u);
             for (int i = 0; i < mix.getNumSamples(); ++i)
@@ -1338,9 +1353,14 @@ void MainComponent::runDeliveryCheck(int specIndex)
             job.report(fraction, "Rendering the mix to measure");
             return ! job.shouldAbort();
         };
-        const auto mix = engine_.renderOffline(render);
+        auto mix = engine_.renderOffline(render);
         if (mix.getNumSamples() == 0)
             return;
+
+        // The specs are for stereo: a surround mix is checked as it's heard
+        // folded down, as an MP3 or AAC of it is written.
+        if (mix.getNumChannels() > 2)
+            mix = engine::speakers::foldToStereo(mix, {});
         const auto m = engine::delivery::measure(mix.getReadPointer(0), mix.getReadPointer(juce::jmin(1, mix.getNumChannels() - 1)),
                                                  mix.getNumSamples(), render.sampleRate);
         *results = engine::delivery::check(engine::delivery::all()[(size_t) specIndex], m);

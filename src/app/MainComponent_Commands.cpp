@@ -997,6 +997,22 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         add(commands::splitStereoToMono);
         add(commands::swapChannels);
         add(commands::makeStereoTrack);
+        {
+            // How many channels the whole mix has: a surround mix's tracks
+            // choose their speakers in their settings menu.
+            juce::PopupMenu formats;
+            const int       current = history_.current().mixChannels;
+            const auto&     counts  = engine::speakers::mixChannelCounts();
+            for (size_t f = 0; f < counts.size(); ++f)
+            {
+                const int count = counts[f];
+                formats.addItem(kFirstMixFormatMenuId + (int) f,
+                                engine::speakers::mixFormatName(count)
+                                    + (count > 2 ? " (" + juce::String(count) + " channels)" : juce::String()),
+                                true, current == count);
+            }
+            menu.addSubMenu("Mix Format", formats);
+        }
         add(commands::resampleTrack);
         add(commands::mixAndRender);
         add(commands::deleteClip);
@@ -1363,6 +1379,12 @@ void MainComponent::menuItemSelected(int menuItemID, int)
     if (menuItemID >= kFirstFavoriteMenuId)
     {
         applyFavorite(menuItemID - kFirstFavoriteMenuId);
+        return;
+    }
+    if (menuItemID >= kFirstMixFormatMenuId
+        && menuItemID < kFirstMixFormatMenuId + (int) engine::speakers::mixChannelCounts().size())
+    {
+        setMixChannels(engine::speakers::mixChannelCounts()[(size_t) (menuItemID - kFirstMixFormatMenuId)]);
         return;
     }
     if (menuItemID == kShowTemplatesMenuId)

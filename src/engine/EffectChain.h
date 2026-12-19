@@ -553,6 +553,87 @@ struct ChannelMixerNode final : BuiltInNode<ChannelMixerNode, ChannelMixerEffect
     };
 };
 
+/**
+    A built-in effect on a mix wider than stereo: one of it for each group
+    of channels it works on together (speakers::channelGroups - L and R, the
+    centre alone, the LFE alone, Ls and Rs...), each with its own state, so
+    a 5.1 bus's EQ or reverb reaches all six channels where the effect itself
+    only knows two. Set, automated and bypassed as one: everything said to
+    it goes to each.
+*/
+class WideNode final : public EffectProcessor
+{
+public:
+    WideNode(std::vector<std::pair<int, int>> groups, std::vector<std::unique_ptr<EffectProcessor>> nodes)
+        : groups_(std::move(groups)), nodes_(std::move(nodes))
+    {
+        jassert(! nodes_.empty() && groups_.size() == nodes_.size());
+    }
+
+    EffectKind kind() const noexcept override { return nodes_.front()->kind(); }
+
+    void prepare(double sampleRate, int blockSize) override
+    {
+        for (auto& node : nodes_)
+            node->prepare(sampleRate, blockSize);
+    }
+
+    void process(juce::AudioBuffer<float>& buffer) override
+    {
+        const int channels = buffer.getNumChannels();
+        for (size_t g = 0; g < nodes_.size(); ++g)
+        {
+            const auto [first, count] = groups_[g];
+            if (first >= channels)
+                break;
+            juce::AudioBuffer<float> group(buffer.getArrayOfWritePointers() + first,
+                                           juce::jmin(count, channels - first), buffer.getNumSamples());
+            nodes_[g]->process(group);
+        }
+    }
+
+    void setEnabled(bool enabled) override
+    {
+        for (auto& node : nodes_)
+            node->setEnabled(enabled);
+    }
+
+    void setBpm(double bpm) override
+    {
+        for (auto& node : nodes_)
+            node->setBpm(bpm);
+    }
+
+    bool setParam(std::string_view id, float value) override
+    {
+        bool any = false;
+        for (auto& node : nodes_)
+            any = node->setParam(id, value) || any;
+        return any;
+    }
+
+    int latencySamples() const noexcept override { return nodes_.front()->latencySamples(); }
+
+    void setSidechainInput(const juce::AudioBuffer<float>* input) override
+    {
+        for (auto& node : nodes_)
+            node->setSidechainInput(input);
+    }
+
+    size_t groupCount() const noexcept { return nodes_.size(); }
+
+protected:
+    void apply(const EffectParamValues& values) override
+    {
+        for (auto& node : nodes_)
+            node->applyParams(values);
+    }
+
+private:
+    std::vector<std::pair<int, int>>              groups_;
+    std::vector<std::unique_ptr<EffectProcessor>> nodes_;
+};
+
 /** A new node for a built-in effect kind, or nullptr for a kind that can't
     be built here (Plugin, which needs the plugin host). The one list of
     which node realises which kind: the live chain, the offline render and
@@ -597,6 +678,25 @@ inline std::unique_ptr<EffectProcessor> makeBuiltInNode(EffectKind kind)
     return nullptr;
 }
 
+/** makeBuiltInNode for a chain on the channels @p groups divide a mix into
+    (speakers::channelGroups): the node itself for a mix of one group, or
+    a WideNode of one per group. Null where makeBuiltInNode is. */
+inline std::unique_ptr<EffectProcessor> makeBuiltInNode(EffectKind kind, const std::vector<std::pair<int, int>>& groups)
+{
+    if (groups.size() <= 1)
+        return makeBuiltInNode(kind);
+
+    std::vector<std::unique_ptr<EffectProcessor>> nodes;
+    for (size_t g = 0; g < groups.size(); ++g)
+    {
+        auto node = makeBuiltInNode(kind);
+        if (node == nullptr)
+            return nullptr;
+        nodes.push_back(std::move(node));
+    }
+    return std::make_unique<WideNode>(groups, std::move(nodes));
+}
+
 /**
     A track's insert chain: effects in order, each processing in place.
 
@@ -617,15 +717,31 @@ class EffectChain
 public:
     void add(std::unique_ptr<EffectProcessor> node) { nodes_.push_back(std::move(node)); }
 
+    /** How many channels this chain's nodes were built for: two, unless
+        they're WideNodes for a wider mix. Given more, the chain runs on its
+        first @p channels - so a chain built before the mix grew never hands
+        a stereo node a channel it has no state for. */
+    void setWidth(int channels) noexcept { width_ = juce::jmax(1, channels); }
+    int  width() const noexcept { return width_; }
+
     void prepare(double sampleRate, int blockSize)
     {
         for (auto& node : nodes_)
             node->prepare(sampleRate, blockSize);
     }
 
-    /** Audio thread: run every node in order, in place. */
+    /** Audio thread: run every node in order, in place, on as many of
+        @p buffer's channels as the chain was built for (setWidth). */
     void process(juce::AudioBuffer<float>& buffer)
     {
+        if (buffer.getNumChannels() > width_)
+        {
+            juce::AudioBuffer<float> built(buffer.getArrayOfWritePointers(), width_, buffer.getNumSamples());
+            for (auto& node : nodes_)
+                node->process(built);
+            return;
+        }
+
         for (auto& node : nodes_)
             node->process(buffer);
     }
@@ -684,6 +800,7 @@ public:
 
 private:
     std::vector<std::unique_ptr<EffectProcessor>> nodes_;
+    int                                           width_ = 2;
 };
 
 /**

@@ -5,6 +5,7 @@
 
 #include "engine/Loudness.h"
 #include "engine/Node.h"
+#include "engine/SpeakerLayout.h"
 #include "engine/StereoScope.h"
 
 namespace soundsplice::engine
@@ -18,20 +19,36 @@ namespace soundsplice::engine
 
     Loudness is measured only on what reaches the device: an offline render
     runs through here too, and an export shouldn't count as listening.
+
+    A mix wider than stereo (setLayout) is metered on two bars, each channel
+    on the side it's heard on, and measured for loudness on every channel
+    with BS.1770's weights; the scope and correlation stay on the front pair.
 */
 class MasterBusNode final : public Node
 {
 public:
+    /** The mix's speakers. Message thread, before prepare, with the audio
+        thread stopped. */
+    void setLayout(const juce::AudioChannelSet& layout)
+    {
+        meterSides_       = speakers::meterSides(layout);
+        loudnessChannels_ = layout.size() > 2 ? juce::jmin(layout.size(), speakers::kMaxMixChannels) : 2;
+        loudnessWeights_  = layout.size() > 2 ? speakers::loudnessWeights(layout) : std::vector<double> {};
+    }
+
     void prepare(double sampleRate, int /*maxBlockSize*/) override
     {
         gain_.reset(sampleRate, 0.02);
         correlationMeter_.prepare(sampleRate);
 
-        // Every export re-prepares the engine, twice; only a new rate should
-        // throw away the integrated loudness measured so far.
-        if (! loudness_.isPrepared() || loudness_.sampleRate() != sampleRate)
+        // Every export re-prepares the engine, twice; only a new rate (or a
+        // new mix format) should throw away the integrated loudness measured
+        // so far.
+        if (! loudness_.isPrepared() || loudness_.sampleRate() != sampleRate
+            || loudness_.channels() != loudnessChannels_)
         {
-            loudness_.prepare(sampleRate, 2);
+            loudness_.prepare(sampleRate, loudnessChannels_);
+            loudness_.setChannelWeights(loudnessWeights_);
             publishLoudness(true);
         }
     }
@@ -81,15 +98,20 @@ public:
                 buffer.getWritePointer(ch)[i] *= g;
         }
 
-        for (int ch = 0; ch < numChannels && ch < 2; ++ch)
+        float peaks[2] { 0.0f, 0.0f };
+        for (int ch = 0; ch < numChannels && ch < speakers::kMaxMixChannels; ++ch)
         {
             float peak = 0.0f;
             const float* data = buffer.getReadPointer(ch);
             for (int i = 0; i < numSamples; ++i)
                 peak = std::max(peak, std::abs(data[i]));
 
-            channelPeak_[ch].store(peak, std::memory_order_relaxed);
+            const auto side = meterSides_[(size_t) ch];
+            if (side & 1) peaks[0] = std::max(peaks[0], peak);
+            if (side & 2) peaks[1] = std::max(peaks[1], peak);
         }
+        for (int ch = 0; ch < juce::jmin(numChannels, 2); ++ch)
+            channelPeak_[ch].store(peaks[ch], std::memory_order_relaxed);
 
         if (! context.offline && numChannels > 0 && loudness_.isPrepared())
         {
@@ -99,7 +121,10 @@ public:
 
             const float* channels[2] { buffer.getReadPointer(0), buffer.getReadPointer(juce::jmin(1, numChannels - 1)) };
             const auto   hops = loudness_.hopCount();
-            loudness_.process(channels, 2, numSamples);
+            if (loudnessChannels_ > 2)
+                loudness_.process(buffer.getArrayOfReadPointers(), juce::jmin(numChannels, loudnessChannels_), numSamples);
+            else
+                loudness_.process(channels, 2, numSamples);
             publishLoudness(reset || loudness_.hopCount() != hops);
 
             correlationMeter_.process(channels[0], channels[1], numSamples);
@@ -138,6 +163,11 @@ private:
     float gainDb_ = 0.0f;
     juce::LinearSmoothedValue<float> gain_ { 1.0f };
     std::atomic<float> channelPeak_[2] {};
+
+    // The mix's speakers, from setLayout.
+    std::array<std::uint8_t, speakers::kMaxMixChannels> meterSides_ { 1, 2, 3, 3, 3, 3, 3, 3 };
+    int                                                 loudnessChannels_ = 2;
+    std::vector<double>                                 loudnessWeights_;
 };
 
 } // namespace soundsplice::engine

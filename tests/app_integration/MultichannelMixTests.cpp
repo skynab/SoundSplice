@@ -1,0 +1,180 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include <cmath>
+
+#include "AppFixture.h"
+#include "CommandTable.h"
+#include "ExportChoice.h"
+#include "engine/AudioExport.h"
+#include "engine/AudioFormats.h"
+#include "engine/ClipRouting.h"
+#include "engine/SpeakerLayout.h"
+
+using namespace soundsplice;
+using T = MainComponentTestAccess;
+using Catch::Matchers::WithinAbs;
+using S = juce::AudioChannelSet;
+
+// A Multitrack mix wider than stereo: Edit > Mix Format, each track's
+// speakers, and an export of every channel with them.
+
+namespace
+{
+    constexpr double kRate    = 48000.0;
+    constexpr double kSeconds = 2.0;
+
+    float levelOf(int ch) { return 0.06f * (float) (ch + 1); }
+
+    /** Two seconds of one tone on every channel, at levelOf each, for
+        @p layout's speakers (the default for @p channels if empty). */
+    juce::File writeChannels(AppFixture& app, const juce::String& name, int channels, const S& layout = {})
+    {
+        juce::AudioBuffer<float> audio(channels, (int) (kSeconds * kRate));
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+        {
+            const auto v = (float) std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * i / kRate);
+            for (int ch = 0; ch < channels; ++ch)
+                audio.setSample(ch, i, levelOf(ch) * v);
+        }
+        engine::ExportOptions options;
+        options.sampleRate    = kRate;
+        options.bitsPerSample = 24;
+        options.channelLayout = layout;
+        const auto file       = app.folder.getChildFile(name + ".wav");
+        REQUIRE(engine::writeAudioFile(file, audio, options));
+        return file;
+    }
+
+    /** @p file read whole. */
+    juce::AudioBuffer<float> readAll(const juce::File& file)
+    {
+        juce::AudioFormatManager formats;
+        engine::audioformats::registerAll(formats);
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+        REQUIRE(reader != nullptr);
+        juce::AudioBuffer<float> audio((int) reader->numChannels, (int) reader->lengthInSamples);
+        reader->read(&audio, 0, audio.getNumSamples(), 0, true, true);
+        return audio;
+    }
+
+    /** Channel @p ch's loudest sample over the middle of @p audio. */
+    float middlePeak(const juce::AudioBuffer<float>& audio, int ch)
+    {
+        return audio.getMagnitude(ch, audio.getNumSamples() / 4, audio.getNumSamples() / 2);
+    }
+
+    /** File > Export Audio of the whole project as @p format, to @p file. */
+    juce::File exportAs(AppFixture& app, const juce::String& name, engine::ExportFormat format)
+    {
+        app::ExportChoice choice;
+        choice.options.format        = format;
+        choice.options.sampleRate    = kRate;
+        choice.options.bitsPerSample = 24;
+        choice.options.dither        = false;
+        choice.tagging               = app::ExportTagging::None;
+        const auto file = app.folder.getChildFile(name + "." + engine::extensionFor(format));
+        T::exportTo(*app, file, choice);
+        REQUIRE(T::finishJob(*app));
+        REQUIRE(file.existsAsFile());
+        return file;
+    }
+
+    /** The arrangement's track with @p file on it. */
+    int trackFor(AppFixture& app, const juce::File& file)
+    {
+        const auto& tracks = T::history(*app).current().tracks;
+        for (int i = 0; i < (int) tracks.size(); ++i)
+            for (const auto& clip : tracks[(size_t) i].clips)
+                if (juce::File(juce::String::fromUTF8(clip.audioFile.c_str())) == file)
+                    return i;
+        FAIL("no track plays " << file.getFileName());
+        return -1;
+    }
+}
+
+TEST_CASE("Mix Format makes the whole mix wider, and undoes", "[app][multitrack][multichannel]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    REQUIRE(T::history(*app).current().mixChannels == 2);
+
+    T::setMixChannels(*app, 6);
+    CHECK(T::history(*app).current().mixChannels == 6);
+    CHECK(T::engine(*app).mixChannels() == 6);
+    CHECK(T::engine(*app).mixLayout() == S::create5point1());
+
+    REQUIRE(T::run(*app, commands::undo));
+    CHECK(T::history(*app).current().mixChannels == 2);
+    CHECK(T::engine(*app).mixChannels() == 2);
+
+    // Saved with the project.
+    T::setMixChannels(*app, 8);
+    const auto project = app.folder.getChildFile("surround.splice");
+    REQUIRE(T::saveProjectTo(*app, project));
+    CHECK(project.loadFileAsString().contains("MIXCHANNELS 8"));
+}
+
+TEST_CASE("A 5.1 file in a 5.1 mix exports as 5.1, every channel in its place", "[app][multitrack][multichannel]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    T::setMixChannels(*app, 6);
+    const auto source = writeChannels(app, "mix stem", 6, S::create5point1());
+    T::open(*app, source);
+    trackFor(app, source);
+
+    const auto file = exportAs(app, "five one", engine::ExportFormat::Wav);
+    CHECK(engine::audioformats::channelLayoutOf(file) == S::create5point1());
+    const auto audio = readAll(file);
+    REQUIRE(audio.getNumChannels() == 6);
+    for (int ch = 0; ch < 6; ++ch)
+    {
+        INFO(ch);
+        CHECK_THAT(middlePeak(audio, ch), WithinAbs(levelOf(ch), 0.004));
+    }
+}
+
+TEST_CASE("A track's speakers put dialogue in the centre and ambience behind", "[app][multitrack][multichannel]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    T::setMixChannels(*app, 6);
+    const auto dialogue = writeChannels(app, "dialogue", 1);
+    const auto ambience = writeChannels(app, "ambience", 2);
+    T::open(*app, dialogue);
+    T::open(*app, ambience);
+
+    T::setTrackSpeakers(*app, trackFor(app, dialogue), (int) engine::TrackSpeakers::Centre);
+    T::setTrackSpeakers(*app, trackFor(app, ambience), (int) engine::TrackSpeakers::Surround);
+    CHECK(T::history(*app).current().tracks[(size_t) trackFor(app, dialogue)].speakers == 1);
+
+    const auto audio = readAll(exportAs(app, "placed", engine::ExportFormat::Wav));
+    REQUIRE(audio.getNumChannels() == 6);
+    CHECK(middlePeak(audio, 0) < 1.0e-3f);
+    CHECK(middlePeak(audio, 1) < 1.0e-3f);
+    CHECK_THAT(middlePeak(audio, 2), WithinAbs(levelOf(0), 0.004));
+    CHECK(middlePeak(audio, 3) < 1.0e-3f);
+    CHECK_THAT(middlePeak(audio, 4), WithinAbs(levelOf(0), 0.004));
+    CHECK_THAT(middlePeak(audio, 5), WithinAbs(levelOf(1), 0.004));
+}
+
+TEST_CASE("A surround mix exported as a format of two channels is folded down", "[app][multitrack][multichannel]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    T::setMixChannels(*app, 6);
+    T::open(*app, writeChannels(app, "bed", 6, S::create5point1()));
+
+    const auto opus = readAll(exportAs(app, "folded", engine::ExportFormat::Opus));
+    CHECK(opus.getNumChannels() == 2);
+    CHECK(middlePeak(opus, 0) > levelOf(0));
+
+    // A stereo mix folds the same file down the same way, as WAV.
+    T::setMixChannels(*app, 2);
+    const auto stereo = readAll(exportAs(app, "stereo", engine::ExportFormat::Wav));
+    REQUIRE(stereo.getNumChannels() == 2);
+    const float half = 0.70710678f;
+    CHECK_THAT(middlePeak(stereo, 0), WithinAbs(levelOf(0) + half * (levelOf(2) + levelOf(4)), 0.005));
+    CHECK_THAT(middlePeak(stereo, 1), WithinAbs(levelOf(1) + half * (levelOf(2) + levelOf(5)), 0.005));
+}

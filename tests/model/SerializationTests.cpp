@@ -1023,3 +1023,34 @@ TEST_CASE("A file open in the Waveform editor keeps where it came from", "[model
     REQUIRE(restored.tracks.front().waveformSource == original.tracks.front().waveformSource);
     REQUIRE(restored == original);
 }
+
+TEST_CASE("A surround mix keeps its format and each track its speakers", "[model][io]")
+{
+    // A stereo mix with every track on the front pair writes neither.
+    const Song plain = makeSampleSong();
+    const auto text  = serialize(plain);
+    REQUIRE(text.find("MIXCHANNELS") == std::string::npos);
+    REQUIRE(text.find("TRACKSPEAKERS") == std::string::npos);
+
+    Song original        = makeSampleSong();
+    original.mixChannels = 6;
+    original.tracks.front().speakers = 1; // the centre
+    original.tracks.back().speakers  = 3; // the surrounds
+
+    Song restored;
+    REQUIRE(deserialize(serialize(original), restored));
+    REQUIRE(restored.mixChannels == 6);
+    REQUIRE(restored.tracks.front().speakers == 1);
+    REQUIRE(restored.tracks.back().speakers == 3);
+    REQUIRE(restored == original);
+
+    // A count that isn't a mix format, or speakers that aren't any, read as
+    // stereo and the front pair.
+    auto odd = serialize(original);
+    odd.replace(odd.find("MIXCHANNELS 6"), 13, "MIXCHANNELS 3");
+    odd.replace(odd.find("TRACKSPEAKERS 1"), 15, "TRACKSPEAKERS 9");
+    Song guarded;
+    REQUIRE(deserialize(odd, guarded));
+    REQUIRE(guarded.mixChannels == 2);
+    REQUIRE(guarded.tracks.front().speakers == 0);
+}

@@ -450,6 +450,10 @@ inline std::string serialize(const Song& song)
     }
     if (! song.videoFile.empty())
         out << "VIDEO " << detail::num(song.videoOffsetSeconds) << " " << song.videoFile << "\n";
+
+    // Only for a mix wider than stereo.
+    if (song.mixChannels != 2)
+        out << "MIXCHANNELS " << song.mixChannels << "\n";
     out << "AUTO " << song.masterGainDb.points().size() << "\n";
     for (const auto& p : song.masterGainDb.points())
         detail::writePoint(out, "APT", p);
@@ -503,6 +507,10 @@ inline std::string serialize(const Song& song)
             out << "TRACKWAVEFORM 1 " << track.waveformSource << "\n";
 
         // Only for a track routed to a bus, and only its sends if it has any.
+        // Only for a track on speakers other than the front pair.
+        if (track.speakers != 0)
+            out << "TRACKSPEAKERS " << track.speakers << "\n";
+
         if (track.outputBusId != 0)
             out << "TRACKOUT " << track.outputBusId << "\n";
         for (const auto& send : track.sends)
@@ -1001,6 +1009,13 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
         std::getline(vs >> std::ws, song.videoFile);
     }
 
+    if (readTagged("MIXCHANNELS", rest))
+    {
+        // One of the mix formats (2, 4-8), stereo for anything else.
+        const int channels = std::atoi(rest.c_str());
+        song.mixChannels   = channels == 2 || (channels >= 4 && channels <= 8) ? channels : 2;
+    }
+
     if (readTagged("AUTO", rest))
     {
         const int pointCount = std::atoi(rest.c_str());
@@ -1121,6 +1136,12 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
             track.waveformOnly = std::atoi(rest.c_str()) != 0;
             const auto space   = rest.find(' ');
             track.waveformSource = space == std::string::npos ? std::string() : rest.substr(space + 1);
+        }
+
+        if (readTagged("TRACKSPEAKERS", rest))
+        {
+            const int speakers = std::atoi(rest.c_str());
+            track.speakers     = speakers >= 0 && speakers <= 4 ? speakers : 0;
         }
 
         if (readTagged("TRACKOUT", rest))

@@ -66,9 +66,12 @@ namespace audioformats
 
         WavPack: lossless, @p bits 16, 24 or 32 (float), @p level 0-3 (fast,
         normal, high, very high), TPDF dither below 32 bits when @p dither;
-        tags as APEv2, the cover as a binary item. */
+        tags as APEv2, the cover as a binary item. More than two channels
+        are said to be for @p layout's speakers (empty: the default for that
+        many), as a WAV's channel mask says. */
     bool writeWavPack(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate, int bits,
-                      int level, bool dither, const ExportTags& tags, bool noiseShaping = false);
+                      int level, bool dither, const ExportTags& tags, bool noiseShaping = false,
+                      const juce::AudioChannelSet& layout = {});
 
     /** Ogg Opus at @p bitrateKbps, one or two channels, resampled to the
         48 kHz Opus always runs at (the original rate goes in its header);

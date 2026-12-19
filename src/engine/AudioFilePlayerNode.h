@@ -51,8 +51,9 @@ public:
         deviceSampleRate_ = sampleRate;
 
         // Where a clip with effects is rendered before its chain runs, so the
-        // chain sees that clip alone. Sized here, never on the audio thread.
-        clipScratch_.setSize(2, juce::jmax(1, maxBlockSize));
+        // chain sees that clip alone. Sized here, never on the audio thread,
+        // and for the widest mix there is.
+        clipScratch_.setSize(speakers::kMaxMixChannels, juce::jmax(1, maxBlockSize));
     }
 
     /** Which of a stream's reader slots this player reports its position in
@@ -70,11 +71,14 @@ public:
 
     /** Convenience for the common single-clip case (e.g. the global preview
         player, which never needs more than one clip): plays once from
-        @p clipStartBeats with no other window gating. */
-    void submitSingleClip(ClipData* clip, double clipStartBeats = 0.0)
+        @p clipStartBeats with no other window gating, into the mix by
+        @p routes (by default onto the first two channels, see
+        AudioClipSlot::routes). */
+    void submitSingleClip(ClipData* clip, double clipStartBeats = 0.0, const ClipRoutes& routes = {})
     {
         auto* clips = new ClipList();
         clips->push_back({ std::shared_ptr<ClipData>(clip), clipStartBeats, 1.0e9 });
+        clips->back().routes = routes;
         submitClips(clips);
     }
 
@@ -197,7 +201,13 @@ private:
                                       : 1.0;
         const int    length     = clip->lengthSamples;
         const int    fileChans  = clip->numChannels;
-        const int    outChans   = buffer.getNumChannels();
+
+        // Which of the file's channels each output takes, and how much
+        // (AudioClipSlot::routes); without routes, the clip's channel rule
+        // onto the first two.
+        const auto&  routes     = activeSlot.routes;
+        const int    outChans   = juce::jmin(buffer.getNumChannels(), routes.valid ? routes.outputs : 2);
+        const int    lastChan   = juce::jmax(0, fileChans - 1);
 
         // Read position in source samples: the clip's offset into its file
         // (AudioClipSlot::sourceOffsetSeconds) plus how far into the clip
@@ -240,8 +250,20 @@ private:
                                               : clipGain * envelopeGainAt(position);
 
                     for (int ch = 0; ch < outChans; ++ch)
-                        buffer.getWritePointer(ch)[i] += gain * cursor.sampleLinear(
-                            sourceChannelFor(activeSlot.channels, ch, fileChans), position, length);
+                    {
+                        float sample = 0.0f;
+                        if (! routes.valid)
+                            sample = cursor.sampleLinear(sourceChannelFor(activeSlot.channels, ch, fileChans), position, length);
+                        else if (routes.count[(size_t) ch] == 0)
+                            continue;
+                        else
+                            for (int t = 0; t < routes.count[(size_t) ch]; ++t)
+                            {
+                                const auto& term = routes.terms[(size_t) ch][(size_t) t];
+                                sample += term.gain * cursor.sampleLinear(juce::jmin(term.source, lastChan), position, length);
+                            }
+                        buffer.getWritePointer(ch)[i] += gain * sample;
+                    }
                 }
 
                 position        += ratio;
@@ -261,9 +283,20 @@ private:
 
                 for (int ch = 0; ch < outChans; ++ch)
                 {
-                    const int    srcCh  = sourceChannelFor(activeSlot.channels, ch, fileChans);
-                    const float* srcPtr = clip->audio.getReadPointer(srcCh);
-                    buffer.getWritePointer(ch)[i] += gain * sampleLinear(srcPtr, length, position);
+                    float sample = 0.0f;
+                    if (! routes.valid)
+                        sample = sampleLinear(clip->audio.getReadPointer(sourceChannelFor(activeSlot.channels, ch, fileChans)),
+                                              length, position);
+                    else if (routes.count[(size_t) ch] == 0)
+                        continue;
+                    else
+                        for (int t = 0; t < routes.count[(size_t) ch]; ++t)
+                        {
+                            const auto& term = routes.terms[(size_t) ch][(size_t) t];
+                            sample += term.gain * sampleLinear(clip->audio.getReadPointer(juce::jmin(term.source, lastChan)),
+                                                               length, position);
+                        }
+                    buffer.getWritePointer(ch)[i] += gain * sample;
                 }
             }
 

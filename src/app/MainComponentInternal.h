@@ -26,6 +26,7 @@
 #include "engine/EffectSlotFactory.h"
 #include "engine/OfflineRenderer.h"
 #include "engine/SequenceAudioFormat.h"
+#include "engine/ClipRouting.h"
 #include "engine/SpeakerLayout.h"
 #include "model/RazorEdits.h"
 #include "model/Favorites.h"
@@ -76,12 +77,16 @@ inline constexpr int kFirstMacroMenuId          = 0x1400; // within the favorite
 inline constexpr int kFirstTemplateMenuId       = 0x0E00;
 inline constexpr int kFirstUserTemplateMenuId   = 0x0E10;
 inline constexpr int kShowTemplatesMenuId       = 0x0EFF;
+
+// Edit > Mix Format: one item per mix format (engine::speakers::mixChannelCounts).
+inline constexpr int kFirstMixFormatMenuId      = 0x0F00;
 inline constexpr int kSaveTrackFavoriteMenuId   = 0x1FFF;
 
 /** Colour entries in the per-track gear menu, clear of that menu's own
     fixed items. */
 inline constexpr int kFirstColourMenuId = 200;
 inline constexpr int kFirstEditGroupMenuId = 300; // None, then each group
+inline constexpr int kFirstSpeakersMenuId  = 400; // each engine::TrackSpeakers
 inline constexpr int kIndentTrackMenuId    = 3;
 inline constexpr int kOutdentTrackMenuId   = 4;
 

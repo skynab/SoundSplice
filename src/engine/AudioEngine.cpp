@@ -127,6 +127,7 @@ std::unique_ptr<ClipData> AudioEngine::decodeAudioFile(const juce::File& file)
     clip->sourceSampleRate = reader->sampleRate;
     clip->numChannels      = numChannels;
     clip->lengthSamples    = length;
+    clip->layout           = speakers::layoutOfReader(*reader);
     return clip;
 }
 
@@ -147,8 +148,12 @@ bool AudioEngine::loadAudioFile(const juce::File& file)
     loadedClipName_    = file.getFileName();
     loadedClipSeconds_ = clip->sourceSampleRate > 0.0 ? (double) clip->lengthSamples / clip->sourceSampleRate : 0.0;
 
+    // Into the mix as a clip of its speakers would go: a 5.1 file folded
+    // down in a stereo mix, in place in a 5.1 one.
+    const auto routes = routeClip(speakers::layoutFor(clip->layout, clip->numChannels), mixLayout_,
+                                  ClipChannels::Both, TrackSpeakers::Front);
     filePlayer_.collectRetiredClips();
-    filePlayer_.submitSingleClip(clip.release());
+    filePlayer_.submitSingleClip(clip.release(), 0.0, routes);
     return true;
 }
 
@@ -197,6 +202,7 @@ std::shared_ptr<ClipData> AudioEngine::openStreamedClip(const juce::File& file)
     clip->numChannels      = juce::jmax(1, (int) reader->numChannels);
     clip->lengthSamples    = (int) juce::jmin<juce::int64>(reader->lengthInSamples,
                                                            (juce::int64) std::numeric_limits<int>::max());
+    clip->layout           = speakers::layoutOfReader(*reader);
     clip->stream           = streamer_.open(std::move(reader));
     return clip;
 }
@@ -263,6 +269,7 @@ std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file,
     warped->sourceSampleRate = source->sourceSampleRate;
     warped->numChannels      = channelCount;
     warped->lengthSamples    = (int) stretched[0].size();
+    warped->layout           = source->layout;
     warped->audio.setSize(channelCount, warped->lengthSamples);
     for (int c = 0; c < channelCount; ++c)
         warped->audio.copyFrom(c, 0, stretched[(size_t) c].data(), warped->lengthSamples);
@@ -322,9 +329,13 @@ bool AudioEngine::setTrackAudioClips(int index, const std::vector<AudioClipSpec>
             allOk = false;
             continue; // skip this clip; the others still load
         }
+        // Where each of its channels goes in the mix, from the file's
+        // speakers, the mix's and the track's.
+        const auto routes = routeClip(speakers::layoutFor(decoded->layout, decoded->numChannels), mixLayout_,
+                                      spec.channels, trackSpeakers_[(size_t) index]);
         slots->push_back({ decoded, spec.startBeats, spec.lengthBeats,
                            juce::Decibels::decibelsToGain(spec.gainDb), spec.sourceOffsetSeconds,
-                           spec.fades, spec.channels, spec.envelope, clipChainFor(index, spec) });
+                           spec.fades, spec.channels, spec.envelope, clipChainFor(index, spec), routes });
     }
 
     auto& track = tracks_[(size_t) index];
@@ -361,10 +372,11 @@ std::shared_ptr<EffectChain> AudioEngine::clipChainFor(int trackIndex, const Aud
         clipPluginChainsChanged_ = clipPluginChainsChanged_ || entry.hasPlugin();
 
         auto chain = std::make_shared<EffectChain>();
+        chain->setWidth(mixChannels_);
         for (const auto& slot : shape)
         {
             // A kind this build can't make keeps its place as a pass-through.
-            auto node = makeSlotNode(slot);
+            auto node = makeChainNode(slot);
             chain->add(node != nullptr ? std::move(node) : std::make_unique<PluginNode>(nullptr));
         }
 
@@ -725,6 +737,76 @@ void AudioEngine::setTrackPan(int index, float pan)
         tracks_[(size_t) index].pan.store(juce::jlimit(-1.0f, 1.0f, pan), std::memory_order_relaxed);
 }
 
+void AudioEngine::setMixChannels(int channels)
+{
+    channels = speakers::mixChannelsFrom(channels);
+    if (channels == mixChannels_)
+        return;
+
+    // The mix's width is read plainly on the audio thread, so it changes
+    // only with the callback out, as renderOffline's preparing does.
+    deviceManager_.removeAudioCallback(this);
+
+    mixChannels_ = channels;
+    mixLayout_   = speakers::defaultLayout(channels);
+    mixGroups_   = speakers::channelGroups(mixLayout_);
+    meterSides_  = speakers::meterSides(mixLayout_);
+
+    foldGains_ = {};
+    const auto folded = speakers::stereoFoldDown(mixLayout_);
+    for (size_t ch = 0; ch < folded.size() && ch < foldGains_.size(); ++ch)
+        foldGains_[ch] = folded[ch];
+
+    master_.setLayout(mixLayout_);
+    for (int i = 0; i < kMaxTracks; ++i)
+        updatePanPair(i);
+
+    // Clips' chains were built for the old width: dropped, for their clips'
+    // next submission to build again. Until then each runs on the channels
+    // it was built for (EffectChain::setWidth).
+    for (const auto& [clipId, entry] : clipChains_)
+        clipPluginChainsChanged_ = clipPluginChainsChanged_ || entry.hasPlugin();
+    clipChains_.clear();
+
+    // With a device, putting the callback back prepares everything for the
+    // new width (audioDeviceAboutToStart); without one, done here.
+    const double rate = sampleRate_.load(std::memory_order_relaxed);
+    if (deviceManager_.getCurrentAudioDevice() == nullptr && rate > 0.0)
+        prepareAll(rate, currentBlockSize_);
+    else if (deviceManager_.getCurrentAudioDevice() == nullptr)
+    {
+        // Not prepared at all yet: the chains at least are made this wide.
+        for (int i = 0; i < kMaxTracks; ++i)
+            rebuildTrackEffectChain(i);
+        rebuildMasterEffectChain();
+    }
+
+    deviceManager_.addAudioCallback(this);
+}
+
+void AudioEngine::setTrackSpeakers(int index, TrackSpeakers speakers)
+{
+    if (index < 0 || index >= kMaxTracks)
+        return;
+    trackSpeakers_[(size_t) index] = speakers;
+    updatePanPair(index);
+}
+
+void AudioEngine::updatePanPair(int index) noexcept
+{
+    const auto [first, second] = speakerChannels(mixLayout_, trackSpeakers_[(size_t) index]);
+    auto& track = tracks_[(size_t) index];
+    track.panFirst.store(first == second ? -1 : first, std::memory_order_relaxed);
+    track.panSecond.store(first == second ? -1 : second, std::memory_order_relaxed);
+}
+
+std::unique_ptr<EffectProcessor> AudioEngine::makeChainNode(const EffectSlotSpec& spec)
+{
+    if (spec.kind != EffectKind::Plugin && mixGroups_.size() > 1)
+        return makeBuiltInNode(spec.kind, mixGroups_);
+    return makeSlotNode(spec);
+}
+
 void AudioEngine::setTrackAutomation(int index, const TrackAutomation& curves)
 {
     if (index < 0 || index >= kMaxTracks)
@@ -741,8 +823,9 @@ void AudioEngine::rebuildTrackEffectChain(int index, double rate)
         return;
 
     auto chain = std::make_unique<EffectChain>();
+    chain->setWidth(mixChannels_);
     for (const auto& spec : chainStructure_[(size_t) index])
-        if (auto node = makeSlotNode(spec))
+        if (auto node = makeChainNode(spec))
             chain->add(std::move(node));
 
     // Its settings, as last set (see chainParams_). Before it's submitted,
@@ -841,8 +924,9 @@ PluginNode* AudioEngine::trackPluginNode(int index, int slotIndex)
 void AudioEngine::rebuildMasterEffectChain(double rate)
 {
     auto chain = std::make_unique<EffectChain>();
+    chain->setWidth(mixChannels_);
     for (const auto& spec : masterChainStructure_)
-        if (auto node = makeSlotNode(spec))
+        if (auto node = makeChainNode(spec))
             chain->add(std::move(node));
     for (size_t i = 0; i < masterChainParams_.size(); ++i)
         chain->applyParams(i, masterChainParams_[i]);
@@ -997,7 +1081,18 @@ void AudioEngine::audioDeviceIOCallbackWithContext(const float* const* inputChan
             varispeed_.reset();
             varispeedActive_ = false;
         }
-        processBlock(output, context);
+
+        // A mix wider than the device has outputs for is rendered whole and
+        // heard folded down to stereo; one it has outputs for plays on them.
+        if (mixChannels_ > numOutputChannels && numSamples <= mixScratch_.getNumSamples())
+        {
+            juce::AudioBuffer<float> mix(mixScratch_.getArrayOfWritePointers(), mixChannels_, numSamples);
+            mix.clear();
+            processBlock(mix, context);
+            foldForDevice(mix, output, numSamples);
+        }
+        else
+            processBlock(output, context);
     }
 
     // A/B against a reference: on what the song made, before monitoring and
@@ -1055,11 +1150,51 @@ void AudioEngine::renderAtSpeed(juce::AudioBuffer<float>& output, double speed, 
 
         processBlock(block, context);
 
-        varispeed_.push(block.getArrayOfReadPointers(), block.getNumChannels(), n);
+        // Played at speed, a wider mix is heard folded down to stereo.
+        if (block.getNumChannels() > 2)
+            foldInPlace(block, n);
+        varispeed_.push(block.getArrayOfReadPointers(), juce::jmin(2, block.getNumChannels()), n);
         need -= n;
     }
 
     varispeed_.pull(output.getArrayOfWritePointers(), output.getNumChannels(), numSamples, speed);
+}
+
+void AudioEngine::foldForDevice(const juce::AudioBuffer<float>& mix, juce::AudioBuffer<float>& device,
+                                int numSamples) const noexcept
+{
+    const int outputs = device.getNumChannels();
+    if (outputs <= 0)
+        return;
+
+    for (int ch = 0; ch < juce::jmin(mix.getNumChannels(), speakers::kMaxMixChannels); ++ch)
+    {
+        const auto gain = foldGains_[(size_t) ch];
+        if (gain.left != 0.0f)
+            device.addFrom(0, 0, mix, ch, 0, numSamples, gain.left);
+        if (gain.right != 0.0f && outputs > 1)
+            device.addFrom(1, 0, mix, ch, 0, numSamples, gain.right);
+    }
+}
+
+void AudioEngine::foldInPlace(juce::AudioBuffer<float>& block, int numSamples) const noexcept
+{
+    const int channels = juce::jmin(block.getNumChannels(), speakers::kMaxMixChannels);
+    if (channels <= 2)
+        return;
+
+    auto* const* data = block.getArrayOfWritePointers();
+    for (int i = 0; i < numSamples; ++i)
+    {
+        float left = 0.0f, right = 0.0f;
+        for (int ch = 0; ch < channels; ++ch)
+        {
+            left  += foldGains_[(size_t) ch].left * data[ch][i];
+            right += foldGains_[(size_t) ch].right * data[ch][i];
+        }
+        data[0][i] = left;
+        data[1][i] = right;
+    }
 }
 
 void AudioEngine::mixInputMonitoring(juce::AudioBuffer<float>& output,
@@ -1182,7 +1317,7 @@ void AudioEngine::processBlock(juce::AudioBuffer<float>& output, const ProcessCo
                 isKey[(size_t) source] = true;
 
     if (silentKey_.getNumSamples() < numSamples)
-        silentKey_.setSize(2, numSamples, false, false, true);
+        silentKey_.setSize(mixChannels_, numSamples, false, false, true);
     silentKey_.clear();
 
     // Each bus starts the block empty; its sources add in before it renders.
@@ -1277,7 +1412,9 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
     const double restoreRate = deviceRate > 0.0 ? deviceRate : sampleRate;
     const double bpm         = transport_.tempoMap().tempo();
 
-    juce::AudioBuffer<float> output(2, 0);
+    // As many channels as the mix has (setMixChannels).
+    const int                channels = mixChannels_;
+    juce::AudioBuffer<float> output(channels, 0);
     if (sampleRate <= 0.0 || bpm <= 0.0 || lengthBeats <= 0.0)
         return output;
 
@@ -1327,7 +1464,7 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
     const int latency = latestTrackLatency() + (options.applyMasterBus ? mastering_.latencySamples() : 0);
     const int rendered = totalSamples > 0 ? totalSamples + latency : 0;
 
-    output.setSize(2, rendered);
+    output.setSize(channels, rendered);
     output.clear();
 
     // Every 16th block rather than every block: at 512 samples that is roughly
@@ -1353,7 +1490,7 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
         context.streamEpoch = streamer_.beginBlock();
         context.offline     = true;
 
-        juce::AudioBuffer<float> view(output.getArrayOfWritePointers(), 2, pos, n);
+        juce::AudioBuffer<float> view(output.getArrayOfWritePointers(), channels, pos, n);
         processBlock(view, context, options.soloTrack, options.applyMasterBus);
 
         if (options.onProgress != nullptr && blockIndex % kBlocksPerProgressReport == 0)
@@ -1384,11 +1521,11 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
     deviceManager_.addAudioCallback(this);
 
     if (cancelled || totalSamples <= 0)
-        output.setSize(2, 0); // see OfflineRenderOptions::onProgress
+        output.setSize(channels, 0); // see OfflineRenderOptions::onProgress
     else if (latency > 0)
     {
-        juce::AudioBuffer<float> aligned(2, totalSamples);
-        for (int ch = 0; ch < 2; ++ch)
+        juce::AudioBuffer<float> aligned(channels, totalSamples);
+        for (int ch = 0; ch < channels; ++ch)
             aligned.copyFrom(ch, 0, output, ch, latency, totalSamples);
         return aligned;
     }
@@ -1417,11 +1554,14 @@ void AudioEngine::prepareAll(double sampleRate, int blockSize)
     currentBlockSize_ = blockSize;
 
     // Room for a device that hands over up to twice the block it promised.
-    varispeedScratch_.setSize(2, juce::jmax(1, blockSize));
+    varispeedScratch_.setSize(mixChannels_, juce::jmax(1, blockSize));
     varispeed_.prepare(2, juce::jmax(1, blockSize) * 2, juce::jmax(1, blockSize));
 
+    // Every track and bus as wide as the mix, and the mix itself, for a
+    // device too narrow for it, as long as any block a device hands over.
     for (auto& track : tracks_)
-        track.prepare(sampleRate, blockSize);
+        track.prepare(sampleRate, blockSize, mixChannels_, meterSides_);
+    mixScratch_.setSize(mixChannels_ > 2 ? mixChannels_ : 0, mixChannels_ > 2 ? juce::jmax(8192, blockSize * 2) : 0);
 
     // A chain must be prepared for the rate it will actually run at, and one
     // submitted before the device started (or before a rate change) was
@@ -1436,11 +1576,11 @@ void AudioEngine::prepareAll(double sampleRate, int blockSize)
         entry.chain->prepare(sampleRate, blockSize);
 
     filePlayer_.prepare(sampleRate, blockSize);
-    silentKey_.setSize(2, juce::jmax(1, blockSize));
+    silentKey_.setSize(mixChannels_, juce::jmax(1, blockSize));
     silentKey_.clear();
     audition_.prepare(sampleRate);
     rebuildMasterEffectChain(sampleRate);
-    mastering_.prepare(sampleRate, blockSize);
+    mastering_.prepare(sampleRate, blockSize, mixChannels_);
     master_.prepare(sampleRate, blockSize);
 
     recorder_.prepare(sampleRate, recorder_.format().channels);

@@ -796,11 +796,24 @@ void MainComponent::showTrackSettingsMenu(int trackIndex)
                        true, track.editGroup == g);
     }
 
+    // Which speakers of a surround mix its mono and stereo audio is on.
+    // Greyed in a stereo mix, where it's always the front pair.
+    juce::PopupMenu speakers;
+    const bool      surround = song.mixChannels > 2;
+    const auto      mix      = engine::speakers::defaultLayout(song.mixChannels);
+    for (int s = 0; s < engine::kNumTrackSpeakers; ++s)
+    {
+        const auto choice = (engine::TrackSpeakers) s;
+        speakers.addItem(kFirstSpeakersMenuId + s, engine::displayNameFor(choice),
+                         surround && engine::mixHasSpeakers(mix, choice), track.speakers == s);
+    }
+
     juce::PopupMenu menu;
     menu.addSectionHeader(track.name.empty() ? ("Track " + juce::String(trackIndex + 1))
                                              : juce::String(track.name));
     menu.addSubMenu("Colour", colours);
     menu.addSubMenu("Edit Group", groups);
+    menu.addSubMenu(surround ? "Speakers" : "Speakers (in a surround mix)", speakers);
     if (model::folderedit::parentIndexOf(song, trackIndex) >= 0)
         menu.addItem(kOutdentTrackMenuId, "Take Out of Folder");
     else
@@ -848,6 +861,12 @@ void MainComponent::showTrackSettingsMenu(int trackIndex)
         if (const int group = result - kFirstEditGroupMenuId; group >= 0 && group <= model::kEditGroupCount)
         {
             self->setTrackEditGroup(trackIndex, group);
+            return;
+        }
+
+        if (const int choice = result - kFirstSpeakersMenuId; choice >= 0 && choice < engine::kNumTrackSpeakers)
+        {
+            self->setTrackSpeakers(trackIndex, choice);
             return;
         }
 
@@ -1262,6 +1281,38 @@ void MainComponent::setTrackEditGroup(int trackIndex, int group)
 /** Colour is document state, so it's an undoable edit rather than a live
     tweak — unlike mute, which is a performance control you flip while
     listening and would not want filling the undo stack. */
+/** Puts track @p trackIndex's mono and stereo audio on @p speakers (an
+    engine::TrackSpeakers) in a surround mix. */
+void MainComponent::setTrackSpeakers(int trackIndex, int speakers)
+{
+    const auto& song = history_.current();
+    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size() || song.tracks[(size_t) trackIndex].speakers == speakers)
+        return;
+
+    const int trackId = song.tracks[(size_t) trackIndex].id;
+    history_.edit("Track speakers", [trackId, speakers](model::Song& s)
+    {
+        if (auto* track = model::findTrack(s, trackId))
+            track->speakers = speakers;
+    });
+    refreshAfterArrangementEdit();
+    showStatus("Speakers: " + engine::displayNameFor(engine::trackSpeakersFrom(speakers)));
+}
+
+/** Makes the Multitrack mix @p channels channels wide (Edit > Mix Format):
+    every track, bus and the master, and what it exports. */
+void MainComponent::setMixChannels(int channels)
+{
+    channels = engine::speakers::mixChannelsFrom(channels);
+    if (history_.current().mixChannels == channels)
+        return;
+
+    history_.edit("Mix format", [channels](model::Song& s) { s.mixChannels = channels; });
+    refreshAfterArrangementEdit();
+    showStatus("Mix format: " + engine::speakers::mixFormatName(channels)
+               + (channels > 2 ? " - a track's settings menu puts it on its speakers" : juce::String()));
+}
+
 void MainComponent::setTrackColour(int trackIndex, unsigned int argb)
 {
     const auto& song = history_.current();
@@ -1739,9 +1790,14 @@ void MainComponent::syncEngineTracks()
     const auto& song = history_.current();
     const int   n    = juce::jmin((int) song.tracks.size(), engine_.maxTracks());
 
+    // The mix's width first: every clip below is routed into it. Only a
+    // change does anything (it prepares the engine again).
+    engine_.setMixChannels(song.mixChannels);
+
     for (int i = 0; i < n; ++i)
     {
         const auto& track = song.tracks[(size_t) i];
+        engine_.setTrackSpeakers(i, engine::trackSpeakersFrom(track.speakers));
 
         // Clips -> the track's own audio-clip player. Each clip becomes one
         // AudioClipSlot, gated to its own [startBeats, startBeats+lengthBeats)

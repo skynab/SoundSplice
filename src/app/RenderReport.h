@@ -7,6 +7,7 @@
 
 #include "engine/AmplitudeAnalysis.h"
 #include "engine/Loudness.h"
+#include "engine/SpeakerLayout.h"
 
 namespace soundsplice::app::renderreport
 {
@@ -46,15 +47,23 @@ inline Report analyse(const juce::AudioBuffer<float>& audio, double sampleRate)
     if (frames == 0 || audio.getNumChannels() == 0)
         return report;
 
+    // A surround mix on every channel, with BS.1770's weights (as
+    // engine::exportloudness::measure has it); one or two as stereo.
+    const int             channels = audio.getNumChannels();
+    const bool            surround = channels > 2;
     engine::LoudnessMeter meter;
-    meter.prepare(sampleRate, 2);
-    const int last = audio.getNumChannels() - 1;
+    meter.prepare(sampleRate, surround ? channels : 2);
+    if (surround)
+        meter.setChannelWeights(engine::speakers::loudnessWeights(engine::speakers::defaultLayout(channels)));
+    const int last = channels - 1;
     const int step = (int) std::lround(sampleRate); // a point a second
+    std::vector<const float*> from((size_t) juce::jmax(2, channels));
     for (int at = 0; at < frames; at += step)
     {
-        const int    n = juce::jmin(step, frames - at);
-        const float* both[2] { audio.getReadPointer(0, at), audio.getReadPointer(juce::jmin(1, last), at) };
-        meter.process(both, 2, n);
+        const int n = juce::jmin(step, frames - at);
+        for (int ch = 0; ch < (int) from.size(); ++ch)
+            from[(size_t) ch] = audio.getReadPointer(juce::jmin(ch, last), at);
+        meter.process(from.data(), surround ? channels : 2, n);
         report.shortTerm.emplace_back((at + n) / sampleRate, meter.shortTermLufs());
     }
     report.loudness = engine::LoudnessReport::of(meter, report.seconds);

@@ -9,6 +9,7 @@
 #include "engine/AudioFormats.h"
 #include "engine/Dither.h"
 #include "engine/Mp3Encoder.h"
+#include "engine/SpeakerLayout.h"
 
 namespace soundsplice::engine
 {
@@ -129,7 +130,48 @@ struct ExportOptions
     /** Tags and chapters, in whichever form the format has (ExportTags.h).
         Empty writes none. */
     ExportTags   tags;
+
+    /** The speakers a buffer of more than two channels is for: a surround
+        mix's, or a file's own. Empty means speakers::defaultLayout's for
+        that many, which is what every Multitrack mix format is. */
+    juce::AudioChannelSet channelLayout;
 };
+
+/** Whether @p format can hold @p channels channels as they are: the PCM
+    formats, FLAC (up to eight, in the WAV order a mix is in) and WavPack
+    can; MP3, Opus, Vorbis and M4A are written in stereo here, so a wider
+    mix is folded down for them (channelsForExport). */
+inline bool keepsChannels (ExportFormat format, int channels)
+{
+    if (channels <= 2)
+        return true;
+
+    switch (format)
+    {
+        case ExportFormat::Wav:
+        case ExportFormat::Aiff:
+        case ExportFormat::Wave64:
+        case ExportFormat::Bw64:
+        case ExportFormat::WavPack:  return true;
+        case ExportFormat::Flac:     return channels <= 8;
+        case ExportFormat::OggVorbis:
+        case ExportFormat::Mp3:
+        case ExportFormat::Opus:
+        case ExportFormat::M4a:      return false;
+    }
+    return false;
+}
+
+/** @p buffer as @p options's format will hold it: as it is, or a mix of
+    more than two channels folded down to stereo (ITU-R BS.775) for a
+    format that can't keep them. Called before loudness is measured, so
+    what's measured is what's written. */
+inline juce::AudioBuffer<float> channelsForExport (const juce::AudioBuffer<float>& buffer, const ExportOptions& options)
+{
+    if (keepsChannels (options.format, buffer.getNumChannels()))
+        return buffer;
+    return speakers::foldToStereo (buffer, options.channelLayout);
+}
 
 /** The file extension, without the dot. BW64 shares WAV's: BS.2088 names
     its files .wav, and that's what the tools that read them look for. */
@@ -397,6 +439,11 @@ inline bool writeAudioFile (const juce::File& file,
     if (buffer.getNumSamples() <= 0 || buffer.getNumChannels() <= 0)
         return false;
 
+    // A mix wider than the format holds, folded down here if the caller
+    // hasn't already (channelsForExport).
+    if (! keepsChannels (options.format, buffer.getNumChannels()))
+        return writeAudioFile (file, speakers::foldToStereo (buffer, options.channelLayout), options);
+
     if (options.format == ExportFormat::M4a)
     {
         // The system's writer can't tag, so the tags go in afterwards.
@@ -415,7 +462,8 @@ inline bool writeAudioFile (const juce::File& file,
         static constexpr int kOpusKbps[] { 64, 96, 128, 160, 192, 256 };
         const bool ok = options.format == ExportFormat::WavPack
                           ? audioformats::writeWavPack (file, buffer, options.sampleRate, options.bitsPerSample,
-                                                        options.qualityIndex, options.dither, options.tags, options.noiseShaping)
+                                                        options.qualityIndex, options.dither, options.tags, options.noiseShaping,
+                                                        options.channelLayout)
                           : audioformats::writeOpus (file, buffer, options.sampleRate,
                                                      kOpusKbps[juce::jlimit (0, 5, options.qualityIndex)], options.tags);
         if (! ok)
@@ -440,14 +488,27 @@ inline bool writeAudioFile (const juce::File& file,
 
     // BW64 is a WAV until it's written, so it takes WAV's tags: BWF, iXML
     // and INFO. Wave64 takes none.
+    // More than two channels are said to be for their speakers, where the
+    // format can say: given only a count, JUCE's WAV writer would choose
+    // speakers of its own (its 7.1 isn't the one a WAV holds). Numbered
+    // channels are marked so after the write (markDiscreteChannels).
+    const int  channels   = buffer.getNumChannels();
+    const auto layout     = speakers::layoutFor (options.channelLayout, channels);
+    const bool sayLayout  = channels > 2 && format->isChannelLayoutSupported (layout);
+    const bool markNumbered = sayLayout && layout.isDiscreteLayout()
+                           && (options.format == ExportFormat::Wav || options.format == ExportFormat::Bw64);
+
     auto writerOptions = juce::AudioFormatWriterOptions{}
                              .withSampleRate (options.sampleRate)
-                             .withNumChannels (buffer.getNumChannels())
+                             .withNumChannels (channels)
                              .withQualityOptionIndex (options.qualityIndex)
                              .withMetadataValues (tags::writerMetadata (options.tags,
                                                                         options.format == ExportFormat::Wav
                                                                             || options.format == ExportFormat::Bw64,
                                                                         options.format == ExportFormat::OggVorbis));
+
+    if (sayLayout)
+        writerOptions = writerOptions.withChannelLayout (layout);
 
     if (usesBitDepth (options.format))
     {
@@ -491,6 +552,9 @@ inline bool writeAudioFile (const juce::File& file,
     // the stream in its destructor, and for the compressed formats that is
     // where a meaningful part of the data gets written.
     writer.reset();
+
+    if (ok && markNumbered)
+        audioformats::markDiscreteChannels (file);
 
     // BW64: the WAV just written, its header made BW64's in place.
     const bool made = ok && (options.format != ExportFormat::Bw64 || audioformats::convertToBw64 (file));

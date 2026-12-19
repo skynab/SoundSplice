@@ -401,6 +401,25 @@ public:
     void setTrackGainDb(int index, float gainDb);
     void setTrackPan(int index, float pan);
 
+    /** How many channels the Multitrack mix has (model::Song::mixChannels):
+        2 for stereo, up to 8 for 7.1, the speakers speakers::defaultLayout
+        gives that many. Every track, bus and the master renders that wide,
+        and renderOffline returns that many channels; the device hears the
+        mix folded down to stereo (ITU-R BS.775) unless it has as many
+        outputs. Changing it suspends the device for a moment and prepares
+        everything again, and drops the clips' effect chains: every track's
+        clips have to be submitted again after it (setTrackAudioClips), for
+        their routes into the new mix as well. Message thread. */
+    void setMixChannels(int channels);
+    int  mixChannels() const noexcept { return mixChannels_; }
+    const juce::AudioChannelSet& mixLayout() const noexcept { return mixLayout_; }
+
+    /** Which speakers track @p index's mono and stereo clips play on in a
+        mix wider than stereo (model::Track::speakers), and so which pair its
+        pan moves it between. Reaches its clips at their next submission
+        (setTrackAudioClips). Message thread. */
+    void setTrackSpeakers(int index, TrackSpeakers speakers);
+
     /** One send from a track to a bus (engine/MixRouting.h), by indices. */
     struct SendSpec
     {
@@ -814,6 +833,40 @@ private:
     /** Renders the song at playSpeed_ into @p output, through varispeed_.
         Audio thread. */
     void renderAtSpeed(juce::AudioBuffer<float>& output, double speed, int numSamples) noexcept;
+
+    // The mix's width and speakers (see setMixChannels). Changed only with
+    // the device callback removed, so the audio thread reads them plainly.
+    int                   mixChannels_ = 2;
+    juce::AudioChannelSet mixLayout_   = juce::AudioChannelSet::stereo();
+
+    // What the mix is worked out into for it: the groups a built-in effect
+    // runs on (speakers::channelGroups), how each channel folds down to a
+    // stereo device, and which meter bar it shows on.
+    std::vector<std::pair<int, int>>                            mixGroups_ { { 0, 2 } };
+    std::array<speakers::StereoGain, speakers::kMaxMixChannels> foldGains_ {};
+    std::array<std::uint8_t, speakers::kMaxMixChannels>         meterSides_ { 1, 2, 3, 3, 3, 3, 3, 3 };
+
+    // Where a mix wider than the device is rendered before it's folded
+    // down: sized in prepareAll, generously, since a device may hand over
+    // more than the block it promised.
+    juce::AudioBuffer<float> mixScratch_;
+
+    std::array<TrackSpeakers, kMaxTracks> trackSpeakers_ {};
+
+    /** Sets track @p index's pan pair from its speakers in this mix. */
+    void updatePanPair(int index) noexcept;
+
+    /** Adds @p mix folded down (foldGains_) into @p device's first two
+        channels. Audio thread. */
+    void foldForDevice(const juce::AudioBuffer<float>& mix, juce::AudioBuffer<float>& device,
+                       int numSamples) const noexcept;
+
+    /** Folds @p block down into its own first two channels. Audio thread. */
+    void foldInPlace(juce::AudioBuffer<float>& block, int numSamples) const noexcept;
+
+    /** makeSlotNode for a chain in this mix: a built-in made wide
+        (WideNode) for a mix of more than one channel group. */
+    std::unique_ptr<EffectProcessor> makeChainNode(const EffectSlotSpec& spec);
 
     juce::String loadedClipName_;
     double       loadedClipSeconds_ = 0.0;

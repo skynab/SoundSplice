@@ -49,7 +49,11 @@ namespace soundsplice::engine
 class MasteringProcessor
 {
 public:
-    void prepare(double sampleRate, int blockSize)
+    /** For a mix of @p channels channels. The tone stages - EQ, exciter,
+        width, reverb - work on the first two, the front pair, as a stereo
+        master's; the maximizer on every channel, together, so its ceiling
+        holds for a centre and surrounds as well. */
+    void prepare(double sampleRate, int blockSize, int channels = 2)
     {
         sampleRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
 
@@ -67,7 +71,7 @@ public:
         exciter_.prepare(sampleRate_);
         reverb_.prepare(sampleRate_, blockSize);
         reverb_.setEnabled(true); // gated by reverbAmount rather than by an enable flag
-        maximizer_.prepare(sampleRate_, 2);
+        maximizer_.prepare(sampleRate_, juce::jlimit(1, Maximizer::kMaxChannels, channels));
     }
 
     void setEnabled(bool on)          { enabled_.store(on, std::memory_order_relaxed); }
@@ -149,6 +153,7 @@ public:
 
         const int numSamples  = buffer.getNumSamples();
         const int numChannels = juce::jmin(buffer.getNumChannels(), 2);
+        const int limited     = juce::jmin(buffer.getNumChannels(), Maximizer::kMaxChannels);
         if (numChannels <= 0)
             return;
 
@@ -185,20 +190,21 @@ public:
         {
             reverb_.setMix(reverbAmount);
             reverb_.setRoomSize(reverbRoom_.load(std::memory_order_relaxed));
-            reverb_.process(buffer);
+            juce::AudioBuffer<float> front(buffer.getArrayOfWritePointers(), numChannels, numSamples);
+            reverb_.process(front);
         }
 
         // Limiter last: nothing after it may add level, or the ceiling it
         // just guaranteed stops being a guarantee.
-        std::array<float, 2> frame {};
+        std::array<float, Maximizer::kMaxChannels> frame {};
         for (int n = 0; n < numSamples; ++n)
         {
-            for (int ch = 0; ch < numChannels; ++ch)
+            for (int ch = 0; ch < limited; ++ch)
                 frame[(size_t) ch] = buffer.getWritePointer(ch)[n];
 
-            maximizer_.processFrame(frame.data(), numChannels);
+            maximizer_.processFrame(frame.data(), limited);
 
-            for (int ch = 0; ch < numChannels; ++ch)
+            for (int ch = 0; ch < limited; ++ch)
                 buffer.getWritePointer(ch)[n] = frame[(size_t) ch];
         }
 
