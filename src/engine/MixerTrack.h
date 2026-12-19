@@ -103,6 +103,7 @@ struct MixerTrack
     std::atomic<float>       panAngle       { 0.0f };
     std::atomic<float>       panWidth       { 60.0f };
     std::atomic<float>       panLfe         { 0.0f };
+    std::atomic<float>       panElevation   { 0.0f }; // degrees up, in an ambisonic mix: it has height
 
     // Routing (engine/MixRouting.h), set from the message thread: whether
     // this is a bus, which track its output feeds (-1: the master), and its
@@ -131,6 +132,7 @@ struct MixerTrack
     std::array<std::uint8_t, speakers::kMaxMixChannels> meterSides_ { 1, 2, 3, 3, 3, 3, 3, 3 };
     std::array<float, speakers::kMaxMixChannels>        ringAngles_ = speakers::ringAngles(juce::AudioChannelSet::stereo());
     int                                                 lfeChannel_ = -1;
+    int                                                 ambisonicOrder_ = 0; // an ambisonic mix's, or 0
 
     /** What a track needs to know of the mix it renders into: how many
         channels, which meter bar each shows on, where each speaker is around
@@ -141,14 +143,16 @@ struct MixerTrack
         std::array<std::uint8_t, speakers::kMaxMixChannels> sides { 1, 2, 3, 3, 3, 3, 3, 3 };
         std::array<float, speakers::kMaxMixChannels>        angles = speakers::ringAngles(juce::AudioChannelSet::stereo());
         int                                                 lfe = -1;
+        int                                                 ambisonicOrder = 0;
 
         static MixShape of(const juce::AudioChannelSet& layout)
         {
             MixShape shape;
-            shape.channels = juce::jlimit(1, speakers::kMaxMixChannels, layout.size());
-            shape.sides    = speakers::meterSides(layout);
-            shape.angles   = speakers::ringAngles(layout);
-            shape.lfe      = layout.getChannelIndexForType(juce::AudioChannelSet::LFE);
+            shape.channels       = juce::jlimit(1, speakers::kMaxMixChannels, layout.size());
+            shape.sides          = speakers::meterSides(layout);
+            shape.angles         = speakers::ringAngles(layout);
+            shape.lfe            = layout.getChannelIndexForType(juce::AudioChannelSet::LFE);
+            shape.ambisonicOrder = juce::jmax(0, layout.getAmbisonicOrder());
             return shape;
         }
     };
@@ -222,6 +226,7 @@ struct MixerTrack
         meterSides_ = mix.sides;
         ringAngles_ = mix.angles;
         lfeChannel_ = mix.lfe;
+        ambisonicOrder_ = mix.ambisonicOrder;
 
         audioPlayer.prepare(sampleRate, blockSize);
         scratch.setSize(channels_, juce::jmax(1, blockSize));
@@ -298,17 +303,27 @@ private:
         front pair (60 degrees), a stereo source's two channels are turned
         down towards half, so that at no width at all they're (L + R) / 2 at
         one point rather than both at full on it. */
-    void pannerGains(float angle, float width, bool mono, float lfe, Panning& gains) const noexcept
+    void pannerGains(float angle, float width, bool mono, float lfe, float elevation, Panning& gains) const noexcept
     {
+        // On speakers, between the two either side; in ambisonics, encoded
+        // at that direction, height and all.
+        const auto place = [this, elevation](float at, std::array<float, speakers::kMaxMixChannels>& into)
+        {
+            if (ambisonicOrder_ > 0)
+                speakers::ambisonicGains(ambisonicOrder_, at, elevation, into);
+            else
+                speakers::panGains(ringAngles_, channels_, at, into);
+        };
+
         if (mono)
         {
-            speakers::panGains(ringAngles_, channels_, angle, gains[0]);
+            place(angle, gains[0]);
             gains[1].fill(0.0f);
         }
         else
         {
-            speakers::panGains(ringAngles_, channels_, angle - 0.5f * width, gains[0]);
-            speakers::panGains(ringAngles_, channels_, angle + 0.5f * width, gains[1]);
+            place(angle - 0.5f * width, gains[0]);
+            place(angle + 0.5f * width, gains[1]);
             const float narrowed = width >= 60.0f ? 1.0f : 0.5f + 0.5f * width / 60.0f;
             for (auto& source : gains)
                 for (auto& gain : source)
@@ -334,11 +349,12 @@ private:
         const float width  = juce::jlimit(0.0f, 180.0f, panWidth.load(std::memory_order_relaxed));
         const float lfe    = juce::jlimit(0.0f, 1.0f, panLfe.load(std::memory_order_relaxed));
         const float angle  = panAngle.load(std::memory_order_relaxed);
+        const float height = juce::jlimit(-90.0f, 90.0f, panElevation.load(std::memory_order_relaxed));
         const auto* curve  = automationAngle();
 
         Panning from {}, to_ {};
-        pannerGains(curve != nullptr ? curve->valueAt(beatAtStart, angle) : angle, width, mono, lfe, from);
-        pannerGains(curve != nullptr ? curve->valueAt(beatAtEnd, angle) : angle, width, mono, lfe, to_);
+        pannerGains(curve != nullptr ? curve->valueAt(beatAtStart, angle) : angle, width, mono, lfe, height, from);
+        pannerGains(curve != nullptr ? curve->valueAt(beatAtEnd, angle) : angle, width, mono, lfe, height, to_);
 
         const int sources = juce::jmin(mono ? 1 : 2, scratch.getNumChannels());
         const auto addPanned = [&](juce::AudioBuffer<float>& target, float startGain, float endGain)

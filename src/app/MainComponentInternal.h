@@ -78,8 +78,10 @@ inline constexpr int kFirstTemplateMenuId       = 0x0E00;
 inline constexpr int kFirstUserTemplateMenuId   = 0x0E10;
 inline constexpr int kShowTemplatesMenuId       = 0x0EFF;
 
-// Edit > Mix Format: one item per mix format (engine::speakers::mixChannelCounts).
+// Edit > Mix Format: one item per mix format (engine::speakers::mixChannelCounts),
+// then the ambisonic orders, from kFirstAmbisonicMenuId + 1.
 inline constexpr int kFirstMixFormatMenuId      = 0x0F00;
+inline constexpr int kFirstAmbisonicMenuId      = 0x0F10;
 inline constexpr int kSaveTrackFavoriteMenuId   = 0x1FFF;
 
 /** Colour entries in the per-track gear menu, clear of that menu's own
@@ -87,6 +89,16 @@ inline constexpr int kSaveTrackFavoriteMenuId   = 0x1FFF;
 inline constexpr int kFirstColourMenuId = 200;
 inline constexpr int kFirstEditGroupMenuId = 300; // None, then each group
 inline constexpr int kFirstSpeakersMenuId  = 400; // each engine::TrackSpeakers
+
+/** The Multitrack mix's channels and what they're for: a mix format's
+    speakers, or ambisonics (model::Song::mixAmbisonicOrder). */
+inline juce::AudioChannelSet mixLayoutOf(const model::Song& song)
+{
+    return engine::speakers::mixLayoutFor(song.mixChannels, song.mixAmbisonicOrder);
+}
+
+/** Whether the mix is wider than stereo: surround or ambisonic. */
+inline bool isSurroundMix(const model::Song& song) { return mixLayoutOf(song).size() > 2; }
 inline constexpr int kIndentTrackMenuId    = 3;
 inline constexpr int kOutdentTrackMenuId   = 4;
 inline constexpr int kSurroundPannerMenuId = 5;

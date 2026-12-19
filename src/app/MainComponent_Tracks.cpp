@@ -799,8 +799,8 @@ void MainComponent::showTrackSettingsMenu(int trackIndex)
     // Which speakers of a surround mix its mono and stereo audio is on.
     // Greyed in a stereo mix, where it's always the front pair.
     juce::PopupMenu speakers;
-    const bool      surround = song.mixChannels > 2;
-    const auto      mix      = engine::speakers::defaultLayout(song.mixChannels);
+    const bool      surround = isSurroundMix(song);
+    const auto      mix      = mixLayoutOf(song);
     for (int s = 0; s < engine::kNumTrackSpeakers; ++s)
     {
         const auto choice = (engine::TrackSpeakers) s;
@@ -1310,7 +1310,7 @@ namespace
 {
     SurroundPanner::Position surroundPanOf(const model::Track& track)
     {
-        return { track.surroundAngle, track.surroundWidth, track.surroundLfe };
+        return { track.surroundAngle, track.surroundWidth, track.surroundLfe, track.surroundElevation };
     }
 
     void writeSurroundPan(model::Song& song, int trackId, const SurroundPanner::Position& position)
@@ -1320,6 +1320,7 @@ namespace
             track->surroundAngle = position.angle;
             track->surroundWidth = position.width;
             track->surroundLfe   = position.lfe;
+            track->surroundElevation = position.elevation;
         }
     }
 
@@ -1337,15 +1338,14 @@ namespace
 void MainComponent::showSurroundPanner(int trackIndex)
 {
     const auto& song = history_.current();
-    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size() || song.mixChannels <= 2)
+    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size() || ! isSurroundMix(song))
         return;
 
     if (song.tracks[(size_t) trackIndex].speakers != (int) engine::TrackSpeakers::Panned)
         setTrackSpeakers(trackIndex, (int) engine::TrackSpeakers::Panned);
 
     const auto& track  = history_.current().tracks[(size_t) trackIndex];
-    auto        panner = std::make_unique<SurroundPanner>(engine::speakers::defaultLayout(history_.current().mixChannels),
-                                                          surroundPanOf(track));
+    auto        panner = std::make_unique<SurroundPanner>(mixLayoutOf(history_.current()), surroundPanOf(track));
 
     juce::Component::SafePointer<MainComponent> self(this);
     const int                                   trackId = track.id;
@@ -1382,7 +1382,7 @@ void MainComponent::moveSurroundPan(int trackId, SurroundPanner::Position positi
     else if (surroundPanOf(history_.current().tracks[(size_t) index]) != position)
         history_.edit("Surround pan", [trackId, position](model::Song& s) { writeSurroundPan(s, trackId, position); });
 
-    engine_.setTrackSurroundPan(index, position.angle, position.width, position.lfe);
+    engine_.setTrackSurroundPan(index, position.angle, position.width, position.lfe, position.elevation);
     automationControlMoved(LaneKey::trackParam(index, model::TrackParam::SurroundAngle), position.angle, false);
 }
 
@@ -1404,13 +1404,32 @@ void MainComponent::endSurroundPanDrag(int trackId)
 void MainComponent::setMixChannels(int channels)
 {
     channels = engine::speakers::mixChannelsFrom(channels);
-    if (history_.current().mixChannels == channels)
+    if (history_.current().mixChannels == channels && history_.current().mixAmbisonicOrder == 0)
         return;
 
-    history_.edit("Mix format", [channels](model::Song& s) { s.mixChannels = channels; });
+    history_.edit("Mix format", [channels](model::Song& s)
+    {
+        s.mixChannels       = channels;
+        s.mixAmbisonicOrder = 0;
+    });
     refreshAfterArrangementEdit();
     showStatus("Mix format: " + engine::speakers::mixFormatName(channels)
                + (channels > 2 ? " - a track's settings menu puts it on its speakers" : juce::String()));
+}
+
+/** Makes the Multitrack mix ambisonic, of @p order 1 to 3 (Edit > Mix
+    Format): AmbiX, every track encoded at its speakers or where its panner
+    puts it, heard decoded to stereo. */
+void MainComponent::setMixAmbisonic(int order)
+{
+    order = juce::jlimit(1, engine::speakers::kMaxAmbisonicOrder, order);
+    if (history_.current().mixAmbisonicOrder == order)
+        return;
+
+    history_.edit("Mix format", [order](model::Song& s) { s.mixAmbisonicOrder = order; });
+    refreshAfterArrangementEdit();
+    showStatus("Mix format: " + engine::speakers::ambisonicFormatName(order)
+               + " - a track's Surround Panner puts it anywhere, above and below too");
 }
 
 void MainComponent::setTrackColour(int trackIndex, unsigned int argb)
@@ -1893,7 +1912,7 @@ void MainComponent::syncEngineTracks()
     // The mix's width first: every clip below is routed into it. Only a
     // change does anything (it prepares the engine again, every effect
     // chain built anew - so no plugin editor may stay open on one).
-    if (engine_.setMixChannels(song.mixChannels))
+    if (engine_.setMixLayout(mixLayoutOf(song)))
         closePluginEditors();
 
     for (int i = 0; i < n; ++i)
@@ -1901,7 +1920,7 @@ void MainComponent::syncEngineTracks()
         const auto& track = song.tracks[(size_t) i];
         if (engine_.setTrackSpeakers(i, engine::trackSpeakersFrom(track.speakers)))
             closePluginEditors();
-        engine_.setTrackSurroundPan(i, track.surroundAngle, track.surroundWidth, track.surroundLfe);
+        engine_.setTrackSurroundPan(i, track.surroundAngle, track.surroundWidth, track.surroundLfe, track.surroundElevation);
 
         // Clips -> the track's own audio-clip player. Each clip becomes one
         // AudioClipSlot, gated to its own [startBeats, startBeats+lengthBeats)
@@ -2006,7 +2025,7 @@ void MainComponent::refreshAutomationPaneForSelected()
     auto targets = AutomationPane::trackTargets();
 
     // A track panned around a surround mix: where it is, too.
-    if (history_.current().mixChannels > 2 && track.speakers == (int) engine::TrackSpeakers::Panned)
+    if (isSurroundMix(history_.current()) && track.speakers == (int) engine::TrackSpeakers::Panned)
         targets.push_back({ AutomationTarget::track(model::TrackParam::SurroundAngle), "Surround angle", {},
                             automationRangeFor(model::TrackParam::SurroundAngle) });
     for (size_t s = 0; s < track.effectChain.size(); ++s)

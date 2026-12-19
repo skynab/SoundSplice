@@ -37,7 +37,7 @@ struct Report
 };
 
 /** Measures @p audio for a report. */
-inline Report analyse(const juce::AudioBuffer<float>& audio, double sampleRate)
+inline Report analyse(const juce::AudioBuffer<float>& audio, double sampleRate, const juce::AudioChannelSet& layout = {})
 {
     Report report;
     report.sampleRate = sampleRate;
@@ -54,7 +54,7 @@ inline Report analyse(const juce::AudioBuffer<float>& audio, double sampleRate)
     engine::LoudnessMeter meter;
     meter.prepare(sampleRate, surround ? channels : 2);
     if (surround)
-        meter.setChannelWeights(engine::speakers::loudnessWeights(engine::speakers::defaultLayout(channels)));
+        meter.setChannelWeights(engine::speakers::loudnessWeights(engine::speakers::layoutFor(layout, channels)));
     const int last = channels - 1;
     const int step = (int) std::lround(sampleRate); // a point a second
     std::vector<const float*> from((size_t) juce::jmax(2, channels));

@@ -140,8 +140,9 @@ public:
         writeIndex_ = (writeIndex_ + 1) % size;
     }
 
-    /** The most channels one maximizer limits together: a 7.1 mix's. */
-    static constexpr int   kMaxChannels = 8;
+    /** The most channels one maximizer limits together: a third-order
+        ambisonic mix's. */
+    static constexpr int   kMaxChannels = 16;
 
 private:
     /** Short enough that the latency is inaudible in practice, long enough to

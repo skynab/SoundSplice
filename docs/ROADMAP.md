@@ -418,9 +418,15 @@ voice, podcast and restoration work:
     its fader between the two speakers either side at constant power (BS.775's and BS.2051's speaker
     angles), a stereo one's channels as far apart as its Width, some of it to the LFE if asked; its effects
     run on the source, and its angle can be automated (`app/SurroundPanner.h`, `MixerTrack::renderPanned`).
-    ⬜ Tracks of their own channel count, as REAPER has them · ⬜ ambisonics
-    (AmbiX) and BW64's ADM metadata · ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no
-    say in it)
+    ✅ **Ambisonic mixes**: Edit > Mix Format has first-, second- and third-order ambisonics (AmbiX: ACN order,
+    SN3D; `model::Song::mixAmbisonicOrder`). Every clip is encoded at where it's for - a track's speakers, a
+    5.1 bed's speakers, an AmbiX file in place - and a panned track wherever its panner puts it, with a Height
+    there (`speakers::ambisonicGains`); the device hears it as two cardioids, left and right, and it exports
+    as AmbiX, decoded to stereo for a format of two. Loudness reads W; the mastering rack keeps only its
+    limiter, the rest would bend the sound field; effects run on each channel alone, a plugin on W and Y.
+    ⬜ An AmbiX file marked as one in the Waveform editor (lanes W Y Z X, heard decoded), and a binaural
+    decode to listen by · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ BW64's ADM metadata ·
+    ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no say in it)
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane

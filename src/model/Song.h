@@ -94,6 +94,11 @@ struct Song
     // master mixes that wide, and the mix exports that many channels.
     int         mixChannels = 2;
 
+    // Or an ambisonic mix, of this order (1 to 3: 4, 9 or 16 channels, in
+    // AmbiX's ACN order and SN3D), every track encoded at a direction; 0
+    // for a mix of speakers, mixChannels'.
+    int         mixAmbisonicOrder = 0;
+
     bool operator==(const Song&) const = default;
 };
 

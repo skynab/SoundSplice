@@ -59,10 +59,11 @@ struct MainComponentTestAccess
     static void setMixChannels(MainComponent& m, int channels)          { m.setMixChannels(channels); }
     static void setTrackSpeakers(MainComponent& m, int track, int speakers) { m.setTrackSpeakers(track, speakers); }
     /** The surround panner moved, as a value typed into it does: one edit. */
-    static void setSurroundPan(MainComponent& m, int track, float angle, float width, float lfe)
+    static void setSurroundPan(MainComponent& m, int track, float angle, float width, float lfe, float elevation = 0.0f)
     {
-        m.moveSurroundPan(m.history_.current().tracks[(size_t) track].id, { angle, width, lfe });
+        m.moveSurroundPan(m.history_.current().tracks[(size_t) track].id, { angle, width, lfe, elevation });
     }
+    static void setMixAmbisonic(MainComponent& m, int order) { m.setMixAmbisonic(order); }
     static void setProjectFile(MainComponent& m, const juce::File& f) { m.projectFile_ = f; }
     static void syncEngine(MainComponent& m)                     { m.syncEngineTracks(); }
     static double songEndBeats(MainComponent& m)                 { return m.songEndBeats(); }

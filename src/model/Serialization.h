@@ -454,6 +454,8 @@ inline std::string serialize(const Song& song)
     // Only for a mix wider than stereo.
     if (song.mixChannels != 2)
         out << "MIXCHANNELS " << song.mixChannels << "\n";
+    if (song.mixAmbisonicOrder > 0)
+        out << "MIXAMBISONIC " << song.mixAmbisonicOrder << "\n";
     out << "AUTO " << song.masterGainDb.points().size() << "\n";
     for (const auto& p : song.masterGainDb.points())
         detail::writePoint(out, "APT", p);
@@ -511,9 +513,15 @@ inline std::string serialize(const Song& song)
         // panner only if it's been moved.
         if (track.speakers != 0)
             out << "TRACKSPEAKERS " << track.speakers << "\n";
-        if (track.surroundAngle != 0.0f || track.surroundWidth != 60.0f || track.surroundLfe != 0.0f)
+        if (track.surroundAngle != 0.0f || track.surroundWidth != 60.0f || track.surroundLfe != 0.0f
+            || track.surroundElevation != 0.0f)
+        {
             out << "TRACKSURROUND " << detail::num((double) track.surroundAngle) << " "
-                << detail::num((double) track.surroundWidth) << " " << detail::num((double) track.surroundLfe) << "\n";
+                << detail::num((double) track.surroundWidth) << " " << detail::num((double) track.surroundLfe);
+            if (track.surroundElevation != 0.0f)
+                out << " " << detail::num((double) track.surroundElevation);
+            out << "\n";
+        }
 
         if (track.outputBusId != 0)
             out << "TRACKOUT " << track.outputBusId << "\n";
@@ -1020,6 +1028,9 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
         song.mixChannels   = channels == 2 || (channels >= 4 && channels <= 8) ? channels : 2;
     }
 
+    if (readTagged("MIXAMBISONIC", rest))
+        song.mixAmbisonicOrder = std::clamp(std::atoi(rest.c_str()), 0, 3);
+
     if (readTagged("AUTO", rest))
     {
         const int pointCount = std::atoi(rest.c_str());
@@ -1151,11 +1162,14 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
         if (readTagged("TRACKSURROUND", rest))
         {
             std::istringstream fields(rest);
-            double angle = 0.0, width = 60.0, lfe = 0.0;
+            double angle = 0.0, width = 60.0, lfe = 0.0, elevation = 0.0;
             fields >> angle >> width >> lfe;
-            track.surroundAngle = (float) std::clamp(angle, -180.0, 180.0);
-            track.surroundWidth = (float) std::clamp(width, 0.0, 180.0);
-            track.surroundLfe   = (float) std::clamp(lfe, 0.0, 1.0);
+            if (! (fields >> elevation)) // written only when it's set
+                elevation = 0.0;
+            track.surroundAngle     = (float) std::clamp(angle, -180.0, 180.0);
+            track.surroundWidth     = (float) std::clamp(width, 0.0, 180.0);
+            track.surroundLfe       = (float) std::clamp(lfe, 0.0, 1.0);
+            track.surroundElevation = (float) std::clamp(elevation, -90.0, 90.0);
         }
 
         if (readTagged("TRACKOUT", rest))

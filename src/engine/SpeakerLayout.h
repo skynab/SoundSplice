@@ -93,7 +93,10 @@ namespace speakers
         for (int i = 0; i < types.size(); ++i)
         {
             const auto type = types[i];
-            if (type >= juce::AudioChannelSet::discreteChannel0 || type == juce::AudioChannelSet::unknown)
+            const int  acn  = (int) type - (int) juce::AudioChannelSet::ambisonicACN0;
+            if (acn >= 0 && acn <= (int) juce::AudioChannelSet::ambisonicACN35 - (int) juce::AudioChannelSet::ambisonicACN0)
+                names.add(acn < 4 ? juce::String::charToString("WYZX"[acn]) : "ACN" + juce::String(acn));
+            else if (type >= juce::AudioChannelSet::discreteChannel0 || type == juce::AudioChannelSet::unknown)
                 names.add(juce::String(i + 1));
             else if (type == juce::AudioChannelSet::LFE || type == juce::AudioChannelSet::LFE2)
                 names.add(type == juce::AudioChannelSet::LFE ? "LFE" : "LFE2");
@@ -126,6 +129,21 @@ namespace speakers
 
         const auto              types = layout.getChannelTypes();
         std::vector<StereoGain> gains((size_t) types.size());
+
+        // Ambisonics (AmbiX: ACN order, SN3D) heard on two speakers: two
+        // cardioids pointing left and right, (W + Y) / 2 and (W - Y) / 2 -
+        // the first order alone, enough to listen by.
+        if (layout.getAmbisonicOrder() > 0)
+        {
+            for (int i = 0; i < types.size(); ++i)
+            {
+                const int acn = (int) types[i] - (int) S::ambisonicACN0;
+                gains[(size_t) i] = acn == 0 ? StereoGain { 0.5f, 0.5f }
+                                  : acn == 1 ? StereoGain { 0.5f, -0.5f }
+                                             : StereoGain {};
+            }
+            return gains;
+        }
 
         int numbered = 0;
         for (auto type : types)
@@ -211,8 +229,11 @@ namespace speakers
         return out;
     }
 
-    /** The most channels a Multitrack mix has: 7.1's eight. */
-    inline constexpr int kMaxMixChannels = 8;
+    /** The most channels a Multitrack mix has: third-order ambisonics' 16. */
+    inline constexpr int kMaxMixChannels = 16;
+
+    /** The highest ambisonic order a mix is offered in. */
+    inline constexpr int kMaxAmbisonicOrder = 3;
 
     /** The channel counts a Multitrack mix can be, in the order they're
         offered: stereo, quad, 5.0, 5.1, 7.0 and 7.1, each with the speakers
@@ -231,6 +252,23 @@ namespace speakers
             if (count == channels)
                 return count;
         return 2;
+    }
+
+    /** The speakers of a mix of @p channels channels (a mix format's), or
+        for an @p ambisonicOrder of 1 to 3 an ambisonic mix of that order in
+        AmbiX's ACN order and SN3D. */
+    inline juce::AudioChannelSet mixLayoutFor(int channels, int ambisonicOrder = 0)
+    {
+        if (ambisonicOrder > 0)
+            return juce::AudioChannelSet::ambisonic(juce::jmin(ambisonicOrder, kMaxAmbisonicOrder));
+        return defaultLayout(mixChannelsFrom(channels));
+    }
+
+    /** "First-order ambisonics" and so on, for an order of 1 to 3. */
+    inline juce::String ambisonicFormatName(int order)
+    {
+        static const char* const ordinals[] { "First", "Second", "Third" };
+        return juce::String(ordinals[juce::jlimit(1, kMaxAmbisonicOrder, order) - 1]) + "-order ambisonics";
     }
 
     /** What a mix of @p channels is called: "Stereo", "Quad", "5.1"... */
@@ -308,6 +346,15 @@ namespace speakers
     inline std::array<std::uint8_t, kMaxMixChannels> meterSides(const juce::AudioChannelSet& layout)
     {
         std::array<std::uint8_t, kMaxMixChannels> sides {};
+
+        // Ambisonics: W, the whole sound field's pressure, on both; the
+        // directions none (0).
+        if (layout.getAmbisonicOrder() > 0)
+        {
+            sides[0] = 3;
+            return sides;
+        }
+
         const auto gains = stereoFoldDown(layout);
         for (size_t ch = 0; ch < gains.size() && ch < sides.size(); ++ch)
         {
@@ -419,6 +466,50 @@ namespace speakers
         gains[(size_t) after]  = std::sin(t * juce::MathConstants<float>::halfPi);
     }
 
+    /** AmbiX's gains (ACN order, SN3D) for a source at @p azimuth degrees
+        (as the panner has it: 0 ahead, negative to the left, 180 behind) and
+        @p elevation degrees up, into the first (order + 1)^2 of @p gains, for
+        an @p order of 1 to 3: W 1 everywhere, then Y, Z, X, and the second
+        and third orders' harmonics. The rest are 0. Allocates nothing. */
+    inline void ambisonicGains(int order, float azimuth, float elevation, std::array<float, kMaxMixChannels>& gains) noexcept
+    {
+        gains.fill(0.0f);
+        order = juce::jlimit(0, kMaxAmbisonicOrder, order);
+
+        // Ambisonics counts azimuth anticlockwise: positive to the left.
+        const float phi   = juce::degreesToRadians(-azimuth);
+        const float theta = juce::degreesToRadians(juce::jlimit(-90.0f, 90.0f, elevation));
+        const float cp = std::cos(phi), sp = std::sin(phi), ct = std::cos(theta), st = std::sin(theta);
+
+        gains[0] = 1.0f;
+        if (order >= 1)
+        {
+            gains[1] = sp * ct;
+            gains[2] = st;
+            gains[3] = cp * ct;
+        }
+        if (order >= 2)
+        {
+            const float r3 = std::sqrt(3.0f) * 0.5f;
+            gains[4] = r3 * std::sin(2.0f * phi) * ct * ct;
+            gains[5] = r3 * sp * std::sin(2.0f * theta);
+            gains[6] = 0.5f * (3.0f * st * st - 1.0f);
+            gains[7] = r3 * cp * std::sin(2.0f * theta);
+            gains[8] = r3 * std::cos(2.0f * phi) * ct * ct;
+        }
+        if (order >= 3)
+        {
+            const float a = std::sqrt(5.0f / 8.0f), b = std::sqrt(15.0f) * 0.5f, c = std::sqrt(3.0f / 8.0f);
+            gains[9]  = a * std::sin(3.0f * phi) * ct * ct * ct;
+            gains[10] = b * std::sin(2.0f * phi) * st * ct * ct;
+            gains[11] = c * sp * ct * (5.0f * st * st - 1.0f);
+            gains[12] = 0.5f * st * (5.0f * st * st - 3.0f);
+            gains[13] = c * cp * ct * (5.0f * st * st - 1.0f);
+            gains[14] = b * std::cos(2.0f * phi) * st * ct * ct;
+            gains[15] = a * std::cos(3.0f * phi) * ct * ct * ct;
+        }
+    }
+
     /** BS.1770's weight for each channel of @p layout in a loudness reading:
         the surrounds (beside and behind) count 1.41, the LFE nothing, every
         other channel 1. */
@@ -426,6 +517,17 @@ namespace speakers
     {
         using S = juce::AudioChannelSet;
         std::vector<double> weights;
+
+        // Ambisonics: W, read as a mono sound is on two speakers (counted
+        // twice), so a source panned anywhere reads as it would heard on
+        // both; the direction channels not at all.
+        if (layout.getAmbisonicOrder() > 0)
+        {
+            weights.assign((size_t) layout.size(), 0.0);
+            weights[0] = 2.0;
+            return weights;
+        }
+
         for (auto type : layout.getChannelTypes())
         {
             switch (type)

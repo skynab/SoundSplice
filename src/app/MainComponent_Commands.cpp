@@ -1001,7 +1001,8 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
             // How many channels the whole mix has: a surround mix's tracks
             // choose their speakers in their settings menu.
             juce::PopupMenu formats;
-            const int       current = history_.current().mixChannels;
+            const auto&     song    = history_.current();
+            const int       current = song.mixAmbisonicOrder > 0 ? 0 : song.mixChannels;
             const auto&     counts  = engine::speakers::mixChannelCounts();
             for (size_t f = 0; f < counts.size(); ++f)
             {
@@ -1011,6 +1012,12 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
                                     + (count > 2 ? " (" + juce::String(count) + " channels)" : juce::String()),
                                 true, current == count);
             }
+            formats.addSeparator();
+            for (int order = 1; order <= engine::speakers::kMaxAmbisonicOrder; ++order)
+                formats.addItem(kFirstAmbisonicMenuId + order,
+                                engine::speakers::ambisonicFormatName(order) + ", AmbiX ("
+                                    + juce::String((order + 1) * (order + 1)) + " channels)",
+                                true, song.mixAmbisonicOrder == order);
             menu.addSubMenu("Mix Format", formats);
         }
         add(commands::resampleTrack);
@@ -1379,6 +1386,11 @@ void MainComponent::menuItemSelected(int menuItemID, int)
     if (menuItemID >= kFirstFavoriteMenuId)
     {
         applyFavorite(menuItemID - kFirstFavoriteMenuId);
+        return;
+    }
+    if (menuItemID > kFirstAmbisonicMenuId && menuItemID <= kFirstAmbisonicMenuId + engine::speakers::kMaxAmbisonicOrder)
+    {
+        setMixAmbisonic(menuItemID - kFirstAmbisonicMenuId);
         return;
     }
     if (menuItemID >= kFirstMixFormatMenuId

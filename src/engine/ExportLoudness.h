@@ -42,18 +42,20 @@ namespace exportloudness
         beside "-16 LUFS stereo" - the same loudness out of two speakers.
         Exports are rendered at least in stereo, so a target never meets this.
 
-        More than two channels are a surround mix, its speakers
-        speakers::defaultLayout's for that many: measured on every channel
-        with BS.1770's weights, the surrounds counting more and the LFE not
-        at all. */
-    inline LoudnessReport measure(const juce::AudioBuffer<float>& audio, double sampleRate)
+        More than two channels are a surround mix, its speakers @p layout's
+        (speakers::defaultLayout's for that many if it isn't given): measured
+        on every channel with BS.1770's weights, the surrounds counting more
+        and the LFE not at all - or for ambisonics, on W
+        (speakers::loudnessWeights). */
+    inline LoudnessReport measure(const juce::AudioBuffer<float>& audio, double sampleRate,
+                                  const juce::AudioChannelSet& layout = {})
     {
         LoudnessMeter meter;
         const int     channels = audio.getNumChannels();
         if (channels > 2)
         {
             meter.prepare(sampleRate, channels);
-            meter.setChannelWeights(speakers::loudnessWeights(speakers::defaultLayout(channels)));
+            meter.setChannelWeights(speakers::loudnessWeights(speakers::layoutFor(layout, channels)));
             meter.process(audio.getArrayOfReadPointers(), channels, audio.getNumSamples());
             return LoudnessReport::of(meter, audio.getNumSamples() / sampleRate);
         }
@@ -95,13 +97,13 @@ namespace exportloudness
 /** Brings @p audio to @p targetLufs with its true peak at or under
     @p ceilingDbtp. */
 inline ExportLoudnessResult normalizeForExport(juce::AudioBuffer<float>& audio, double sampleRate, double targetLufs,
-                                               double ceilingDbtp = -1.0)
+                                               double ceilingDbtp = -1.0, const juce::AudioChannelSet& layout = {})
 {
     ExportLoudnessResult result;
     if (audio.getNumSamples() == 0 || audio.getNumChannels() == 0 || sampleRate <= 0.0)
         return result;
 
-    const auto before = exportloudness::measure(audio, sampleRate);
+    const auto before = exportloudness::measure(audio, sampleRate, layout);
     if (! std::isfinite(before.integratedLufs))
         return result;
 
@@ -117,7 +119,7 @@ inline ExportLoudnessResult normalizeForExport(juce::AudioBuffer<float>& audio, 
         if (pass > 0)
             ceiling -= (float) (after.truePeakDb - ceilingDbtp) + 0.05f;
         exportloudness::limit(audio, sampleRate, std::max(ceiling, -24.0f));
-        after          = exportloudness::measure(audio, sampleRate);
+        after          = exportloudness::measure(audio, sampleRate, layout);
         result.limited = true;
     }
 

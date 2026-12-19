@@ -627,3 +627,171 @@ TEST_CASE("A panned track's angle can be automated", "[gui][multichannel][panner
     // Halfway, ahead: the centre.
     CHECK(rendered.getMagnitude(2, rendered.getNumSamples() / 2 - quarter / 4, quarter / 2) > 0.9f * levelOf(0));
 }
+
+TEST_CASE("Ambisonics encodes a direction as AmbiX has it", "[gui][multichannel][ambisonic]")
+{
+    using engine::speakers::ambisonicGains;
+    std::array<float, engine::speakers::kMaxMixChannels> g {};
+
+    // W everywhere; Y to the left, Z up, X ahead.
+    ambisonicGains(1, 0.0f, 0.0f, g);
+    CHECK(g[0] == 1.0f);
+    CHECK_THAT(g[1], WithinAbs(0.0, 1.0e-6));
+    CHECK_THAT(g[3], WithinAbs(1.0, 1.0e-6));
+    ambisonicGains(1, -90.0f, 0.0f, g); // the panner's left
+    CHECK_THAT(g[1], WithinAbs(1.0, 1.0e-6));
+    CHECK_THAT(g[3], WithinAbs(0.0, 1.0e-6));
+    ambisonicGains(1, 0.0f, 90.0f, g);
+    CHECK_THAT(g[2], WithinAbs(1.0, 1.0e-6));
+    CHECK_THAT(g[3], WithinAbs(0.0, 1.0e-6));
+    CHECK(g[4] == 0.0f); // nothing past the order asked for
+
+    // SN3D: each order's harmonics, squared, add to one, in every direction.
+    for (const auto [azimuth, elevation] : { std::pair { 0.0f, 0.0f }, std::pair { 37.0f, 12.0f },
+                                             std::pair { -120.0f, -45.0f }, std::pair { 170.0f, 80.0f } })
+    {
+        ambisonicGains(3, azimuth, elevation, g);
+        for (int order = 0; order <= 3; ++order)
+        {
+            float sum = 0.0f;
+            for (int acn = order * order; acn < (order + 1) * (order + 1); ++acn)
+                sum += g[(size_t) acn] * g[(size_t) acn];
+            INFO(azimuth << " " << elevation << " order " << order);
+            CHECK_THAT(sum, WithinAbs(1.0, 1.0e-4));
+        }
+    }
+
+    // The layouts, what they're called, and how they're metered, measured
+    // and heard on two speakers.
+    const auto foa = engine::speakers::mixLayoutFor(2, 1);
+    CHECK(foa == S::ambisonic(1));
+    CHECK(engine::speakers::mixLayoutFor(6, 2).size() == 9);
+    CHECK(engine::speakers::mixLayoutFor(6, 3).size() == 16);
+    CHECK(engine::speakers::channelNames(foa).joinIntoString(" ") == "W Y Z X");
+    CHECK(engine::speakers::loudnessWeights(foa) == std::vector<double> { 2.0, 0.0, 0.0, 0.0 });
+    CHECK(engine::speakers::meterSides(foa)[0] == 3);
+    CHECK(engine::speakers::meterSides(foa)[1] == 0);
+    const auto decode = engine::speakers::stereoFoldDown(foa);
+    CHECK(decode[0].left == 0.5f);
+    CHECK(decode[1].left == 0.5f);
+    CHECK(decode[1].right == -0.5f);
+    CHECK(decode[3].left == 0.0f);
+}
+
+TEST_CASE("Clips are encoded into an ambisonic mix where they're for", "[gui][multichannel][ambisonic]")
+{
+    using engine::ClipChannels;
+    using engine::TrackSpeakers;
+    const auto foa = S::ambisonic(1);
+
+    // A mono clip in the centre: W and X, all of it.
+    const auto centre = engine::routeClip(S::mono(), foa, ClipChannels::Both, TrackSpeakers::Centre);
+    CHECK_THAT(gainOf(centre, 0, 0), WithinAbs(1.0, 1.0e-5));
+    CHECK_THAT(gainOf(centre, 3, 0), WithinAbs(1.0, 1.0e-5));
+    CHECK(std::abs(gainOf(centre, 1, 0)) < 1.0e-5f);
+
+    // A stereo clip on the front pair: its left 30 degrees to the left.
+    const auto front = engine::routeClip(S::stereo(), foa, ClipChannels::Both, TrackSpeakers::Front);
+    CHECK_THAT(gainOf(front, 1, 0), WithinAbs(0.5, 1.0e-5));
+    CHECK_THAT(gainOf(front, 1, 1), WithinAbs(-0.5, 1.0e-5));
+    CHECK_THAT(gainOf(front, 3, 0), WithinAbs(0.8660, 1.0e-4));
+
+    // A 5.1 clip: each speaker where it is, the LFE nowhere.
+    const auto bed = engine::routeClip(fivePointOne, foa, ClipChannels::Both, TrackSpeakers::Front);
+    CHECK_THAT(gainOf(bed, 3, 2), WithinAbs(1.0, 1.0e-5)); // the centre, ahead
+    for (int acn = 0; acn < 4; ++acn)
+        CHECK(gainOf(bed, acn, 3) == 0.0f);
+
+    // An AmbiX file read back - numbered channels - in place; and decoded
+    // into a stereo mix.
+    const auto again = engine::routeClip(S::discreteChannels(4), foa, ClipChannels::Both, TrackSpeakers::Front);
+    for (int acn = 0; acn < 4; ++acn)
+        CHECK(gainOf(again, acn, acn) == 1.0f);
+    const auto heard = engine::routeClip(foa, S::stereo(), ClipChannels::Both, TrackSpeakers::Front);
+    CHECK(gainOf(heard, 0, 0) == 0.5f);
+    CHECK(gainOf(heard, 0, 1) == 0.5f);
+    CHECK(gainOf(heard, 1, 1) == -0.5f);
+    CHECK_FALSE(engine::mixHasSpeakers(foa, TrackSpeakers::Lfe));
+    CHECK(engine::mixHasSpeakers(foa, TrackSpeakers::Side));
+}
+
+TEST_CASE("A panned track is encoded into an ambisonic mix, height and all", "[gui][multichannel][ambisonic]")
+{
+    JuceFixture              fixture;
+    const juce::TemporaryFile mono(".wav"), wav(".wav"), opus(".opus");
+    engine::AudioEngine      engine(false);
+    REQUIRE(engine.setMixLayout(S::ambisonic(1)));
+    CHECK(engine.mixChannels() == 4);
+    engine.setTrackSpeakers(0, engine::TrackSpeakers::Panned);
+    playFile(engine, writeChannels(mono.getFile(), 1));
+    engine.setActiveTrackCount(1);
+
+    // To the left: W and Y.
+    engine.setTrackSurroundPan(0, -90.0f, 60.0f, 0.0f, 0.0f);
+    auto rendered = render(engine);
+    REQUIRE(rendered.getNumChannels() == 4);
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(levelOf(0), 0.003));
+    CHECK_THAT(middlePeak(rendered, 1), WithinAbs(levelOf(0), 0.003));
+    CHECK(middlePeak(rendered, 2) < 1.0e-4f);
+    CHECK(middlePeak(rendered, 3) < 1.0e-4f);
+
+    // Overhead: W and Z.
+    engine.setTrackSurroundPan(0, 0.0f, 60.0f, 0.0f, 90.0f);
+    rendered = render(engine);
+    CHECK_THAT(middlePeak(rendered, 2), WithinAbs(levelOf(0), 0.003));
+    CHECK(middlePeak(rendered, 1) < 1.0e-4f);
+    CHECK(middlePeak(rendered, 3) < 1.0e-4f);
+
+    // Written as AmbiX: four numbered channels, not quad's speakers; and
+    // for a format of two, decoded.
+    engine::ExportOptions asWav;
+    asWav.channelLayout = engine.mixLayout();
+    REQUIRE(engine::writeAudioFile(wav.getFile(), rendered, asWav));
+    CHECK(engine::audioformats::channelLayoutOf(wav.getFile()) == S::discreteChannels(4));
+    engine::ExportOptions asOpus;
+    asOpus.format        = engine::ExportFormat::Opus;
+    asOpus.channelLayout = engine.mixLayout();
+    REQUIRE(engine::writeAudioFile(opus.getFile(), rendered, asOpus));
+    CHECK(engine::audioformats::channelLayoutOf(opus.getFile()).size() == 2);
+
+    // Third order: all sixteen, as the encoder has them.
+    REQUIRE(engine.setMixLayout(S::ambisonic(3)));
+    playFile(engine, writeChannels(mono.getFile(), 1));
+    engine.setTrackSurroundPan(0, 45.0f, 60.0f, 0.0f, 20.0f);
+    rendered = render(engine);
+    REQUIRE(rendered.getNumChannels() == 16);
+    std::array<float, engine::speakers::kMaxMixChannels> expected {};
+    engine::speakers::ambisonicGains(3, 45.0f, 20.0f, expected);
+    for (int acn = 0; acn < 16; ++acn)
+    {
+        INFO("ACN " << acn);
+        CHECK_THAT(middlePeak(rendered, acn), WithinAbs(levelOf(0) * std::abs(expected[(size_t) acn]), 0.003));
+    }
+}
+
+TEST_CASE("A stereo device hears an ambisonic mix decoded", "[gui][multichannel][ambisonic]")
+{
+    JuceFixture              fixture;
+    const juce::TemporaryFile mono(".wav");
+    engine::AudioEngine      engine(false);
+    FakeDevice               device;
+    engine.audioDeviceAboutToStart(&device);
+    engine.setMixLayout(S::ambisonic(1));
+    engine.setTrackSpeakers(0, engine::TrackSpeakers::Panned);
+    engine.setTrackSurroundPan(0, -90.0f, 60.0f, 0.0f, 0.0f); // hard left
+    playFile(engine, writeChannels(mono.getFile(), 1));
+    engine.setActiveTrackCount(1);
+    engine.postCommand({ engine::EngineCommand::Type::SetPlaying, 1.0 });
+
+    juce::AudioBuffer<float> out(2, 512);
+    float                    peaks[2] {};
+    for (int block = 0; block < 94; ++block)
+    {
+        engine.audioDeviceIOCallbackWithContext(nullptr, 0, out.getArrayOfWritePointers(), 2, 512, {});
+        if (block >= 47)
+            for (int ch = 0; ch < 2; ++ch)
+                peaks[ch] = std::max(peaks[ch], out.getMagnitude(ch, 0, 512));
+    }
+    CHECK_THAT(peaks[0], WithinAbs(levelOf(0), 0.003));
+    CHECK(peaks[1] < 1.0e-4f);
+}

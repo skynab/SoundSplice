@@ -205,3 +205,31 @@ TEST_CASE("A track panned behind the listener exports on the surrounds", "[app][
     CHECK_THAT(middlePeak(audio, 2), WithinAbs(levelOf(0), 0.004));
     CHECK(middlePeak(audio, 5) < 1.0e-3f);
 }
+
+TEST_CASE("An ambisonic mix exports as AmbiX", "[app][multitrack][multichannel][ambisonic]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    T::setMixAmbisonic(*app, 1);
+    CHECK(T::history(*app).current().mixAmbisonicOrder == 1);
+    CHECK(T::engine(*app).mixLayout() == S::ambisonic(1));
+
+    const auto voice = writeChannels(app, "overhead", 1);
+    T::open(*app, voice);
+    const int track = trackFor(app, voice);
+    T::setTrackSpeakers(*app, track, (int) engine::TrackSpeakers::Panned);
+    T::setSurroundPan(*app, track, -90.0f, 60.0f, 0.0f, 0.0f); // to the left
+
+    const auto file = exportAs(app, "ambix", engine::ExportFormat::Wav);
+    CHECK(engine::audioformats::channelLayoutOf(file) == S::discreteChannels(4));
+    const auto audio = readAll(file);
+    REQUIRE(audio.getNumChannels() == 4);
+    CHECK_THAT(middlePeak(audio, 0), WithinAbs(levelOf(0), 0.004)); // W
+    CHECK_THAT(middlePeak(audio, 1), WithinAbs(levelOf(0), 0.004)); // Y: the left
+    CHECK(middlePeak(audio, 3) < 1.0e-3f);                          // X
+
+    // Back to speakers: the order goes, the 5.1 comes.
+    T::setMixChannels(*app, 6);
+    CHECK(T::history(*app).current().mixAmbisonicOrder == 0);
+    CHECK(T::engine(*app).mixLayout() == S::create5point1());
+}

@@ -493,7 +493,10 @@ inline bool writeAudioFile (const juce::File& file,
     // speakers of its own (its 7.1 isn't the one a WAV holds). Numbered
     // channels are marked so after the write (markDiscreteChannels).
     const int  channels   = buffer.getNumChannels();
-    const auto layout     = speakers::layoutFor (options.channelLayout, channels);
+    // Ambisonics has no WAV speakers to say: AmbiX in a WAV is its channels,
+    // numbered, in ACN order.
+    const auto stated     = speakers::layoutFor (options.channelLayout, channels);
+    const auto layout     = stated.getAmbisonicOrder() > 0 ? juce::AudioChannelSet::discreteChannels (channels) : stated;
     const bool sayLayout  = channels > 2 && format->isChannelLayoutSupported (layout);
     const bool markNumbered = sayLayout && layout.isDiscreteLayout()
                            && (options.format == ExportFormat::Wav || options.format == ExportFormat::Bw64);

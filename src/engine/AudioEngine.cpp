@@ -759,16 +759,25 @@ void AudioEngine::setTrackPan(int index, float pan)
 
 bool AudioEngine::setMixChannels(int channels)
 {
-    channels = speakers::mixChannelsFrom(channels);
-    if (channels == mixChannels_)
+    return setMixLayout(speakers::mixLayoutFor(channels));
+}
+
+bool AudioEngine::setMixLayout(const juce::AudioChannelSet& requested)
+{
+    // A mix format's speakers, or ambisonics up to the third order; anything
+    // else is stereo.
+    const int  order  = requested.getAmbisonicOrder();
+    const auto layout = order > 0 ? speakers::mixLayoutFor(0, order)
+                                  : speakers::mixLayoutFor(requested.size());
+    if (layout == mixLayout_)
         return false;
 
     // The mix's width is read plainly on the audio thread, so it changes
     // only with the callback out, as renderOffline's preparing does.
     deviceManager_.removeAudioCallback(this);
 
-    mixChannels_ = channels;
-    mixLayout_   = speakers::defaultLayout(channels);
+    mixLayout_   = layout;
+    mixChannels_ = layout.size();
     mixGroups_   = speakers::channelGroups(mixLayout_);
 
     foldGains_ = {};
@@ -827,11 +836,13 @@ bool AudioEngine::setTrackSpeakers(int index, TrackSpeakers speakers)
     return true;
 }
 
-void AudioEngine::setTrackSurroundPan(int index, float angleDegrees, float widthDegrees, float lfe)
+void AudioEngine::setTrackSurroundPan(int index, float angleDegrees, float widthDegrees, float lfe,
+                                      float elevationDegrees)
 {
     if (index < 0 || index >= kMaxTracks)
         return;
     auto& track = tracks_[(size_t) index];
+    track.panElevation.store(juce::jlimit(-90.0f, 90.0f, elevationDegrees), std::memory_order_relaxed);
     track.panAngle.store(juce::jlimit(-180.0f, 180.0f, angleDegrees), std::memory_order_relaxed);
     track.panWidth.store(juce::jlimit(0.0f, 180.0f, widthDegrees), std::memory_order_relaxed);
     track.panLfe.store(juce::jlimit(0.0f, 1.0f, lfe), std::memory_order_relaxed);
@@ -844,7 +855,11 @@ bool AudioEngine::isPanned(int index) const noexcept
 
 void AudioEngine::updatePanPair(int index) noexcept
 {
-    const auto [first, second] = speakerChannels(mixLayout_, trackSpeakers_[(size_t) index]);
+    // Ambisonics has no pair to pan between: a track is encoded where its
+    // speakers are, or where its panner puts it.
+    auto [first, second] = speakerChannels(mixLayout_, trackSpeakers_[(size_t) index]);
+    if (mixLayout_.getAmbisonicOrder() > 0)
+        first = second = 0;
     auto& track = tracks_[(size_t) index];
     track.panFirst.store(first == second ? -1 : first, std::memory_order_relaxed);
     track.panSecond.store(first == second ? -1 : second, std::memory_order_relaxed);
@@ -1632,7 +1647,7 @@ void AudioEngine::prepareAll(double sampleRate, int blockSize)
     silentKey_.clear();
     audition_.prepare(sampleRate);
     rebuildMasterEffectChain(sampleRate);
-    mastering_.prepare(sampleRate, blockSize, mixChannels_);
+    mastering_.prepare(sampleRate, blockSize, mixChannels_, mixLayout_.getAmbisonicOrder() > 0);
     master_.prepare(sampleRate, blockSize);
 
     recorder_.prepare(sampleRate, recorder_.format().channels);

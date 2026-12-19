@@ -15,20 +15,23 @@ namespace soundsplice
     with the front at the top, and a puck for where the track is. Dragging
     the puck round moves the track; Width spreads a stereo source's two
     channels apart either side of it, and LFE sends some of it to the
-    subwoofer as well. Double-clicking the circle puts the track back in
-    front. A drag of the puck or of either slider is framed by onDragStart
+    subwoofer as well; in an ambisonic mix, which has no speakers to show
+    and no LFE, Elevation lifts it above the listener or drops it below.
+    Double-clicking the circle puts the track back in front. A drag of the puck or of either slider is framed by onDragStart
     and onDragEnd, so its owner can make it one undo step.
 */
 class SurroundPanner final : public juce::Component
 {
 public:
     /** Where the track is: its angle (degrees, 0 ahead, negative to the
-        left, 180 behind), its width (degrees, 0-180) and its LFE (0-1). */
+        left, 180 behind), its width (degrees, 0-180), its LFE (0-1) and its
+        elevation (degrees up, -90 to 90). */
     struct Position
     {
-        float angle = 0.0f;
-        float width = 60.0f;
-        float lfe   = 0.0f;
+        float angle     = 0.0f;
+        float width     = 60.0f;
+        float lfe       = 0.0f;
+        float elevation = 0.0f;
 
         bool operator==(const Position&) const = default;
     };
@@ -58,14 +61,24 @@ public:
         };
         setUp(width_, widthLabel_, "Width", 0.0, 180.0, juce::String::fromUTF8("\xc2\xb0"));
         setUp(lfe_, lfeLabel_, "LFE", 0.0, 100.0, "%");
+        setUp(elevation_, elevationLabel_, "Height", -90.0, 90.0, juce::String::fromUTF8("\xc2\xb0"));
 
         width_.setValue(position.width, juce::dontSendNotification);
         lfe_.setValue(position.lfe * 100.0, juce::dontSendNotification);
-        width_.onValueChange = [this] { position_.width = (float) width_.getValue(); changed(); };
-        lfe_.onValueChange   = [this] { position_.lfe = (float) (lfe_.getValue() / 100.0); changed(); };
+        elevation_.setValue(position.elevation, juce::dontSendNotification);
+        width_.onValueChange     = [this] { position_.width = (float) width_.getValue(); changed(); };
+        lfe_.onValueChange       = [this] { position_.lfe = (float) (lfe_.getValue() / 100.0); changed(); };
+        elevation_.onValueChange = [this] { position_.elevation = (float) elevation_.getValue(); changed(); };
+        elevation_.setDoubleClickReturnValue(true, 0.0);
         lfe_.setEnabled(mix.getChannelIndexForType(juce::AudioChannelSet::LFE) >= 0);
 
-        setSize(260, 316);
+        // Height only where there's height: ambisonics. Speakers here are
+        // all on the one ring.
+        ambisonic_ = mix.getAmbisonicOrder() > 0;
+        elevation_.setVisible(ambisonic_);
+        elevationLabel_.setVisible(ambisonic_);
+
+        setSize(260, ambisonic_ ? 344 : 316);
     }
 
     Position position() const { return position_; }
@@ -88,6 +101,9 @@ public:
         g.setFont(juce::Font(juce::FontOptions(10.0f)));
         g.drawText("front", juce::Rectangle<float>(centre.x - 30.0f, ring.getY() + 4.0f, 60.0f, 12.0f),
                    juce::Justification::centred);
+        if (ambisonic_)
+            g.drawText("ambisonics", juce::Rectangle<float>(centre.x - 40.0f, ring.getBottom() - 16.0f, 80.0f, 12.0f),
+                       juce::Justification::centred);
 
         // The speakers, where they are.
         for (int ch = 0; ch < mix_.size() && ch < engine::speakers::kMaxMixChannels; ++ch)
@@ -132,8 +148,11 @@ public:
         auto area = getLocalBounds().reduced(10);
         area.removeFromTop(area.getWidth()); // the ring
         area.removeFromTop(8);
-        for (auto [slider, label] : { std::pair { &width_, &widthLabel_ }, std::pair { &lfe_, &lfeLabel_ } })
+        for (auto [slider, label] : { std::pair { &width_, &widthLabel_ }, std::pair { &lfe_, &lfeLabel_ },
+                                      std::pair { &elevation_, &elevationLabel_ } })
         {
+            if (! slider->isVisible())
+                continue;
             auto row = area.removeFromTop(22);
             label->setBounds(row.removeFromLeft(48));
             slider->setBounds(row);
@@ -221,10 +240,11 @@ private:
     std::array<float, engine::speakers::kMaxMixChannels> angles_;
     juce::StringArray                                    names_;
     Position                                             position_;
-    bool                                                 dragging_ = false;
+    bool                                                 dragging_  = false;
+    bool                                                 ambisonic_ = false;
 
-    juce::Slider width_, lfe_;
-    juce::Label  widthLabel_, lfeLabel_;
+    juce::Slider width_, lfe_, elevation_;
+    juce::Label  widthLabel_, lfeLabel_, elevationLabel_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SurroundPanner)
 };

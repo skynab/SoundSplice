@@ -874,6 +874,7 @@ private:
     void                   setTrackColour(int trackIndex, unsigned int argb);
     void                   setTrackSpeakers(int trackIndex, int speakers);
     void                   setMixChannels(int channels);
+    void                   setMixAmbisonic(int order);
 
     // The surround panner (app/SurroundPanner.h), for a track by id: opened
     // from its settings menu; a drag of it is one undo step.

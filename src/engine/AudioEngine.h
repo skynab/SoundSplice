@@ -413,6 +413,13 @@ public:
         effect chain was built again, so any plugin editor open on one has
         to close. Message thread. */
     bool setMixChannels(int channels);
+
+    /** setMixChannels for any mix layout there is: a mix format's speakers
+        (speakers::mixLayoutFor), or ambisonics of the first to third order
+        (AmbiX: ACN order, SN3D), in which every track is encoded at a
+        direction - its speakers', or its panner's - and the device hears
+        it decoded to stereo. Anything else is stereo. */
+    bool setMixLayout(const juce::AudioChannelSet& layout);
     int  mixChannels() const noexcept { return mixChannels_; }
     const juce::AudioChannelSet& mixLayout() const noexcept { return mixLayout_; }
 
@@ -428,8 +435,9 @@ public:
     /** Where a track panned around a surround mix (TrackSpeakers::Panned)
         is: @p angleDegrees around the listener (0 ahead, negative left, 180
         behind), a stereo source's two channels @p widthDegrees apart (0-180),
-        and @p lfe (0-1) of it sent to the LFE. Message thread. */
-    void setTrackSurroundPan(int index, float angleDegrees, float widthDegrees, float lfe);
+        @p lfe (0-1) of it sent to the LFE, and in an ambisonic mix,
+        @p elevationDegrees up (-90 to 90). Message thread. */
+    void setTrackSurroundPan(int index, float angleDegrees, float widthDegrees, float lfe, float elevationDegrees = 0.0f);
 
     /** One send from a track to a bus (engine/MixRouting.h), by indices. */
     struct SendSpec

@@ -1083,3 +1083,26 @@ TEST_CASE("A surround-panned track keeps where it is", "[model][io]")
     REQUIRE(clamped.tracks.front().surroundWidth == 180.0f);
     REQUIRE(clamped.tracks.front().surroundLfe == 1.0f);
 }
+
+TEST_CASE("An ambisonic mix keeps its order, and a panned track its height", "[model][io]")
+{
+    Song original              = makeSampleSong();
+    original.mixAmbisonicOrder = 2;
+    original.tracks.front().speakers          = 5;
+    original.tracks.front().surroundElevation = 45.0f;
+
+    const auto text = serialize(original);
+    REQUIRE(text.find("MIXAMBISONIC 2") != std::string::npos);
+    REQUIRE(text.find("TRACKSURROUND 0 60 0 45") != std::string::npos);
+
+    Song restored;
+    REQUIRE(deserialize(text, restored));
+    REQUIRE(restored == original);
+
+    // An order past the third is the third.
+    auto odd = text;
+    odd.replace(odd.find("MIXAMBISONIC 2"), 14, "MIXAMBISONIC 9");
+    Song clamped;
+    REQUIRE(deserialize(odd, clamped));
+    REQUIRE(clamped.mixAmbisonicOrder == 3);
+}

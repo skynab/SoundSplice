@@ -85,6 +85,11 @@ inline std::pair<int, int> speakerChannels(const juce::AudioChannelSet& mix, Tra
 inline bool mixHasSpeakers(const juce::AudioChannelSet& mix, TrackSpeakers speakers)
 {
     using S = juce::AudioChannelSet;
+
+    // Ambisonics has every direction and no LFE.
+    if (mix.getAmbisonicOrder() > 0)
+        return speakers != TrackSpeakers::Lfe;
+
     const auto has = [&mix](S::ChannelType type) { return mix.getChannelIndexForType(type) >= 0; };
     switch (speakers)
     {
@@ -96,6 +101,23 @@ inline bool mixHasSpeakers(const juce::AudioChannelSet& mix, TrackSpeakers speak
         case TrackSpeakers::Panned:   return mix.size() > 2;
     }
     return false;
+}
+
+/** Where @p speakers are, as the panner counts degrees (0 ahead, negative
+    to the left): the two of a pair, or one twice. What a track on them is
+    encoded at in an ambisonic mix. */
+inline std::pair<float, float> speakerAngles(TrackSpeakers speakers)
+{
+    switch (speakers)
+    {
+        case TrackSpeakers::Centre:
+        case TrackSpeakers::Lfe:      return { 0.0f, 0.0f };
+        case TrackSpeakers::Surround: return { -110.0f, 110.0f };
+        case TrackSpeakers::Side:     return { -90.0f, 90.0f };
+        case TrackSpeakers::Front:
+        case TrackSpeakers::Panned:   break;
+    }
+    return { -30.0f, 30.0f };
 }
 
 /**
@@ -201,6 +223,54 @@ inline ClipRoutes routeClip(const juce::AudioChannelSet& clip, const juce::Audio
     const int inputs = clip.size();
     if (inputs <= 0 || routes.outputs <= 0)
         return routes;
+
+    // Into an ambisonic mix every channel is encoded at where it's for
+    // (speakers::ambisonicGains): a mono or stereo clip at its track's
+    // speakers, a speaker layout's channels at their speakers (the LFE,
+    // which ambisonics has no place for, left out), an ambisonic clip in
+    // place, as far as the mix's order goes, and numbered channels the same.
+    if (const int order = mix.getAmbisonicOrder(); order > 0)
+    {
+        std::array<float, speakers::kMaxMixChannels> gains {};
+        const auto encode = [&](int source, float angle, float gain)
+        {
+            speakers::ambisonicGains(order, angle, 0.0f, gains);
+            for (int ch = 0; ch < routes.outputs; ++ch)
+                routes.add(ch, source, gain * gains[(size_t) ch]);
+        };
+
+        if (clip.getAmbisonicOrder() > 0 || clip.isDiscreteLayout())
+        {
+            for (int ch = 0; ch < juce::jmin(inputs, routes.outputs); ++ch)
+                routes.add(ch, ch, 1.0f);
+        }
+        else if (inputs <= 2 || mode != ClipChannels::Both)
+        {
+            const auto [left, right] = speakerAngles(speakers);
+            const int  a             = sourceChannelFor(mode, 0, inputs);
+            const int  b             = sourceChannelFor(mode, 1, inputs);
+            if (left != right)
+            {
+                encode(a, left, 1.0f);
+                encode(b, right, 1.0f);
+            }
+            else if (a == b)
+                encode(a, left, 1.0f);
+            else
+            {
+                encode(a, left, 0.5f);
+                encode(b, left, 0.5f);
+            }
+        }
+        else
+        {
+            const auto angles = speakers::ringAngles(clip);
+            for (int ch = 0; ch < juce::jmin(inputs, speakers::kMaxMixChannels); ++ch)
+                if (angles[(size_t) ch] < speakers::kOffRing)
+                    encode(ch, angles[(size_t) ch], 1.0f);
+        }
+        return routes;
+    }
 
     if (inputs <= 2 || mode != ClipChannels::Both)
     {

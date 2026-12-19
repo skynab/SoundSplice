@@ -118,6 +118,10 @@ struct Track
     float                  surroundWidth = 60.0f;
     float                  surroundLfe   = 0.0f;
 
+    // And in an ambisonic mix (Song::mixAmbisonicOrder), how far up it is,
+    // in degrees: 90 overhead, -90 below.
+    float                  surroundElevation = 0.0f;
+
     std::vector<Clip> clips;
 
     // Automation lanes, keyed by TrackParam. A parameter with no lane (or an

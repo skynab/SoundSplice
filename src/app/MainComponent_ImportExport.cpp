@@ -357,7 +357,7 @@ namespace
             return {};
         }
         const auto result = engine::normalizeForExport(buffer, options.sampleRate, options.loudnessLufs,
-                                                       options.truePeakCeilingDb);
+                                                       options.truePeakCeilingDb, options.channelLayout);
         if (! isStem && result.measured)
             mixGainDb = result.gainDb;
         return result;
@@ -545,7 +545,7 @@ MainComponent::TaskOutcome MainComponent::renderAndWrite(const ExportTask& task,
 
     if (task.writeReport)
     {
-        auto report     = app::renderreport::analyse(buffer, write.sampleRate);
+        auto report     = app::renderreport::analyse(buffer, write.sampleRate, write.channelLayout);
         report.fileName = task.file.getFileName();
         report.format   = engine::displayNameFor(write.format);
         report.project  = task.project;
@@ -1284,7 +1284,7 @@ void MainComponent::exportCdImage()
 
             // A CD is stereo: a surround mix goes on it folded down.
             if (mix.getNumChannels() > 2)
-                mix = engine::speakers::foldToStereo(mix, {});
+                mix = engine::speakers::foldToStereo(mix, engine_.mixLayout());
 
             // CD audio is 16-bit: dithered, as a 16-bit export would be.
             engine::TpdfDither left(16, 0x9E3779B9u), right(16, 0x2545F491u);
@@ -1360,7 +1360,7 @@ void MainComponent::runDeliveryCheck(int specIndex)
         // The specs are for stereo: a surround mix is checked as it's heard
         // folded down, as an MP3 or AAC of it is written.
         if (mix.getNumChannels() > 2)
-            mix = engine::speakers::foldToStereo(mix, {});
+            mix = engine::speakers::foldToStereo(mix, engine_.mixLayout());
         const auto m = engine::delivery::measure(mix.getReadPointer(0), mix.getReadPointer(juce::jmin(1, mix.getNumChannels() - 1)),
                                                  mix.getNumSamples(), render.sampleRate);
         *results = engine::delivery::check(engine::delivery::all()[(size_t) specIndex], m);
@@ -1463,7 +1463,7 @@ void MainComponent::measureMixForReference(std::function<void()> then)
         };
         const auto mix = engine_.renderOffline(render);
         if (mix.getNumSamples() > 0)
-            *lufs = engine::exportloudness::measure(mix, render.sampleRate).integratedLufs;
+            *lufs = engine::exportloudness::measure(mix, render.sampleRate, engine_.mixLayout()).integratedLufs;
     };
     auto onFinished = [self = juce::Component::SafePointer<MainComponent>(this), lufs, then](bool cancelled)
     {
