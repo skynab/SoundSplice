@@ -23,13 +23,21 @@ namespace soundsplice::engine
 
     Two are written too: Wave64 from the header wave64Header builds, and BW64
     as JUCE's WAV writer leaves a file, with bw64Patches making its header
-    BW64's.
+    BW64's. discreteChannelPatch marks a WAV's channels as speakerless,
+    which JUCE's writer can't.
 */
 struct PcmContainer
 {
     RawPcmFormat  format;
     std::uint64_t dataOffset = 0; // where the first frame starts
     std::uint64_t frames     = 0;
+
+    /** WAVE_FORMAT_EXTENSIBLE's dwChannelMask: a bit per speaker the
+        channels are for, in that order (bit 0 front left, 1 front right,
+        2 centre, 3 LFE...), 0 for channels that are for no speaker in
+        particular. Nothing when the header doesn't say, as a plain
+        WAVEFORMATEX doesn't. */
+    std::optional<std::uint32_t> channelMask;
 };
 
 namespace pcmcontainer
@@ -79,15 +87,21 @@ namespace pcmcontainer
             return std::nullopt;
         }
 
-        /** A WAVEFORMATEX (and WAVEFORMATEXTENSIBLE) body into @p out. */
-        inline bool parseWaveFormat(const std::uint8_t* fmt, std::uint64_t size, RawPcmFormat& out)
+        /** A WAVEFORMATEX (and WAVEFORMATEXTENSIBLE) body into @p out, and an
+            extensible one's speaker mask into @p mask. */
+        inline bool parseWaveFormat(const std::uint8_t* fmt, std::uint64_t size, RawPcmFormat& out,
+                                    std::optional<std::uint32_t>* mask = nullptr)
         {
             if (size < 16)
                 return false;
 
             int tag = (int) littleEndian(fmt, 2);
             if (tag == 0xfffe && size >= 26) // extensible: the real tag starts the sub-format GUID
+            {
                 tag = (int) littleEndian(fmt + 24, 2);
+                if (mask != nullptr)
+                    *mask = (std::uint32_t) littleEndian(fmt + 20, 4);
+            }
 
             const auto encoding = waveEncoding(tag, (int) littleEndian(fmt + 14, 2));
             if (! encoding)
@@ -141,9 +155,11 @@ namespace pcmcontainer
         data chunk's header. The samples follow it, then zeros to the 8-byte
         boundary every Wave64 chunk ends on. Its length doesn't depend on
         @p dataBytes, so a writer writes it first and again once it knows.
-        8-bit samples are unsigned, as in WAV; @p floating is 32-bit float. */
+        8-bit samples are unsigned, as in WAV; @p floating is 32-bit float.
+        @p channelMask is the speakers the channels are for (PcmContainer::
+        channelMask), 0 for none; mono and stereo files don't say. */
     inline std::vector<std::uint8_t> wave64Header(int channels, double sampleRate, int bits, bool floating,
-                                                  std::uint64_t dataBytes)
+                                                  std::uint64_t dataBytes, std::uint32_t channelMask = 0)
     {
         const bool          extensible = channels > 2;
         const std::uint64_t fmtBody    = extensible ? 40 : 16;
@@ -166,11 +182,11 @@ namespace pcmcontainer
         detail::putLittleEndian(out, (std::uint64_t) bits, 2);
         if (extensible)
         {
-            // No speaker positions, then the sub-format: PCM's or float's GUID.
+            // The speaker positions, then the sub-format: PCM's or float's GUID.
             static constexpr std::uint8_t guidTail[] { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 };
             detail::putLittleEndian(out, 22, 2);
             detail::putLittleEndian(out, (std::uint64_t) bits, 2);
-            detail::putLittleEndian(out, 0, 4);
+            detail::putLittleEndian(out, channelMask, 4);
             detail::putLittleEndian(out, (std::uint64_t) tag, 4);
             detail::putBytes(out, guidTail, sizeof guidTail);
         }
@@ -272,6 +288,58 @@ namespace pcmcontainer
         return patches;
     }
 
+    /** What to write over a RIFF WAVE file of more than two channels, as
+        JUCE's WAV writer leaves one with no speaker positions, to say its
+        channels are for no speaker in particular: WAVE_FORMAT_EXTENSIBLE with
+        a mask of 0. Written as a plain WAVEFORMATEX, a reader takes them for
+        the first speakers in WAV's order (six channels for 5.1), and six
+        microphones would come back as a centre, an LFE and surrounds.
+
+        JUCE pads its header so that it's the same length either way: the
+        padding chunk before a 16-byte format chunk is 24 bytes longer than
+        before a 40-byte one, so the two become the other two in place.
+        Nothing if the file isn't laid out that way, or already says (an
+        RF64 file is always extensible). */
+    inline std::optional<Patch> discreteChannelPatch(const ReadAt& read, std::uint64_t fileLength)
+    {
+        constexpr std::uint64_t junkBody = 28 + 24, fmtBody = 16;
+        constexpr std::uint64_t length   = 12 + 8 + junkBody + 8 + fmtBody;
+
+        std::uint8_t header[length];
+        if (fileLength < length || ! read(0, header, sizeof header))
+            return std::nullopt;
+        if (std::memcmp(header, "RIFF", 4) != 0 || std::memcmp(header + 8, "WAVE", 4) != 0
+            || std::memcmp(header + 12, "JUNK", 4) != 0 || detail::littleEndian(header + 16, 4) != junkBody)
+            return std::nullopt;
+
+        const std::uint8_t* fmt = header + 12 + 8 + junkBody;
+        if (std::memcmp(fmt, "fmt ", 4) != 0 || detail::littleEndian(fmt + 4, 4) != fmtBody)
+            return std::nullopt;
+        const std::uint8_t* body = fmt + 8;
+        const auto tag      = detail::littleEndian(body, 2);
+        const auto channels = detail::littleEndian(body + 2, 2);
+        const auto bits     = detail::littleEndian(body + 14, 2);
+        if ((tag != 1 && tag != 3) || channels <= 2)
+            return std::nullopt;
+
+        Patch patch { 12, {} };
+        detail::putId(patch.bytes, "JUNK");
+        detail::putLittleEndian(patch.bytes, junkBody - 24, 4);
+        patch.bytes.resize(patch.bytes.size() + (std::size_t) (junkBody - 24), 0);
+
+        static constexpr std::uint8_t guidTail[] { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 };
+        detail::putId(patch.bytes, "fmt ");
+        detail::putLittleEndian(patch.bytes, 40, 4);
+        detail::putLittleEndian(patch.bytes, 0xfffe, 2);
+        detail::putBytes(patch.bytes, body + 2, 14); // channels, rate, bytes a second, block size, bits
+        detail::putLittleEndian(patch.bytes, 22, 2);
+        detail::putLittleEndian(patch.bytes, bits, 2);
+        detail::putLittleEndian(patch.bytes, 0, 4); // no speakers
+        detail::putLittleEndian(patch.bytes, tag, 4);
+        detail::putBytes(patch.bytes, guidTail, sizeof guidTail);
+        return patch;
+    }
+
     /** A Sony Wave64 file: GUID chunk ids, 64-bit sizes that count the
         24-byte chunk header, and chunks padded to 8 bytes. */
     inline std::optional<PcmContainer> parseWave64(const ReadAt& read, std::uint64_t fileLength)
@@ -301,7 +369,7 @@ namespace pcmcontainer
             {
                 std::uint8_t fmt[40] {};
                 const auto   wanted = (std::size_t) std::min<std::uint64_t>(body, sizeof fmt);
-                if (! read(at + 24, fmt, wanted) || ! detail::parseWaveFormat(fmt, wanted, out.format))
+                if (! read(at + 24, fmt, wanted) || ! detail::parseWaveFormat(fmt, wanted, out.format, &out.channelMask))
                     return std::nullopt;
                 haveFormat = true;
             }
@@ -355,7 +423,7 @@ namespace pcmcontainer
             {
                 std::uint8_t fmt[40] {};
                 const auto   wanted = (std::size_t) std::min<std::uint64_t>(size, sizeof fmt);
-                if (! read(at + 8, fmt, wanted) || ! detail::parseWaveFormat(fmt, wanted, out.format))
+                if (! read(at + 8, fmt, wanted) || ! detail::parseWaveFormat(fmt, wanted, out.format, &out.channelMask))
                     return std::nullopt;
                 haveFormat = true;
             }

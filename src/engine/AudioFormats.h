@@ -48,6 +48,19 @@ namespace audioformats
         leaving the file as it was, if it isn't laid out as JUCE lays one out. */
     bool convertToBw64(const juce::File& file);
 
+    /** Which speaker each of @p file's channels is for, as its header says
+        (a WAV's or Wave64's channel mask), or as WAV has it for that many
+        channels when it doesn't say. Empty if it can't be read. See
+        engine/SpeakerLayout.h. */
+    juce::AudioChannelSet channelLayoutOf(const juce::File& file);
+
+    /** Makes the WAV of more than two channels that JUCE's writer left at
+        @p file, with no speakers given, say its channels are for no speaker
+        in particular, in place (pcmcontainer::discreteChannelPatch): read
+        back, they'd be taken for 5.1 or whatever WAV's first speakers are.
+        False, leaving the file as it was, if it isn't laid out that way. */
+    bool markDiscreteChannels(const juce::File& file);
+
     /** The two formats written by their own libraries rather than a JUCE
         writer. Each writes @p audio whole, with @p tags, or nothing.
 

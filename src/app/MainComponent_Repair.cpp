@@ -839,7 +839,7 @@ void MainComponent::playPreview(preview::Mode mode)
     for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
         std::copy_n(chosen[(size_t) ch].data(), juce::jmin(buffer.getNumSamples(), (int) chosen[(size_t) ch].size()),
                     buffer.getWritePointer(ch));
-    engine_.startAudition(buffer, previewRate_);
+    engine_.startAudition(buffer, previewRate_, selectedClipLayout(buffer.getNumChannels()));
 
     static const char* names[] { "processed", "original", "difference - only what the effect changes" };
     showStatus(juce::String("Previewing: ") + names[(int) mode]);

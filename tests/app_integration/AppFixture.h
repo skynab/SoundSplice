@@ -50,6 +50,8 @@ struct MainComponentTestAccess
     using CloseChoice = MainComponent::CloseChoice;
 
     static void setGainDb(MainComponent& m, float db)            { m.setSelectedClipGainDb(db); }
+    /** Apply Effects' Apply, with @p chain, on the editor's selection. */
+    static void applyEffects(MainComponent& m, const std::vector<model::EffectSlot>& chain) { m.applyEffectsToSelection(chain); }
     static bool saveProjectTo(MainComponent& m, const juce::File& f) { return m.writeProjectTo(f); }
     static void setProjectFile(MainComponent& m, const juce::File& f) { m.projectFile_ = f; }
     static void syncEngine(MainComponent& m)                     { m.syncEngineTracks(); }

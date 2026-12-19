@@ -562,6 +562,9 @@ private:
     // Saving a Waveform file - see MainComponent_WaveformFiles.cpp.
     void                   saveOpenFile(bool askWhere);
     bool                   writeOpenFileTo(const juce::File& target);
+    /** Which speaker each of the selected clip's @p channels channels is
+        for (engine/SpeakerLayout.h), from the file it came from. */
+    juce::AudioChannelSet  selectedClipLayout(int channels) const;
     bool                   canSaveOpenFileInPlace(int clipId) const;
     bool                   saveOpenFileInPlace(int clipId);
 

@@ -350,6 +350,7 @@ public:
         storedEdits_.clear();
         clearSpectrogram();
         sampleDetail_ = {};
+        channelNames_.clear(); // an input's channels, numbered
 
         updating_ = true;
         gainSlider_.setValue(0.0, juce::dontSendNotification);
@@ -460,6 +461,20 @@ public:
         const double from = geometry_.visibleStartSeconds;
         return { from, from + juce::jmax(0.0, geometry_.secondsPerPixel) * (double) waveformArea().getWidth() };
     }
+
+    /** A name for each lane of a file of more than two channels - the
+        speaker each is for (engine::speakers::channelNames) - or none, to
+        number them (and call stereo's L and R). Names of a different count
+        than the lanes aren't used. */
+    void setChannelNames(juce::StringArray names)
+    {
+        if (names == channelNames_)
+            return;
+        channelNames_ = std::move(names);
+        repaint();
+    }
+
+    const juce::StringArray& channelNames() const { return channelNames_; }
 
     /** The decoded peaks for the clip on show. Built by the owner (which is
         what reads files) and pushed in only when the file actually changes —
@@ -830,8 +845,10 @@ public:
 
             g.setColour(theme::colour(*this, theme::textId).withAlpha(0.5f));
             g.setFont(theme::monoFont(10.0f));
-            const juce::String name = channels == 2 ? (ch == 0 ? "L" : "R") : juce::String(ch + 1);
-            g.drawText(name, lane.getX() + 6, lane.getY() + 3, 24, 14, juce::Justification::topLeft);
+            const juce::String name = channelNames_.size() == channels ? channelNames_[ch]
+                                    : channels == 2                   ? juce::String(ch == 0 ? "L" : "R")
+                                                                      : juce::String(ch + 1);
+            g.drawText(name, lane.getX() + 6, lane.getY() + 3, 40, 14, juce::Justification::topLeft);
 
             paintScale(g, lane.withX(lane.getRight() + 6).withWidth(kScaleGutter - 6));
         }
@@ -2162,6 +2179,7 @@ private:
     bool             fileDragActive_     = false;
     double           playheadSeconds_    = 0.0;
     WaveformPeaks    peaks_;
+    juce::StringArray channelNames_; // the lanes', when the owner names them
     SampleDetail     sampleDetail_; // the visible samples, once zoomed in past the peaks
     double           peaksSampleRate_ = 0.0;
     bool             dbScale_         = false;

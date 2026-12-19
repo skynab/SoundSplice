@@ -136,6 +136,12 @@ void MainComponent::refreshAudioEditorForSelected()
             }
             waveformPeaksSampleRate_ = audio.sequence.sampleRate;
 
+            // A file of more than two channels has its lanes named for
+            // their speakers: L R C LFE Ls Rs, not 1 to 6.
+            const int channels = waveformPeaks_.numChannels();
+            audioEditor_.setChannelNames(channels > 2 ? engine::speakers::channelNames(selectedClipLayout(channels))
+                                                      : juce::StringArray());
+
             if (spectrogram)
                 audioEditor_.setSpectrogram(spectrogram->finish());
         }
@@ -1405,7 +1411,7 @@ void MainComponent::previewEffectsOnSelection(const std::vector<model::EffectSlo
 
     // The song stops: a preview heard over the mix is hard to judge.
     post(Cmd::SetPlaying, 0.0);
-    engine_.startAudition(block, sampleRate);
+    engine_.startAudition(block, sampleRate, selectedClipLayout(block.getNumChannels()));
     showStatus("Previewing " + juce::String((double) count / sampleRate, 1) + "s - press Preview again to stop");
 }
 

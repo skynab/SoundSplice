@@ -4,6 +4,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <engine/AudioFormats.h>
+#include <engine/SpeakerLayout.h>
 
 #include <algorithm>
 #include <cmath>
@@ -327,4 +328,91 @@ TEST_CASE("Wave64, RF64 and CAF files import through their readers", "[gui][audi
     const auto misnamed = temp.root.getChildFile("take.rf64");
     REQUIRE(file.copyFileTo(misnamed));
     REQUIRE(open(misnamed) == nullptr);
+}
+
+namespace
+{
+    /** @p layout's worth of channels, each a ramp of its own height, written
+        by @p format (with @p layout, or only its channel count). */
+    juce::File writeChannels(juce::AudioFormat& format, const juce::File& file, const juce::AudioChannelSet& layout,
+                             bool giveLayout)
+    {
+        const int                channels = layout.size();
+        juce::AudioBuffer<float> audio(channels, 64);
+        for (int ch = 0; ch < channels; ++ch)
+            for (int i = 0; i < 64; ++i)
+                audio.setSample(ch, i, 0.1f * (float) (ch + 1) * (float) i / 64.0f);
+
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(file);
+        auto options = juce::AudioFormatWriterOptions{}.withSampleRate(48000.0).withBitsPerSample(24).withNumChannels(channels);
+        if (giveLayout)
+            options = options.withChannelLayout(layout);
+        auto writer = format.createWriterFor(stream, options);
+        REQUIRE(writer != nullptr);
+        REQUIRE(writer->writeFromAudioSampleBuffer(audio, 0, 64));
+        return file;
+    }
+}
+
+TEST_CASE("A Wave64 file keeps the speakers its channels are for", "[gui][audioformats][speakers]")
+{
+    TempFolder temp;
+    auto       wave64 = audioformats::createWave64Format();
+
+    for (const auto& layout : { juce::AudioChannelSet::create5point1(), juce::AudioChannelSet::discreteChannels(6),
+                                speakers::layoutFromMask(0x63f, 8) })
+    {
+        INFO(layout.getSpeakerArrangementAsString());
+        REQUIRE(wave64->isChannelLayoutSupported(layout));
+        const auto file = writeChannels(*wave64, temp.root.getNonexistentChildFile("take", ".w64"), layout, true);
+
+        auto reader = open(file);
+        REQUIRE(reader != nullptr);
+        REQUIRE(reader->numChannels == (unsigned int) layout.size());
+        CHECK(reader->getChannelLayout() == layout);
+        CHECK(audioformats::channelLayoutOf(file) == layout);
+        const auto audio = readAll(*reader);
+        CHECK_THAT(audio.getSample(layout.size() - 1, 32), WithinAbs(0.1f * (float) layout.size() * 0.5f, 1e-5));
+    }
+
+    // Given only a count, as a WAV is: WAV's speakers for that many.
+    const auto counted = writeChannels(*wave64, temp.root.getChildFile("counted.w64"),
+                                       juce::AudioChannelSet::discreteChannels(6), false);
+    CHECK(audioformats::channelLayoutOf(counted) == juce::AudioChannelSet::create5point1());
+
+    // JUCE's own 7.1 has rear speakers WAV has no bits for.
+    CHECK_FALSE(wave64->isChannelLayoutSupported(juce::AudioChannelSet::create7point1()));
+}
+
+TEST_CASE("A WAV of channels for no speaker reads back as that once it's marked", "[gui][audioformats][speakers]")
+{
+    TempFolder           temp;
+    juce::WavAudioFormat wav;
+    const auto           six  = juce::AudioChannelSet::discreteChannels(6);
+    const auto           file = writeChannels(wav, temp.root.getChildFile("six mics.wav"), six, true);
+
+    // As JUCE writes it, a reader takes six channels for 5.1.
+    REQUIRE(audioformats::channelLayoutOf(file) == juce::AudioChannelSet::create5point1());
+    const auto before = readAll(*open(file));
+
+    REQUIRE(audioformats::markDiscreteChannels(file));
+    CHECK(audioformats::channelLayoutOf(file) == six);
+    const auto after = readAll(*open(file));
+    REQUIRE(after.getNumChannels() == 6);
+    REQUIRE(after.getNumSamples() == before.getNumSamples());
+    for (int ch = 0; ch < 6; ++ch)
+        for (int i = 0; i < after.getNumSamples(); ++i)
+            REQUIRE(after.getSample(ch, i) == before.getSample(ch, i));
+
+    // Once is all: marked, it says so already.
+    CHECK_FALSE(audioformats::markDiscreteChannels(file));
+
+    // And a BW64 made of it keeps it.
+    REQUIRE(audioformats::convertToBw64(file));
+    CHECK(audioformats::channelLayoutOf(file) == six);
+
+    // A 5.1 WAV, which JUCE writes with its mask, isn't touched.
+    const auto surround = writeChannels(wav, temp.root.getChildFile("mix.wav"), juce::AudioChannelSet::create5point1(), true);
+    CHECK_FALSE(audioformats::markDiscreteChannels(surround));
+    CHECK(audioformats::channelLayoutOf(surround) == juce::AudioChannelSet::create5point1());
 }

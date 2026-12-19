@@ -2,6 +2,7 @@
 #include "engine/HqStretch.h"
 
 #include "engine/SequenceAudioFormat.h"
+#include "engine/SpeakerLayout.h"
 #include "rt/RealtimeGuard.h"
 
 #include <algorithm>
@@ -151,7 +152,8 @@ bool AudioEngine::loadAudioFile(const juce::File& file)
     return true;
 }
 
-void AudioEngine::startAudition(const juce::AudioBuffer<float>& audio, double sampleRate)
+void AudioEngine::startAudition(const juce::AudioBuffer<float>& audio, double sampleRate,
+                                const juce::AudioChannelSet& layout)
 {
     audition_.collectRetired();
 
@@ -162,12 +164,17 @@ void AudioEngine::startAudition(const juce::AudioBuffer<float>& audio, double sa
     }
 
     // Copied into a ClipData here, on the message thread, so the audio thread
-    // receives a finished buffer it never has to allocate for.
+    // receives a finished buffer it never has to allocate for. More than two
+    // channels are folded down on the way, so a 5.1 file's centre and
+    // surrounds are heard too, not only its front left and right.
     auto clip = std::make_unique<ClipData>();
-    clip->audio.makeCopyOf(audio);
+    if (audio.getNumChannels() > 2)
+        clip->audio = speakers::foldToStereo(audio, layout);
+    else
+        clip->audio.makeCopyOf(audio);
     clip->sourceSampleRate = sampleRate;
-    clip->numChannels      = audio.getNumChannels();
-    clip->lengthSamples    = audio.getNumSamples();
+    clip->numChannels      = clip->audio.getNumChannels();
+    clip->lengthSamples    = clip->audio.getNumSamples();
 
     audition_.play(std::move(clip));
 }

@@ -40,6 +40,28 @@ inline EffectRenderResult renderEffectChain(const std::vector<model::EffectSlot>
 {
     constexpr int kRenderBlockSize = 512;
 
+    // A chain runs on two channels at most - a built-in effect keeps state
+    // for two, and a plugin is prepared for stereo - so audio of more runs
+    // through it a pair at a time (1-2, 3-4, 5-6...), each pair through a
+    // chain of its own: every channel gets the effect, and whatever an
+    // effect links across channels, such as a compressor's gain, it links
+    // within each pair. Into a copy, so a failure leaves nothing half done.
+    if (block.getNumChannels() > 2)
+    {
+        juce::AudioBuffer<float> work;
+        work.makeCopyOf(block);
+        for (int first = 0; first < work.getNumChannels(); first += 2)
+        {
+            juce::AudioBuffer<float> pair(work.getArrayOfWritePointers() + first,
+                                          juce::jmin(2, work.getNumChannels() - first), work.getNumSamples());
+            if (auto result = renderEffectChain(chain, pair, sampleRate, bpm, plugins); ! result.ok)
+                return result;
+        }
+        for (int ch = 0; ch < block.getNumChannels(); ++ch)
+            block.copyFrom(ch, 0, work, ch, 0, block.getNumSamples());
+        return {};
+    }
+
     engine::EffectChain built;
     for (const auto& slot : chain)
     {

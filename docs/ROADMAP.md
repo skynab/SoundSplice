@@ -397,8 +397,16 @@ voice, podcast and restoration work:
    from it instead of losing redo: the History pane (View > History) lists every step to go to, compares
    one with now in plain words (`src/model/SongDiff.h`), and keeps the steps an edit after an undo would
    have thrown away as branches to switch back to (`src/model/History.h`, `src/app/HistoryPane.h`)
-10. **Multichannel/ambisonic import and export** (REAPER-grade channel counts) for game and
-    immersive audio
+10. 🟡 **Multichannel/ambisonic import and export** (REAPER-grade channel counts) for game and
+    immersive audio. ✅ **Files of more than two channels in the Waveform editor**: opened, edited and saved
+    with every channel in its place and the speakers the file gives them - a 5.1 mix stays 5.1, a 7.1 the WAV
+    7.1 it was, six microphones six numbered channels (JUCE's writer, given only a count, would make them all
+    its default; a WAV's channels for no speaker are marked so in its header, `pcmcontainer::discreteChannelPatch`,
+    and Wave64 keeps its channel mask). Lanes are named for their speakers (L R C LFE Ls Rs), the file is heard
+    folded down to stereo as ITU-R BS.775 has it (numbered channels alternate sides; `src/engine/SpeakerLayout.h`),
+    and Apply Effects runs on every channel, a pair at a time. ⬜ Multichannel tracks and buses in the
+    Multitrack mix, and export of more than two channels · ⬜ ambisonics (AmbiX) and BW64's ADM metadata ·
+    ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no say in it)
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane

@@ -14,6 +14,7 @@
 #include "engine/Resample.h"
 
 #include "engine/PcmContainers.h"
+#include "engine/SpeakerLayout.h"
 
 #if JUCE_WINDOWS
  #include <mfapi.h>
@@ -94,6 +95,17 @@ namespace
             return true;
         }
 
+        /** The speakers the header gives the channels, or the default for
+            that many when it doesn't say (or says nothing more than mono or
+            stereo, which a mask of 0 means for two channels in WAV). */
+        juce::AudioChannelSet getChannelLayout() override
+        {
+            const int channels = container_.format.channels;
+            if (! container_.channelMask || channels <= 2)
+                return speakers::defaultLayout(channels);
+            return speakers::layoutFromMask(*container_.channelMask, channels);
+        }
+
     private:
         PcmContainer              container_;
         std::vector<std::uint8_t> bytes_;
@@ -154,8 +166,10 @@ namespace
     class Wave64Writer final : public juce::AudioFormatWriter
     {
     public:
-        Wave64Writer(juce::OutputStream* out, double rate, unsigned int channels, unsigned int bits, bool floating)
-            : juce::AudioFormatWriter(out, "Wave64 file", rate, channels, bits), start_(out->getPosition())
+        Wave64Writer(juce::OutputStream* out, double rate, unsigned int channels, unsigned int bits, bool floating,
+                     std::uint32_t channelMask)
+            : juce::AudioFormatWriter(out, "Wave64 file", rate, channels, bits), start_(out->getPosition()),
+              channelMask_(channelMask)
         {
             usesFloatingPointData = floating;
             writeHeader();
@@ -209,12 +223,13 @@ namespace
         void writeHeader()
         {
             const auto header = pcmcontainer::wave64Header((int) numChannels, sampleRate, (int) bitsPerSample,
-                                                           usesFloatingPointData, dataBytes_);
+                                                           usesFloatingPointData, dataBytes_, channelMask_);
             if (output->setPosition(start_))
                 output->write(header.data(), header.size());
         }
 
         juce::int64       start_;
+        std::uint32_t     channelMask_;
         std::uint64_t     dataBytes_ = 0;
         juce::MemoryBlock block_;
         bool              failed_ = false;
@@ -234,6 +249,14 @@ namespace
 
         juce::Array<int> getPossibleBitDepths() override { return { 8, 16, 24, 32 }; }
 
+        /** Any speakers WAV has a bit for, or numbered channels. */
+        bool isChannelLayoutSupported(const juce::AudioChannelSet& layout) override
+        {
+            return layout.size() > 0 && (layout.isDiscreteLayout() || speakers::maskFor(layout) != 0);
+        }
+
+        /** With the options' channel layout or, as WAV is written, the
+            default for that many channels. */
         std::unique_ptr<juce::AudioFormatWriter> createWriterFor(std::unique_ptr<juce::OutputStream>& stream,
                                                                  const juce::AudioFormatWriterOptions& options) override
         {
@@ -242,9 +265,15 @@ namespace
                 || options.getSampleRate() <= 0.0)
                 return nullptr;
 
+            const int  channels = options.getNumChannels();
+            const auto layout   = options.getChannelLayout().value_or(speakers::defaultLayout(channels));
+            if (! isChannelLayoutSupported(layout))
+                return nullptr;
+
             const bool floating = bits == 32 && options.getSampleFormat() != juce::AudioFormatWriterOptions::SampleFormat::integral;
             return std::make_unique<Wave64Writer>(std::exchange(stream, {}).release(), options.getSampleRate(),
-                                                  (unsigned int) options.getNumChannels(), (unsigned int) bits, floating);
+                                                  (unsigned int) channels, (unsigned int) bits, floating,
+                                                  speakers::maskFor(layout));
         }
 
         using juce::AudioFormat::createWriterFor;
@@ -877,6 +906,41 @@ namespace audioformats
                 return false;
         out.flush();
         return out.getStatus().wasOk();
+    }
+
+    bool markDiscreteChannels(const juce::File& file)
+    {
+        std::optional<pcmcontainer::Patch> patch;
+        {
+            juce::FileInputStream in(file);
+            if (in.failedToOpen())
+                return false;
+            const pcmcontainer::ReadAt read = [&in](std::uint64_t offset, std::uint8_t* destination, std::size_t count)
+            {
+                return in.setPosition((juce::int64) offset) && in.read(destination, (int) count) == (int) count;
+            };
+            patch = pcmcontainer::discreteChannelPatch(read, (std::uint64_t) in.getTotalLength());
+        }
+        if (! patch)
+            return false;
+
+        // Opened for writing without being emptied: only the header changes.
+        juce::FileOutputStream out(file);
+        if (out.failedToOpen() || ! out.setPosition((juce::int64) patch->offset)
+            || ! out.write(patch->bytes.data(), patch->bytes.size()))
+            return false;
+        out.flush();
+        return out.getStatus().wasOk();
+    }
+
+    juce::AudioChannelSet channelLayoutOf(const juce::File& file)
+    {
+        juce::AudioFormatManager formats;
+        registerAll(formats);
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+        if (reader == nullptr || reader->numChannels == 0)
+            return {};
+        return speakers::layoutFor(reader->getChannelLayout(), (int) reader->numChannels);
     }
 
     bool writeWavPack(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate, int bits,

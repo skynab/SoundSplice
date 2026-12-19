@@ -104,8 +104,11 @@ public:
     /** Plays @p audio (recorded at @p sampleRate) once from its start, on its
         own clock rather than the song's, replacing any audition already
         playing. For previewing effects on a selection; never exported — see
-        AuditionPlayer. Message thread. */
-    void startAudition(const juce::AudioBuffer<float>& audio, double sampleRate);
+        AuditionPlayer. More than two channels are folded down to stereo by
+        the speakers @p layout gives them (engine/SpeakerLayout.h; the default
+        for that many channels when it isn't theirs). Message thread. */
+    void startAudition(const juce::AudioBuffer<float>& audio, double sampleRate,
+                       const juce::AudioChannelSet& layout = {});
     void stopAudition();
     bool isAuditioning() const noexcept { return audition_.isPlaying(); }
 

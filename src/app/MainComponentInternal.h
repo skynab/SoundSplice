@@ -26,6 +26,7 @@
 #include "engine/EffectSlotFactory.h"
 #include "engine/OfflineRenderer.h"
 #include "engine/SequenceAudioFormat.h"
+#include "engine/SpeakerLayout.h"
 #include "model/RazorEdits.h"
 #include "model/Favorites.h"
 #include "model/Folders.h"

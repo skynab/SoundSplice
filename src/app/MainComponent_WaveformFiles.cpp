@@ -59,6 +59,31 @@ namespace
     }
 }
 
+/** The speakers of the selected clip's @p channels channels: as the file
+    it was opened from has them, or else the file it plays, whichever of
+    those has that many channels - an edit's sequence of blocks doesn't
+    say, so it's the file before the edits that does. WAV's default for that
+    many channels when neither says. */
+juce::AudioChannelSet MainComponent::selectedClipLayout(int channels) const
+{
+    const auto* clip = selectedAudioClip();
+    if (clip == nullptr || channels <= 2)
+        return engine::speakers::defaultLayout(channels);
+
+    const auto& track = history_.current().tracks[(size_t) selectedTrackIndex_];
+    for (const auto* path : { &track.waveformSource, &clip->audioFile })
+    {
+        if (path->empty())
+            continue;
+        const auto file = app::media::fileFromPath(*path);
+        if (! file.existsAsFile() || engine::sequencefile::isSequenceFile(file))
+            continue;
+        if (const auto layout = engine::audioformats::channelLayoutOf(file); layout.size() == channels)
+            return layout;
+    }
+    return engine::speakers::defaultLayout(channels);
+}
+
 bool MainComponent::isWaveformFileModified(const model::Track& track) const
 {
     // A file with no record - opened in a session before this one - has no
@@ -204,6 +229,13 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
     if (! format->getPossibleBitDepths().contains(bits))
         bits = format->getPossibleBitDepths().contains(24) ? 24 : format->getPossibleBitDepths().getLast();
 
+    // With the speakers the file had: given only a channel count, the writer
+    // would make every six-channel file 5.1, six microphones included, and
+    // a 7.1 one a different 7.1. Formats with no say in it get the count.
+    const auto layout       = selectedClipLayout(buffer.getNumChannels());
+    const bool sayLayout    = buffer.getNumChannels() > 2 && format->isChannelLayoutSupported(layout);
+    const bool markNumbered = sayLayout && layout.isDiscreteLayout() && target.hasFileExtension(".wav");
+
     stopFilePlayback(false);
 
     juce::TemporaryFile temp(target);
@@ -220,6 +252,8 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
                            .withBitsPerSample(bits);
         if (floating && format->getPossibleBitDepths().contains(32))
             options = options.withBitsPerSample(32).withSampleFormat(juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
+        if (sayLayout)
+            options = options.withChannelLayout(layout);
         auto writer = format->createWriterFor(stream, options);
         if (writer == nullptr || ! writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()))
         {
@@ -227,6 +261,12 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
             return false;
         }
     }
+
+    // JUCE writes a WAV whose channels are for no speaker as though they
+    // were for the first ones in WAV's order; its header has to say so.
+    // Not a failure if it can't: the file still holds every channel.
+    if (markNumbered)
+        engine::audioformats::markDiscreteChannels(temp.getFile());
 
     // A BW64 file stays one: written as a WAV, then its header made BW64's.
     if (isBw64(target) && ! engine::audioformats::convertToBw64(temp.getFile()))

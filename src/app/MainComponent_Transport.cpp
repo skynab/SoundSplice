@@ -345,10 +345,11 @@ void MainComponent::toggleFilePlayback()
     juce::AudioBuffer<float> block((int) channels.size(), count);
     for (int ch = 0; ch < block.getNumChannels(); ++ch)
         std::copy(channels[(size_t) ch].begin(), channels[(size_t) ch].end(), block.getWritePointer(ch));
-    // At the level the waveform is drawn at.
+    // At the level the waveform is drawn at; a file of more than two
+    // channels folded down to the two speakers it's heard on.
     block.applyGain(juce::Decibels::decibelsToGain(clip->gainDb));
 
-    engine_.startAudition(block, rate);
+    engine_.startAudition(block, rate, selectedClipLayout(block.getNumChannels()));
     filePlayback_ = { true, clip->id, from, from + (double) count / rate, rate };
     audioEditor_.setPlaybackState(true, from);
     if (cut)

@@ -439,3 +439,111 @@ TEST_CASE("A file not laid out as JUCE's WAV writer leaves one isn't made BW64",
     Bytes junk(64, 0x42);
     REQUIRE_FALSE(bw64Patches(readerOf(junk), junk.size()));
 }
+
+TEST_CASE("A Wave64 header says which speakers its channels are for", "[engine][pcmcontainer]")
+{
+    for (const std::uint32_t mask : { 0x3fu, 0x63fu, 0u })
+    {
+        INFO("mask " << mask);
+        const int channels = mask == 0x63fu ? 8 : 6;
+        Bytes     file     = wave64Header(channels, 48000.0, 24, false, (std::uint64_t) channels * 3, mask);
+        file.resize(file.size() + (size_t) channels * 3, 0);
+        while (file.size() % 8 != 0)
+            file.push_back(0);
+
+        const auto parsed = parseWave64(readerOf(file), file.size());
+        REQUIRE(parsed);
+        REQUIRE(parsed->format.channels == channels);
+        REQUIRE(parsed->channelMask == mask);
+    }
+
+    // Mono and stereo don't say: a plain format chunk.
+    Bytes stereo = wave64Header(2, 48000.0, 16, false, 4, 0x3);
+    stereo.resize(stereo.size() + 4, 0);
+    while (stereo.size() % 8 != 0)
+        stereo.push_back(0);
+    const auto parsed = parseWave64(readerOf(stereo), stereo.size());
+    REQUIRE(parsed);
+    REQUIRE_FALSE(parsed->channelMask);
+}
+
+namespace
+{
+    /** A WAV of @p channels 16-bit channels laid out as JUCE's writer lays
+        one out with no speakers to give: the 52-byte padding chunk and the
+        16-byte format chunk, then the samples. */
+    Bytes juceMultichannelWav(int channels, std::uint64_t frames)
+    {
+        Bytes file;
+        put(file, "RIFF");
+        putLE(file, 0, 4);
+        put(file, "WAVE");
+        put(file, "JUNK");
+        putLE(file, 52, 4);
+        file.resize(file.size() + 52, 0);
+
+        const auto fmt = pcm16Format(channels, 48000);
+        put(file, "fmt ");
+        putLE(file, fmt.size(), 4);
+        file.insert(file.end(), fmt.begin(), fmt.end());
+
+        put(file, "data");
+        putLE(file, frames * (std::uint64_t) channels * 2, 4);
+        for (std::uint64_t i = 0; i < frames * (std::uint64_t) channels * 2; ++i)
+            file.push_back((std::uint8_t) i);
+
+        const auto riffSize = file.size() - 8;
+        for (int i = 0; i < 4; ++i)
+            file[4 + (size_t) i] = (std::uint8_t) (riffSize >> (8 * i));
+        return file;
+    }
+}
+
+TEST_CASE("A WAV of more than two channels can say they're for no speaker, in place", "[engine][pcmcontainer]")
+{
+    const auto wav   = juceMultichannelWav(6, 3);
+    const auto patch = discreteChannelPatch(readerOf(wav), wav.size());
+    REQUIRE(patch);
+    REQUIRE(patch->offset == 12);
+    REQUIRE(patch->bytes.size() == 8 + 52 + 8 + 16); // the two chunks it replaces, exactly
+
+    Bytes marked = wav;
+    applyPatches(marked, { *patch });
+    REQUIRE(marked.size() == wav.size());
+    REQUIRE(chunkIds(marked) == std::vector<std::string> { "JUNK", "fmt ", "data" });
+
+    // WAVEFORMATEXTENSIBLE: the same format, and a mask of no speakers.
+    const std::uint8_t* fmt = marked.data() + 12 + 8 + 28;
+    REQUIRE(std::memcmp(fmt, "fmt ", 4) == 0);
+    REQUIRE(detail::littleEndian(fmt + 4, 4) == 40);
+    REQUIRE(detail::littleEndian(fmt + 8, 2) == 0xfffe);
+    REQUIRE(std::memcmp(fmt + 10, wav.data() + 12 + 8 + 52 + 8 + 2, 14) == 0);
+    REQUIRE(detail::littleEndian(fmt + 8 + 18, 2) == 16);   // valid bits
+    REQUIRE(detail::littleEndian(fmt + 8 + 20, 4) == 0);    // no speakers
+    REQUIRE(detail::littleEndian(fmt + 8 + 24, 2) == 1);    // PCM's sub-format
+    REQUIRE(std::memcmp(marked.data() + marked.size() - 36, wav.data() + wav.size() - 36, 36) == 0); // the samples
+
+    // And it still becomes BW64, which reads it back with its mask.
+    const auto bw64 = bw64Patches(readerOf(marked), marked.size());
+    REQUIRE(bw64);
+    applyPatches(marked, *bw64);
+    const auto parsed = parseRf64(readerOf(marked), marked.size());
+    REQUIRE(parsed);
+    REQUIRE(parsed->format.channels == 6);
+    REQUIRE(parsed->channelMask == 0u);
+    REQUIRE(parsed->frames == 3);
+}
+
+TEST_CASE("Stereo, and a WAV that already says, aren't marked", "[engine][pcmcontainer]")
+{
+    const auto stereo = juceMultichannelWav(2, 3);
+    REQUIRE_FALSE(discreteChannelPatch(readerOf(stereo), stereo.size()));
+
+    // Padding of 28 is what JUCE leaves before an extensible format chunk.
+    std::uint64_t dataAt   = 0;
+    const auto    extended = juceWav(28, 2, dataAt);
+    REQUIRE_FALSE(discreteChannelPatch(readerOf(extended), extended.size()));
+
+    Bytes junk(96, 0x42);
+    REQUIRE_FALSE(discreteChannelPatch(readerOf(junk), junk.size()));
+}
