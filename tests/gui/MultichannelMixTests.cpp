@@ -484,3 +484,146 @@ TEST_CASE("A surround mix exports with its speakers, or folded for a format that
     CHECK(folded.getNumChannels() == 2);
     CHECK(engine::channelsForExport(tone, asFlac).getNumChannels() == 6);
 }
+
+TEST_CASE("The surround panner knows where each speaker is and pans between them at constant power",
+          "[gui][multichannel][panner]")
+{
+    using engine::speakers::kOffRing;
+    const auto five = engine::speakers::ringAngles(fivePointOne);
+    CHECK(five[0] == -30.0f);
+    CHECK(five[1] == 30.0f);
+    CHECK(five[2] == 0.0f);
+    CHECK(five[3] == kOffRing); // the LFE
+    CHECK(five[4] == -110.0f);
+    CHECK(five[5] == 110.0f);
+
+    const auto seven = engine::speakers::ringAngles(sevenPointOne);
+    CHECK(seven[4] == -135.0f);
+    CHECK(seven[6] == -90.0f);
+    CHECK(seven[7] == 90.0f);
+    const auto quad = engine::speakers::ringAngles(S::quadraphonic());
+    CHECK(quad[0] == -45.0f);
+    CHECK(quad[3] == 135.0f);
+
+    std::array<float, engine::speakers::kMaxMixChannels> gains {};
+
+    // On a speaker: that one alone.
+    engine::speakers::panGains(five, 6, -110.0f, gains);
+    CHECK(gains[4] == 1.0f);
+    CHECK(gains[0] + gains[1] + gains[2] + gains[3] + gains[5] == 0.0f);
+
+    // Halfway between two: both at -3 dB, the LFE never.
+    engine::speakers::panGains(five, 6, -15.0f, gains);
+    CHECK_THAT(gains[0], WithinAbs(0.7071, 1.0e-3));
+    CHECK_THAT(gains[2], WithinAbs(0.7071, 1.0e-3));
+    engine::speakers::panGains(five, 6, 180.0f, gains);
+    CHECK_THAT(gains[4], WithinAbs(0.7071, 1.0e-3));
+    CHECK_THAT(gains[5], WithinAbs(0.7071, 1.0e-3));
+    CHECK(gains[3] == 0.0f);
+
+    // All the way round, the power stays the same.
+    for (float angle = -180.0f; angle < 180.0f; angle += 7.5f)
+    {
+        engine::speakers::panGains(five, 6, angle, gains);
+        float power = 0.0f;
+        for (float gain : gains)
+            power += gain * gain;
+        INFO(angle);
+        CHECK_THAT(power, WithinAbs(1.0, 1.0e-4));
+    }
+}
+
+TEST_CASE("A panned track is placed around a 5.1 mix", "[gui][multichannel][panner]")
+{
+    JuceFixture              fixture;
+    const juce::TemporaryFile mono(".wav"), stereo(".wav");
+    engine::AudioEngine      engine(false);
+    engine.setMixChannels(6);
+    CHECK(engine.setTrackSpeakers(0, engine::TrackSpeakers::Panned)); // its chain, built for its source
+    CHECK_FALSE(engine.setTrackSpeakers(0, engine::TrackSpeakers::Panned));
+    const auto monoFile   = writeChannels(mono.getFile(), 1);
+    const auto stereoFile = writeChannels(stereo.getFile(), 2);
+    playFile(engine, monoFile);
+    engine.setActiveTrackCount(1);
+
+    const auto at = [&](float angle, float width = 60.0f, float lfe = 0.0f)
+    {
+        engine.setTrackSurroundPan(0, angle, width, lfe);
+        return render(engine);
+    };
+
+    // A mono source: on the left surround, then between it and the left.
+    auto rendered = at(-110.0f);
+    CHECK_THAT(middlePeak(rendered, 4), WithinAbs(levelOf(0), 0.003));
+    for (int ch : { 0, 1, 2, 3, 5 })
+        CHECK(middlePeak(rendered, ch) < 1.0e-4f);
+    rendered = at(-70.0f);
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(levelOf(0) * 0.7071, 0.003));
+    CHECK_THAT(middlePeak(rendered, 4), WithinAbs(levelOf(0) * 0.7071, 0.003));
+
+    // Some of it to the LFE as well.
+    rendered = at(0.0f, 60.0f, 0.5f);
+    CHECK_THAT(middlePeak(rendered, 2), WithinAbs(levelOf(0), 0.003));
+    CHECK_THAT(middlePeak(rendered, 3), WithinAbs(levelOf(0) * 0.5, 0.003));
+
+    // A stereo source: ahead at the front pair's width, as it would play
+    // on the front; behind, its two sides on the two surrounds; at no width,
+    // (L + R) / 2 in the centre.
+    playFile(engine, stereoFile);
+    rendered = at(0.0f);
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(levelOf(0), 0.003));
+    CHECK_THAT(middlePeak(rendered, 1), WithinAbs(levelOf(1), 0.003));
+    CHECK(middlePeak(rendered, 2) < 1.0e-4f);
+    rendered = at(180.0f, 140.0f);
+    CHECK_THAT(middlePeak(rendered, 5), WithinAbs(levelOf(0), 0.003)); // its left, behind, is on the listener's right
+    CHECK_THAT(middlePeak(rendered, 4), WithinAbs(levelOf(1), 0.003));
+    rendered = at(0.0f, 0.0f);
+    CHECK_THAT(middlePeak(rendered, 2), WithinAbs(0.5 * (levelOf(0) + levelOf(1)), 0.003));
+    CHECK(middlePeak(rendered, 0) < 1.0e-4f);
+
+    // Its effects run on its source: Amplify at -6 dB.
+    auto amplify           = model::makeEffectSlot(model::EffectKind::Amplify);
+    amplify.enabled        = true;
+    amplify.amplify.gainDb = -6.0f;
+    engine::EffectSlotSpec shape;
+    shape.kind = amplify.kind;
+    engine.setTrackEffectChain(0, { shape });
+    engine.setTrackEffectSlotParams(0, 0, model::effectParamValues(amplify));
+    rendered = at(0.0f);
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(levelOf(0) * juce::Decibels::decibelsToGain(-6.0f), 0.003));
+    CHECK_THAT(middlePeak(rendered, 1), WithinAbs(levelOf(1) * juce::Decibels::decibelsToGain(-6.0f), 0.003));
+
+    // In a stereo mix, Panned is the front pair, pan and all.
+    engine.setMixChannels(2);
+    playFile(engine, stereoFile);
+    rendered = render(engine);
+    REQUIRE(rendered.getNumChannels() == 2);
+    CHECK_THAT(middlePeak(rendered, 1), WithinAbs(levelOf(1) * juce::Decibels::decibelsToGain(-6.0f), 0.003));
+}
+
+TEST_CASE("A panned track's angle can be automated", "[gui][multichannel][panner]")
+{
+    JuceFixture              fixture;
+    const juce::TemporaryFile mono(".wav");
+    engine::AudioEngine      engine(false);
+    engine.setMixChannels(6);
+    engine.setTrackSpeakers(0, engine::TrackSpeakers::Panned);
+    playFile(engine, writeChannels(mono.getFile(), 1));
+    engine.setActiveTrackCount(1);
+
+    // From the left surround to the right one, round the front, over the
+    // render's eight beats.
+    engine::TrackAutomation curves;
+    curves.angle.addPoint(0.0, -110.0f);
+    curves.angle.addPoint(8.0, 110.0f);
+    engine.setTrackAutomation(0, curves);
+
+    const auto rendered = render(engine);
+    const int  quarter  = rendered.getNumSamples() / 8;
+    CHECK(rendered.getMagnitude(4, 0, quarter) > 0.9f * levelOf(0));
+    CHECK(rendered.getMagnitude(5, 0, quarter) < 0.01f);
+    CHECK(rendered.getMagnitude(5, rendered.getNumSamples() - quarter, quarter) > 0.9f * levelOf(0));
+    CHECK(rendered.getMagnitude(4, rendered.getNumSamples() - quarter, quarter) < 0.01f);
+    // Halfway, ahead: the centre.
+    CHECK(rendered.getMagnitude(2, rendered.getNumSamples() / 2 - quarter / 4, quarter / 2) > 0.9f * levelOf(0));
+}

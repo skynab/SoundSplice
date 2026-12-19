@@ -409,16 +409,27 @@ public:
         outputs. Changing it suspends the device for a moment and prepares
         everything again, and drops the clips' effect chains: every track's
         clips have to be submitted again after it (setTrackAudioClips), for
-        their routes into the new mix as well. Message thread. */
-    void setMixChannels(int channels);
+        their routes into the new mix as well. True if it changed: every
+        effect chain was built again, so any plugin editor open on one has
+        to close. Message thread. */
+    bool setMixChannels(int channels);
     int  mixChannels() const noexcept { return mixChannels_; }
     const juce::AudioChannelSet& mixLayout() const noexcept { return mixLayout_; }
 
     /** Which speakers track @p index's mono and stereo clips play on in a
         mix wider than stereo (model::Track::speakers), and so which pair its
         pan moves it between. Reaches its clips at their next submission
-        (setTrackAudioClips). Message thread. */
-    void setTrackSpeakers(int index, TrackSpeakers speakers);
+        (setTrackAudioClips). True if the track's effect chain was built
+        again for it - becoming panned or no longer, its effects work on
+        another width - so a plugin editor open on it has to close. Message
+        thread. */
+    bool setTrackSpeakers(int index, TrackSpeakers speakers);
+
+    /** Where a track panned around a surround mix (TrackSpeakers::Panned)
+        is: @p angleDegrees around the listener (0 ahead, negative left, 180
+        behind), a stereo source's two channels @p widthDegrees apart (0-180),
+        and @p lfe (0-1) of it sent to the LFE. Message thread. */
+    void setTrackSurroundPan(int index, float angleDegrees, float widthDegrees, float lfe);
 
     /** One send from a track to a bus (engine/MixRouting.h), by indices. */
     struct SendSpec
@@ -844,7 +855,6 @@ private:
     // stereo device, and which meter bar it shows on.
     std::vector<std::pair<int, int>>                            mixGroups_ { { 0, 2 } };
     std::array<speakers::StereoGain, speakers::kMaxMixChannels> foldGains_ {};
-    std::array<std::uint8_t, speakers::kMaxMixChannels>         meterSides_ { 1, 2, 3, 3, 3, 3, 3, 3 };
 
     // Where a mix wider than the device is rendered before it's folded
     // down: sized in prepareAll, generously, since a device may hand over
@@ -852,6 +862,10 @@ private:
     juce::AudioBuffer<float> mixScratch_;
 
     std::array<TrackSpeakers, kMaxTracks> trackSpeakers_ {};
+
+    /** Whether track @p index is panned around the mix: on Panned, in a
+        mix wider than stereo. */
+    bool isPanned(int index) const noexcept;
 
     /** Sets track @p index's pan pair from its speakers in this mix. */
     void updatePanPair(int index) noexcept;

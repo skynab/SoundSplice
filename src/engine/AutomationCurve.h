@@ -101,10 +101,11 @@ struct TrackAutomation
 {
     AutomationCurve gain;      // dB
     AutomationCurve pan;       // -1..+1
+    AutomationCurve angle;     // degrees, a surround-panned track's (see MixerTrack::panAngle)
 
     std::vector<EffectParamCurve> effects;
 
-    bool any() const noexcept { return ! gain.empty() || ! pan.empty() || ! effects.empty(); }
+    bool any() const noexcept { return ! gain.empty() || ! pan.empty() || ! angle.empty() || ! effects.empty(); }
 };
 
 } // namespace soundsplice::engine

@@ -55,6 +55,8 @@ inline AutomationRange automationRangeFor(model::TrackParam param)
             return { -60.0f, 6.0f, "+6 dB", "-60 dB", 0.0f };
         case model::TrackParam::Pan:
             return { -1.0f, 1.0f, "R", "L", 0.0f };
+        case model::TrackParam::SurroundAngle:
+            return { -180.0f, 180.0f, "Behind (R)", "Behind (L)", 0.0f };
     }
     return { 0.0f, 1.0f, "1", "0", 0.0f };
 }

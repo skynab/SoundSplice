@@ -95,7 +95,9 @@ public:
 
             const auto& target = write.key.target;
             if (! target.isEffect())
-                (target.trackParam == model::TrackParam::Gain ? curves.gain : curves.pan) = {};
+                (target.trackParam == model::TrackParam::Gain ? curves.gain
+                 : target.trackParam == model::TrackParam::Pan ? curves.pan
+                                                                : curves.angle) = {};
             else
                 curves.effects.erase(std::remove_if(curves.effects.begin(), curves.effects.end(),
                                                     [&](const engine::EffectParamCurve& curve)

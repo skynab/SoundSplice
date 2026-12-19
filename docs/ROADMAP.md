@@ -413,8 +413,12 @@ voice, podcast and restoration work:
     LFE, Ls Rs...) with state of its own (`engine::WideNode`); a plugin gets the front pair, as REAPER's default
     pins give it. The mastering rack limits every channel together, loudness counts them with BS.1770's
     weights, the device hears the mix folded down to stereo, and an export keeps every channel with its
-    speakers - folded down for MP3, Opus, Vorbis and M4A. ⬜ A surround panner (a stereo source placed
-    anywhere between speakers) and tracks of their own channel count, as REAPER has them · ⬜ ambisonics
+    speakers - folded down for MP3, Opus, Vorbis and M4A. ✅ **A surround panner**: a track's Surround
+    Panner (its settings menu) puts it anywhere round the listener - its mono or stereo source, panned after
+    its fader between the two speakers either side at constant power (BS.775's and BS.2051's speaker
+    angles), a stereo one's channels as far apart as its Width, some of it to the LFE if asked; its effects
+    run on the source, and its angle can be automated (`app/SurroundPanner.h`, `MixerTrack::renderPanned`).
+    ⬜ Tracks of their own channel count, as REAPER has them · ⬜ ambisonics
     (AmbiX) and BW64's ADM metadata · ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no
     say in it)
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,

@@ -317,6 +317,108 @@ namespace speakers
         return sides;
     }
 
+    /** What ringAngles gives a channel that isn't on the ring. */
+    inline constexpr float kOffRing = 1.0e6f;
+
+    /** Where each speaker of @p layout is around the listener, in degrees:
+        0 straight ahead, negative to the left, positive to the right, 180
+        behind. BS.775's 5.x (the fronts at 30, the surrounds at 110), a 7.x
+        with its sides at 90 and its surrounds behind at 135 (BS.2051), quad's
+        four at 45 and 135. kOffRing for a channel that isn't on the ring: the
+        LFE, or a numbered channel. */
+    inline std::array<float, kMaxMixChannels> ringAngles(const juce::AudioChannelSet& layout)
+    {
+        using S = juce::AudioChannelSet;
+        std::array<float, kMaxMixChannels> angles;
+        angles.fill(kOffRing);
+
+        const bool  centre   = layout.getChannelIndexForType(S::centre) >= 0;
+        const bool  sides    = layout.getChannelIndexForType(S::leftSurroundSide) >= 0;
+        const float front    = centre ? 30.0f : 45.0f;
+        const float surround = sides || ! centre ? 135.0f : 110.0f;
+
+        const auto types = layout.getChannelTypes();
+        for (int ch = 0; ch < types.size() && ch < kMaxMixChannels; ++ch)
+        {
+            switch (types[ch])
+            {
+                case S::left:              angles[(size_t) ch] = -front; break;
+                case S::right:             angles[(size_t) ch] = front; break;
+                case S::centre:            angles[(size_t) ch] = 0.0f; break;
+                case S::leftSurround:      angles[(size_t) ch] = -surround; break;
+                case S::rightSurround:     angles[(size_t) ch] = surround; break;
+                case S::leftSurroundSide:  angles[(size_t) ch] = -90.0f; break;
+                case S::rightSurroundSide: angles[(size_t) ch] = 90.0f; break;
+                case S::leftSurroundRear:  angles[(size_t) ch] = -150.0f; break;
+                case S::rightSurroundRear: angles[(size_t) ch] = 150.0f; break;
+                case S::centreSurround:    angles[(size_t) ch] = 180.0f; break;
+                default:                   break;
+            }
+        }
+        return angles;
+    }
+
+    /** @p degrees as an angle in [-180, 180). */
+    inline float wrapDegrees(float degrees) noexcept
+    {
+        float wrapped = std::fmod(degrees + 180.0f, 360.0f);
+        if (wrapped < 0.0f)
+            wrapped += 360.0f;
+        return wrapped - 180.0f;
+    }
+
+    /** How much of a source at @p azimuth degrees each of the first
+        @p channels speakers on @p angles' ring (ringAngles) plays: the two
+        either side of it, at constant power (the cosine and sine of how far
+        it is from the one to the other), or only the one it's on. Channels
+        off the ring play none of it. Allocates nothing: the audio thread
+        pans with it. */
+    inline void panGains(const std::array<float, kMaxMixChannels>& angles, int channels, float azimuth,
+                         std::array<float, kMaxMixChannels>& gains) noexcept
+    {
+        gains.fill(0.0f);
+
+        int   before = -1, after = -1;
+        float beforeAt = -1000.0f, afterAt = 1000.0f;
+        for (int ch = 0; ch < juce::jmin(channels, kMaxMixChannels); ++ch)
+        {
+            if (angles[(size_t) ch] >= kOffRing)
+                continue;
+
+            // Where the speaker is, seen from the source: before it is to
+            // its left, after it to its right.
+            const float from = wrapDegrees(angles[(size_t) ch] - azimuth);
+            if (std::abs(from) < 1.0e-3f)
+            {
+                gains.fill(0.0f);
+                gains[(size_t) ch] = 1.0f;
+                return;
+            }
+            if (from < 0.0f && from > beforeAt)
+            {
+                beforeAt = from;
+                before   = ch;
+            }
+            if (from > 0.0f && from < afterAt)
+            {
+                afterAt = from;
+                after   = ch;
+            }
+        }
+
+        if (before < 0 && after < 0)
+            return;
+        if (before < 0 || after < 0)
+        {
+            gains[(size_t) (before < 0 ? after : before)] = 1.0f;
+            return;
+        }
+
+        const float t = -beforeAt / (afterAt - beforeAt);
+        gains[(size_t) before] = std::cos(t * juce::MathConstants<float>::halfPi);
+        gains[(size_t) after]  = std::sin(t * juce::MathConstants<float>::halfPi);
+    }
+
     /** BS.1770's weight for each channel of @p layout in a loudness reading:
         the surrounds (beside and behind) count 1.41, the LFE nothing, every
         other channel 1. */

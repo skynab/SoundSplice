@@ -89,6 +89,7 @@ inline constexpr int kFirstEditGroupMenuId = 300; // None, then each group
 inline constexpr int kFirstSpeakersMenuId  = 400; // each engine::TrackSpeakers
 inline constexpr int kIndentTrackMenuId    = 3;
 inline constexpr int kOutdentTrackMenuId   = 4;
+inline constexpr int kSurroundPannerMenuId = 5;
 
 /** Extra beats rendered past the last clip when bouncing, so reverb and delay
     tails decay into the file instead of being chopped off at the final beat.
@@ -190,6 +191,7 @@ inline engine::TrackAutomation toTrackAutomation(const model::Track& track)
 
     copyLane(model::TrackParam::Gain, curves.gain);
     copyLane(model::TrackParam::Pan, curves.pan);
+    copyLane(model::TrackParam::SurroundAngle, curves.angle);
 
     for (size_t s = 0; s < track.effectChain.size(); ++s)
     {

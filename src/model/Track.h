@@ -42,8 +42,9 @@ struct TrackSend
     the format: append, never renumber. */
 enum class TrackParam
 {
-    Gain      = 0, // dB
-    Pan       = 1  // -1..+1
+    Gain          = 0, // dB
+    Pan           = 1, // -1..+1
+    SurroundAngle = 2  // degrees, -180..180: a surround-panned track's place (Track::surroundAngle)
 };
 
 struct Track
@@ -108,6 +109,14 @@ struct Track
     // track's mono and stereo clips play on: an engine::TrackSpeakers, 0
     // for the front pair. Pan moves the track between that pair.
     int                    speakers = 0;
+
+    // Panned around a surround mix (speakers 5, engine::TrackSpeakers::Panned):
+    // where it is, in degrees around the listener (0 ahead, negative to the
+    // left, 180 behind), how far apart a stereo source's two channels are,
+    // and how much of it goes to the LFE as well (0-1).
+    float                  surroundAngle = 0.0f;
+    float                  surroundWidth = 60.0f;
+    float                  surroundLfe   = 0.0f;
 
     std::vector<Clip> clips;
 

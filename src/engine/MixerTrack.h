@@ -92,6 +92,18 @@ struct MixerTrack
     std::atomic<int>         panFirst    { 0 };
     std::atomic<int>         panSecond   { 1 };
 
+    // Panned around a surround mix (TrackSpeakers::Panned): the track's
+    // audio is a mono or stereo source in scratch's first channels, placed
+    // after its fader at panAngle degrees on the mix's ring of speakers
+    // (0 ahead, negative left, 180 behind), a stereo one's two channels
+    // panWidth degrees apart, with panLfe of it sent to the LFE as well.
+    // Pan, which balances a pair, doesn't apply.
+    std::atomic<bool>        surroundPanned { false };
+    std::atomic<bool>        pannedMono     { false };
+    std::atomic<float>       panAngle       { 0.0f };
+    std::atomic<float>       panWidth       { 60.0f };
+    std::atomic<float>       panLfe         { 0.0f };
+
     // Routing (engine/MixRouting.h), set from the message thread: whether
     // this is a bus, which track its output feeds (-1: the master), and its
     // sends. A bus mixes what reaches busInput into its own chain and fader.
@@ -117,6 +129,29 @@ struct MixerTrack
     // audio thread is stopped, in prepare.
     int                                                 channels_   = 2;
     std::array<std::uint8_t, speakers::kMaxMixChannels> meterSides_ { 1, 2, 3, 3, 3, 3, 3, 3 };
+    std::array<float, speakers::kMaxMixChannels>        ringAngles_ = speakers::ringAngles(juce::AudioChannelSet::stereo());
+    int                                                 lfeChannel_ = -1;
+
+    /** What a track needs to know of the mix it renders into: how many
+        channels, which meter bar each shows on, where each speaker is around
+        the listener and which is the LFE. */
+    struct MixShape
+    {
+        int                                                 channels = 2;
+        std::array<std::uint8_t, speakers::kMaxMixChannels> sides { 1, 2, 3, 3, 3, 3, 3, 3 };
+        std::array<float, speakers::kMaxMixChannels>        angles = speakers::ringAngles(juce::AudioChannelSet::stereo());
+        int                                                 lfe = -1;
+
+        static MixShape of(const juce::AudioChannelSet& layout)
+        {
+            MixShape shape;
+            shape.channels = juce::jlimit(1, speakers::kMaxMixChannels, layout.size());
+            shape.sides    = speakers::meterSides(layout);
+            shape.angles   = speakers::ringAngles(layout);
+            shape.lfe      = layout.getChannelIndexForType(juce::AudioChannelSet::LFE);
+            return shape;
+        }
+    };
 
     TrackAutomation*                     automation_ = nullptr; // audio-thread owned
 
@@ -179,14 +214,14 @@ struct MixerTrack
             delete retired;
     }
 
-    /** For a mix of @p channels channels (2 for stereo), whose meter
-        @p sides are those speakers::meterSides gives: every buffer the
+    /** For a mix of @p mix's shape (stereo by default): every buffer the
         track renders through is that wide. */
-    void prepare(double sampleRate, int blockSize, int channels = 2,
-                 const std::array<std::uint8_t, speakers::kMaxMixChannels>& sides = { 1, 2, 3, 3, 3, 3, 3, 3 })
+    void prepare(double sampleRate, int blockSize, const MixShape& mix = {})
     {
-        channels_   = juce::jlimit(1, speakers::kMaxMixChannels, channels);
-        meterSides_ = sides;
+        channels_   = juce::jlimit(1, speakers::kMaxMixChannels, mix.channels);
+        meterSides_ = mix.sides;
+        ringAngles_ = mix.angles;
+        lfeChannel_ = mix.lfe;
 
         audioPlayer.prepare(sampleRate, blockSize);
         scratch.setSize(channels_, juce::jmax(1, blockSize));
@@ -248,6 +283,108 @@ private:
     const AutomationCurve* automationPan() const noexcept
     {
         return (automation_ != nullptr && ! automation_->pan.empty()) ? &automation_->pan : nullptr;
+    }
+    const AutomationCurve* automationAngle() const noexcept
+    {
+        return (automation_ != nullptr && ! automation_->angle.empty()) ? &automation_->angle : nullptr;
+    }
+
+    // A surround-panned track's gains: from each of its source channels into
+    // each channel of the mix.
+    using Panning = std::array<std::array<float, speakers::kMaxMixChannels>, 2>;
+
+    /** The panner's gains for a source at @p angle degrees, @p width apart
+        if stereo, sending @p lfe of itself to the LFE. Narrower than the
+        front pair (60 degrees), a stereo source's two channels are turned
+        down towards half, so that at no width at all they're (L + R) / 2 at
+        one point rather than both at full on it. */
+    void pannerGains(float angle, float width, bool mono, float lfe, Panning& gains) const noexcept
+    {
+        if (mono)
+        {
+            speakers::panGains(ringAngles_, channels_, angle, gains[0]);
+            gains[1].fill(0.0f);
+        }
+        else
+        {
+            speakers::panGains(ringAngles_, channels_, angle - 0.5f * width, gains[0]);
+            speakers::panGains(ringAngles_, channels_, angle + 0.5f * width, gains[1]);
+            const float narrowed = width >= 60.0f ? 1.0f : 0.5f + 0.5f * width / 60.0f;
+            for (auto& source : gains)
+                for (auto& gain : source)
+                    gain *= narrowed;
+        }
+
+        if (lfe > 0.0f && lfeChannel_ >= 0 && lfeChannel_ < speakers::kMaxMixChannels)
+        {
+            gains[0][(size_t) lfeChannel_] += mono ? lfe : 0.5f * lfe;
+            if (! mono)
+                gains[1][(size_t) lfeChannel_] += 0.5f * lfe;
+        }
+    }
+
+    /** renderRouted's end for a track panned around a surround mix: its
+        source placed by the panner (pannerGains) and the fader, each ramped
+        from the block's start to its end. Pre-fader sends get it placed but
+        not faded; the meters show the source, its left on the left bar. */
+    void renderPanned(const Destinations& to, int numSamples, float gainStart, float gainEnd,
+                      double beatAtStart, double beatAtEnd) noexcept
+    {
+        const bool  mono   = pannedMono.load(std::memory_order_relaxed);
+        const float width  = juce::jlimit(0.0f, 180.0f, panWidth.load(std::memory_order_relaxed));
+        const float lfe    = juce::jlimit(0.0f, 1.0f, panLfe.load(std::memory_order_relaxed));
+        const float angle  = panAngle.load(std::memory_order_relaxed);
+        const auto* curve  = automationAngle();
+
+        Panning from {}, to_ {};
+        pannerGains(curve != nullptr ? curve->valueAt(beatAtStart, angle) : angle, width, mono, lfe, from);
+        pannerGains(curve != nullptr ? curve->valueAt(beatAtEnd, angle) : angle, width, mono, lfe, to_);
+
+        const int sources = juce::jmin(mono ? 1 : 2, scratch.getNumChannels());
+        const auto addPanned = [&](juce::AudioBuffer<float>& target, float startGain, float endGain)
+        {
+            for (int s = 0; s < sources; ++s)
+                for (int o = 0; o < juce::jmin(channels_, target.getNumChannels()); ++o)
+                {
+                    const float a = startGain * from[(size_t) s][(size_t) o];
+                    const float b = endGain * to_[(size_t) s][(size_t) o];
+                    if (a == 0.0f && b == 0.0f)
+                        continue;
+                    if (a == b)
+                        target.addFrom(o, 0, scratch, s, 0, numSamples, a);
+                    else
+                        target.addFromWithRamp(o, 0, scratch.getReadPointer(s), numSamples, a, b);
+                }
+        };
+
+        for (int s = 0; s < to.sendCount; ++s)
+            if (auto* target = to.sends[(size_t) s]; target != nullptr && to.sendPreFader[(size_t) s])
+                addPanned(*target, to.sendGains[(size_t) s], to.sendGains[(size_t) s]);
+
+        if (to.output != nullptr)
+            addPanned(*to.output, gainStart, gainEnd);
+
+        if (to.keepKey)
+        {
+            for (int ch = 0; ch < keyOutput.getNumChannels(); ++ch)
+                keyOutput.clear(ch, 0, numSamples);
+            addPanned(keyOutput, gainStart, gainEnd);
+        }
+
+        for (int s = 0; s < to.sendCount; ++s)
+            if (auto* target = to.sends[(size_t) s]; target != nullptr && ! to.sendPreFader[(size_t) s])
+                addPanned(*target, gainStart * to.sendGains[(size_t) s], gainEnd * to.sendGains[(size_t) s]);
+
+        const float peakGain = std::max(std::abs(gainStart), std::abs(gainEnd));
+        for (int side = 0; side < 2; ++side)
+        {
+            const int    source = juce::jmin(side, sources - 1);
+            float        peak   = 0.0f;
+            const float* data   = scratch.getReadPointer(source);
+            for (int i = 0; i < numSamples; ++i)
+                peak = std::max(peak, std::abs(data[i]) * peakGain);
+            channelPeak_[side].store(peak, std::memory_order_relaxed);
+        }
     }
 
     static float decibelsAt(const AutomationCurve* curve, double beat, float staticDb)
@@ -398,8 +535,12 @@ public:
 
         compensate(numSamples, to.delay);
 
+        // A track panned around a surround mix places its source after the
+        // fader, sends and all (renderPanned).
+        const bool panned = channels_ > 2 && surroundPanned.load(std::memory_order_relaxed);
+
         // Pre-fader sends: what the effects made, at the send's level.
-        for (int s = 0; s < to.sendCount; ++s)
+        for (int s = 0; s < to.sendCount && ! panned; ++s)
             if (auto* target = to.sends[(size_t) s]; target != nullptr && to.sendPreFader[(size_t) s])
                 for (int ch = 0; ch < juce::jmin(target->getNumChannels(), scratch.getNumChannels()); ++ch)
                     target->addFrom(ch, 0, scratch, ch, 0, numSamples, to.sendGains[(size_t) s]);
@@ -420,6 +561,12 @@ public:
         const float gainEnd   = decibelsAt(automationGain(), beatAtEnd, staticGainDb);
         const float panStart  = automationPan() != nullptr ? automationPan()->valueAt(beatAtStart, staticPan) : staticPan;
         const float panEnd    = automationPan() != nullptr ? automationPan()->valueAt(beatAtEnd, staticPan) : staticPan;
+
+        if (panned)
+        {
+            renderPanned(to, numSamples, gainStart, gainEnd, beatAtStart, beatAtEnd);
+            return;
+        }
 
         const int channels  = scratch.getNumChannels();
         const int panPairA  = panFirst.load(std::memory_order_relaxed);

@@ -1054,3 +1054,32 @@ TEST_CASE("A surround mix keeps its format and each track its speakers", "[model
     REQUIRE(guarded.mixChannels == 2);
     REQUIRE(guarded.tracks.front().speakers == 0);
 }
+
+TEST_CASE("A surround-panned track keeps where it is", "[model][io]")
+{
+    Song original        = makeSampleSong();
+    original.mixChannels = 6;
+    auto& track          = original.tracks.front();
+    track.speakers       = 5; // panned around
+    track.surroundAngle  = -135.0f;
+    track.surroundWidth  = 90.0f;
+    track.surroundLfe    = 0.25f;
+    track.laneFor(TrackParam::SurroundAngle).addPoint(0.0, -90.0f);
+    track.laneFor(TrackParam::SurroundAngle).addPoint(4.0, 90.0f);
+
+    Song restored;
+    REQUIRE(deserialize(serialize(original), restored));
+    REQUIRE(restored == original);
+    REQUIRE(restored.tracks.front().speakers == 5);
+    REQUIRE(restored.tracks.front().lane(TrackParam::SurroundAngle) != nullptr);
+
+    // Untouched, it writes nothing; out of range, it's brought back in.
+    REQUIRE(serialize(makeSampleSong()).find("TRACKSURROUND") == std::string::npos);
+    auto text = serialize(original);
+    text.replace(text.find("TRACKSURROUND -135 90 0.25"), 26, "TRACKSURROUND -400 900 7");
+    Song clamped;
+    REQUIRE(deserialize(text, clamped));
+    REQUIRE(clamped.tracks.front().surroundAngle == -180.0f);
+    REQUIRE(clamped.tracks.front().surroundWidth == 180.0f);
+    REQUIRE(clamped.tracks.front().surroundLfe == 1.0f);
+}

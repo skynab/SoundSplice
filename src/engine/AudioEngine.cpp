@@ -321,24 +321,44 @@ bool AudioEngine::setTrackAudioClips(int index, const std::vector<AudioClipSpec>
             ++it;
     }
 
+    std::vector<std::shared_ptr<ClipData>> decoded;
+    decoded.reserve(clips.size());
     for (const auto& spec : clips)
     {
-        auto decoded = warpedOrGetCached(spec.file, spec.stretch);
-        if (decoded == nullptr)
-        {
-            allOk = false;
-            continue; // skip this clip; the others still load
-        }
+        decoded.push_back(warpedOrGetCached(spec.file, spec.stretch));
+        allOk = allOk && decoded.back() != nullptr; // a clip that can't be read is skipped; the others still load
+    }
+
+    // A track panned around a surround mix plays its clips into a source of
+    // its own, panned after its fader: mono if every clip is one channel
+    // (a mono file, or one side of a stereo one), otherwise a stereo pair,
+    // with any wider clip folded down into it.
+    const bool panned     = isPanned(index);
+    bool       monoSource = true;
+    for (size_t c = 0; c < clips.size(); ++c)
+        if (decoded[c] != nullptr && decoded[c]->numChannels > 1
+            && (clips[c].channels == ClipChannels::Both || clips[c].channels == ClipChannels::Swapped))
+            monoSource = false;
+    const auto into     = panned ? (monoSource ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo()) : mixLayout_;
+    const auto speakers = panned ? TrackSpeakers::Front : trackSpeakers_[(size_t) index];
+
+    for (size_t c = 0; c < clips.size(); ++c)
+    {
+        const auto& spec = clips[c];
+        const auto& clip = decoded[c];
+        if (clip == nullptr)
+            continue;
+
         // Where each of its channels goes in the mix, from the file's
         // speakers, the mix's and the track's.
-        const auto routes = routeClip(speakers::layoutFor(decoded->layout, decoded->numChannels), mixLayout_,
-                                      spec.channels, trackSpeakers_[(size_t) index]);
-        slots->push_back({ decoded, spec.startBeats, spec.lengthBeats,
+        const auto routes = routeClip(speakers::layoutFor(clip->layout, clip->numChannels), into, spec.channels, speakers);
+        slots->push_back({ clip, spec.startBeats, spec.lengthBeats,
                            juce::Decibels::decibelsToGain(spec.gainDb), spec.sourceOffsetSeconds,
                            spec.fades, spec.channels, spec.envelope, clipChainFor(index, spec), routes });
     }
 
     auto& track = tracks_[(size_t) index];
+    track.pannedMono.store(panned && monoSource, std::memory_order_relaxed);
     track.audioPlayer.collectRetiredClips();
     track.audioPlayer.submitClips(slots);
     return allOk;
@@ -737,11 +757,11 @@ void AudioEngine::setTrackPan(int index, float pan)
         tracks_[(size_t) index].pan.store(juce::jlimit(-1.0f, 1.0f, pan), std::memory_order_relaxed);
 }
 
-void AudioEngine::setMixChannels(int channels)
+bool AudioEngine::setMixChannels(int channels)
 {
     channels = speakers::mixChannelsFrom(channels);
     if (channels == mixChannels_)
-        return;
+        return false;
 
     // The mix's width is read plainly on the audio thread, so it changes
     // only with the callback out, as renderOffline's preparing does.
@@ -750,7 +770,6 @@ void AudioEngine::setMixChannels(int channels)
     mixChannels_ = channels;
     mixLayout_   = speakers::defaultLayout(channels);
     mixGroups_   = speakers::channelGroups(mixLayout_);
-    meterSides_  = speakers::meterSides(mixLayout_);
 
     foldGains_ = {};
     const auto folded = speakers::stereoFoldDown(mixLayout_);
@@ -759,7 +778,10 @@ void AudioEngine::setMixChannels(int channels)
 
     master_.setLayout(mixLayout_);
     for (int i = 0; i < kMaxTracks; ++i)
+    {
         updatePanPair(i);
+        tracks_[(size_t) i].surroundPanned.store(isPanned(i), std::memory_order_relaxed);
+    }
 
     // Clips' chains were built for the old width: dropped, for their clips'
     // next submission to build again. Until then each runs on the channels
@@ -782,14 +804,42 @@ void AudioEngine::setMixChannels(int channels)
     }
 
     deviceManager_.addAudioCallback(this);
+    return true;
 }
 
-void AudioEngine::setTrackSpeakers(int index, TrackSpeakers speakers)
+bool AudioEngine::setTrackSpeakers(int index, TrackSpeakers speakers)
+{
+    if (index < 0 || index >= kMaxTracks)
+        return false;
+
+    const bool wasPanned = isPanned(index);
+    trackSpeakers_[(size_t) index] = speakers;
+    updatePanPair(index);
+
+    const bool panned = isPanned(index);
+    tracks_[(size_t) index].surroundPanned.store(panned, std::memory_order_relaxed);
+    if (panned == wasPanned)
+        return false;
+
+    // A panned track's effects work on its source, not the whole mix: a
+    // chain built for that.
+    rebuildTrackEffectChain(index);
+    return true;
+}
+
+void AudioEngine::setTrackSurroundPan(int index, float angleDegrees, float widthDegrees, float lfe)
 {
     if (index < 0 || index >= kMaxTracks)
         return;
-    trackSpeakers_[(size_t) index] = speakers;
-    updatePanPair(index);
+    auto& track = tracks_[(size_t) index];
+    track.panAngle.store(juce::jlimit(-180.0f, 180.0f, angleDegrees), std::memory_order_relaxed);
+    track.panWidth.store(juce::jlimit(0.0f, 180.0f, widthDegrees), std::memory_order_relaxed);
+    track.panLfe.store(juce::jlimit(0.0f, 1.0f, lfe), std::memory_order_relaxed);
+}
+
+bool AudioEngine::isPanned(int index) const noexcept
+{
+    return mixChannels_ > 2 && trackSpeakers_[(size_t) index] == TrackSpeakers::Panned;
 }
 
 void AudioEngine::updatePanPair(int index) noexcept
@@ -822,10 +872,12 @@ void AudioEngine::rebuildTrackEffectChain(int index, double rate)
     if (index < 0 || index >= kMaxTracks)
         return;
 
-    auto chain = std::make_unique<EffectChain>();
-    chain->setWidth(mixChannels_);
+    // As wide as the mix, or for a panned track as its source: a pair.
+    const bool narrow = isPanned(index);
+    auto       chain  = std::make_unique<EffectChain>();
+    chain->setWidth(narrow ? 2 : mixChannels_);
     for (const auto& spec : chainStructure_[(size_t) index])
-        if (auto node = makeChainNode(spec))
+        if (auto node = narrow ? makeSlotNode(spec) : makeChainNode(spec))
             chain->add(std::move(node));
 
     // Its settings, as last set (see chainParams_). Before it's submitted,
@@ -1560,7 +1612,7 @@ void AudioEngine::prepareAll(double sampleRate, int blockSize)
     // Every track and bus as wide as the mix, and the mix itself, for a
     // device too narrow for it, as long as any block a device hands over.
     for (auto& track : tracks_)
-        track.prepare(sampleRate, blockSize, mixChannels_, meterSides_);
+        track.prepare(sampleRate, blockSize, MixerTrack::MixShape::of(mixLayout_));
     mixScratch_.setSize(mixChannels_ > 2 ? mixChannels_ : 0, mixChannels_ > 2 ? juce::jmax(8192, blockSize * 2) : 0);
 
     // A chain must be prepared for the rate it will actually run at, and one

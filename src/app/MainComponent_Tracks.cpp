@@ -814,6 +814,7 @@ void MainComponent::showTrackSettingsMenu(int trackIndex)
     menu.addSubMenu("Colour", colours);
     menu.addSubMenu("Edit Group", groups);
     menu.addSubMenu(surround ? "Speakers" : "Speakers (in a surround mix)", speakers);
+    menu.addItem(kSurroundPannerMenuId, "Surround Panner...", surround);
     if (model::folderedit::parentIndexOf(song, trackIndex) >= 0)
         menu.addItem(kOutdentTrackMenuId, "Take Out of Folder");
     else
@@ -855,6 +856,12 @@ void MainComponent::showTrackSettingsMenu(int trackIndex)
         if (result == kOutdentTrackMenuId)
         {
             self->outdentTrack(trackIndex);
+            return;
+        }
+
+        if (result == kSurroundPannerMenuId)
+        {
+            self->showSurroundPanner(trackIndex);
             return;
         }
 
@@ -1297,6 +1304,99 @@ void MainComponent::setTrackSpeakers(int trackIndex, int speakers)
     });
     refreshAfterArrangementEdit();
     showStatus("Speakers: " + engine::displayNameFor(engine::trackSpeakersFrom(speakers)));
+}
+
+namespace
+{
+    SurroundPanner::Position surroundPanOf(const model::Track& track)
+    {
+        return { track.surroundAngle, track.surroundWidth, track.surroundLfe };
+    }
+
+    void writeSurroundPan(model::Song& song, int trackId, const SurroundPanner::Position& position)
+    {
+        if (auto* track = model::findTrack(song, trackId))
+        {
+            track->surroundAngle = position.angle;
+            track->surroundWidth = position.width;
+            track->surroundLfe   = position.lfe;
+        }
+    }
+
+    int trackIndexOf(const model::Song& song, int trackId)
+    {
+        for (int i = 0; i < (int) song.tracks.size(); ++i)
+            if (song.tracks[(size_t) i].id == trackId)
+                return i;
+        return -1;
+    }
+}
+
+/** The surround panner for track @p trackIndex, beside the pointer. Panning
+    a track at all puts it on Panned Around. */
+void MainComponent::showSurroundPanner(int trackIndex)
+{
+    const auto& song = history_.current();
+    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size() || song.mixChannels <= 2)
+        return;
+
+    if (song.tracks[(size_t) trackIndex].speakers != (int) engine::TrackSpeakers::Panned)
+        setTrackSpeakers(trackIndex, (int) engine::TrackSpeakers::Panned);
+
+    const auto& track  = history_.current().tracks[(size_t) trackIndex];
+    auto        panner = std::make_unique<SurroundPanner>(engine::speakers::defaultLayout(history_.current().mixChannels),
+                                                          surroundPanOf(track));
+
+    juce::Component::SafePointer<MainComponent> self(this);
+    const int                                   trackId = track.id;
+    panner->onDragStart = [self, trackId] { if (self != nullptr) self->beginSurroundPanDrag(trackId); };
+    panner->onChange    = [self, trackId](SurroundPanner::Position p) { if (self != nullptr) self->moveSurroundPan(trackId, p); };
+    panner->onDragEnd   = [self, trackId] { if (self != nullptr) self->endSurroundPanDrag(trackId); };
+
+    const auto at = juce::Desktop::getMousePosition();
+    juce::CallOutBox::launchAsynchronously(std::move(panner), juce::Rectangle<int>(at.x - 2, at.y - 2, 4, 4), nullptr);
+}
+
+/** Remembers where the track was when its panner was grabbed. */
+void MainComponent::beginSurroundPanDrag(int trackId)
+{
+    const auto& song  = history_.current();
+    const int   index = trackIndexOf(song, trackId);
+    if (index < 0)
+        return;
+    surroundPanDrag_.begin(trackId, surroundPanOf(song.tracks[(size_t) index]));
+    automationControlMoved(LaneKey::trackParam(index, model::TrackParam::SurroundAngle),
+                           song.tracks[(size_t) index].surroundAngle, true);
+}
+
+/** The panner moved: heard at once. Inside a drag it's a live change, the
+    drag's end the undo step; outside one (a value typed in) it's its own. */
+void MainComponent::moveSurroundPan(int trackId, SurroundPanner::Position position)
+{
+    const int index = trackIndexOf(history_.current(), trackId);
+    if (index < 0)
+        return;
+
+    if (surroundPanDrag_.startOf(trackId) != nullptr)
+        writeSurroundPan(history_.mutableCurrent(), trackId, position);
+    else if (surroundPanOf(history_.current().tracks[(size_t) index]) != position)
+        history_.edit("Surround pan", [trackId, position](model::Song& s) { writeSurroundPan(s, trackId, position); });
+
+    engine_.setTrackSurroundPan(index, position.angle, position.width, position.lfe);
+    automationControlMoved(LaneKey::trackParam(index, model::TrackParam::SurroundAngle), position.angle, false);
+}
+
+/** Turns a whole panner drag into one undo step (see endFaderDrag). */
+void MainComponent::endSurroundPanDrag(int trackId)
+{
+    auto start = surroundPanDrag_.end(trackId);
+    const int index = trackIndexOf(history_.current(), trackId);
+    if (! start || index < 0)
+        return;
+
+    automationControlReleased(LaneKey::trackParam(index, model::TrackParam::SurroundAngle));
+    commitStructDrag(history_, "Surround pan", *start, surroundPanOf(history_.current().tracks[(size_t) index]),
+                     [trackId](model::Song& s, const SurroundPanner::Position& p) { writeSurroundPan(s, trackId, p); });
 }
 
 /** Makes the Multitrack mix @p channels channels wide (Edit > Mix Format):
@@ -1791,13 +1891,17 @@ void MainComponent::syncEngineTracks()
     const int   n    = juce::jmin((int) song.tracks.size(), engine_.maxTracks());
 
     // The mix's width first: every clip below is routed into it. Only a
-    // change does anything (it prepares the engine again).
-    engine_.setMixChannels(song.mixChannels);
+    // change does anything (it prepares the engine again, every effect
+    // chain built anew - so no plugin editor may stay open on one).
+    if (engine_.setMixChannels(song.mixChannels))
+        closePluginEditors();
 
     for (int i = 0; i < n; ++i)
     {
         const auto& track = song.tracks[(size_t) i];
-        engine_.setTrackSpeakers(i, engine::trackSpeakersFrom(track.speakers));
+        if (engine_.setTrackSpeakers(i, engine::trackSpeakersFrom(track.speakers)))
+            closePluginEditors();
+        engine_.setTrackSurroundPan(i, track.surroundAngle, track.surroundWidth, track.surroundLfe);
 
         // Clips -> the track's own audio-clip player. Each clip becomes one
         // AudioClipSlot, gated to its own [startBeats, startBeats+lengthBeats)
@@ -1900,6 +2004,11 @@ void MainComponent::refreshAutomationPaneForSelected()
     // loaded instance, in its own 0..1 range and its own words for the ends;
     // one that isn't loaded has none to offer.
     auto targets = AutomationPane::trackTargets();
+
+    // A track panned around a surround mix: where it is, too.
+    if (history_.current().mixChannels > 2 && track.speakers == (int) engine::TrackSpeakers::Panned)
+        targets.push_back({ AutomationTarget::track(model::TrackParam::SurroundAngle), "Surround angle", {},
+                            automationRangeFor(model::TrackParam::SurroundAngle) });
     for (size_t s = 0; s < track.effectChain.size(); ++s)
     {
         const auto& slot = track.effectChain[s];

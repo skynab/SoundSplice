@@ -507,9 +507,13 @@ inline std::string serialize(const Song& song)
             out << "TRACKWAVEFORM 1 " << track.waveformSource << "\n";
 
         // Only for a track routed to a bus, and only its sends if it has any.
-        // Only for a track on speakers other than the front pair.
+        // Only for a track on speakers other than the front pair, and its
+        // panner only if it's been moved.
         if (track.speakers != 0)
             out << "TRACKSPEAKERS " << track.speakers << "\n";
+        if (track.surroundAngle != 0.0f || track.surroundWidth != 60.0f || track.surroundLfe != 0.0f)
+            out << "TRACKSURROUND " << detail::num((double) track.surroundAngle) << " "
+                << detail::num((double) track.surroundWidth) << " " << detail::num((double) track.surroundLfe) << "\n";
 
         if (track.outputBusId != 0)
             out << "TRACKOUT " << track.outputBusId << "\n";
@@ -1141,7 +1145,17 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
         if (readTagged("TRACKSPEAKERS", rest))
         {
             const int speakers = std::atoi(rest.c_str());
-            track.speakers     = speakers >= 0 && speakers <= 4 ? speakers : 0;
+            track.speakers     = speakers >= 0 && speakers <= 5 ? speakers : 0;
+        }
+
+        if (readTagged("TRACKSURROUND", rest))
+        {
+            std::istringstream fields(rest);
+            double angle = 0.0, width = 60.0, lfe = 0.0;
+            fields >> angle >> width >> lfe;
+            track.surroundAngle = (float) std::clamp(angle, -180.0, 180.0);
+            track.surroundWidth = (float) std::clamp(width, 0.0, 180.0);
+            track.surroundLfe   = (float) std::clamp(lfe, 0.0, 1.0);
         }
 
         if (readTagged("TRACKOUT", rest))

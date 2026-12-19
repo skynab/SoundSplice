@@ -17,10 +17,11 @@ enum class TrackSpeakers
     Centre   = 1, // C
     Lfe      = 2, // the LFE
     Surround = 3, // Ls and Rs
-    Side     = 4  // a 7.x mix's side pair, Lss and Rss
+    Side     = 4, // a 7.x mix's side pair, Lss and Rss
+    Panned   = 5  // anywhere around: the track's surround panner places it
 };
 
-inline constexpr int kNumTrackSpeakers = 5;
+inline constexpr int kNumTrackSpeakers = 6;
 
 /** Reads a stored value, falling back to Front for anything unknown. */
 inline TrackSpeakers trackSpeakersFrom(int value)
@@ -37,6 +38,7 @@ inline juce::String displayNameFor(TrackSpeakers speakers)
         case TrackSpeakers::Lfe:      return "LFE";
         case TrackSpeakers::Surround: return "Surround (Ls Rs)";
         case TrackSpeakers::Side:     return "Side (Lss Rss)";
+        case TrackSpeakers::Panned:   return "Panned Around";
     }
     return "Front (L R)";
 }
@@ -66,6 +68,7 @@ inline std::pair<int, int> speakerChannels(const juce::AudioChannelSet& mix, Tra
                 chosen = pairOf(S::leftSurround, S::rightSurround);
             break;
         case TrackSpeakers::Front:
+        case TrackSpeakers::Panned: // its source is a stereo pair, panned after its fader
             break;
     }
     if (have(chosen))
@@ -90,6 +93,7 @@ inline bool mixHasSpeakers(const juce::AudioChannelSet& mix, TrackSpeakers speak
         case TrackSpeakers::Lfe:      return has(S::LFE);
         case TrackSpeakers::Surround: return has(S::leftSurround) && has(S::rightSurround);
         case TrackSpeakers::Side:     return has(S::leftSurroundSide) && has(S::rightSurroundSide);
+        case TrackSpeakers::Panned:   return mix.size() > 2;
     }
     return false;
 }

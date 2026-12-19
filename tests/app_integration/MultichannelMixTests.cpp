@@ -178,3 +178,30 @@ TEST_CASE("A surround mix exported as a format of two channels is folded down", 
     CHECK_THAT(middlePeak(stereo, 0), WithinAbs(levelOf(0) + half * (levelOf(2) + levelOf(4)), 0.005));
     CHECK_THAT(middlePeak(stereo, 1), WithinAbs(levelOf(1) + half * (levelOf(2) + levelOf(5)), 0.005));
 }
+
+TEST_CASE("A track panned behind the listener exports on the surrounds", "[app][multitrack][multichannel][panner]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    T::setMixChannels(*app, 6);
+    const auto voice = writeChannels(app, "fly by", 1);
+    T::open(*app, voice);
+    const int track = trackFor(app, voice);
+
+    T::setTrackSpeakers(*app, track, (int) engine::TrackSpeakers::Panned);
+    T::setSurroundPan(*app, track, 110.0f, 60.0f, 0.0f);
+    CHECK(T::history(*app).current().tracks[(size_t) track].surroundAngle == 110.0f);
+
+    auto audio = readAll(exportAs(app, "behind right", engine::ExportFormat::Wav));
+    REQUIRE(audio.getNumChannels() == 6);
+    CHECK_THAT(middlePeak(audio, 5), WithinAbs(levelOf(0), 0.004));
+    for (int ch : { 0, 1, 2, 3, 4 })
+        CHECK(middlePeak(audio, ch) < 1.0e-3f);
+
+    // Undone, it's back ahead, in the centre.
+    REQUIRE(T::run(*app, commands::undo));
+    CHECK(T::history(*app).current().tracks[(size_t) track].surroundAngle == 0.0f);
+    audio = readAll(exportAs(app, "ahead", engine::ExportFormat::Wav));
+    CHECK_THAT(middlePeak(audio, 2), WithinAbs(levelOf(0), 0.004));
+    CHECK(middlePeak(audio, 5) < 1.0e-3f);
+}

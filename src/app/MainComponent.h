@@ -48,6 +48,7 @@
 #include "MacrosDialog.h"
 #include "ScriptPane.h"
 #include "ExportAudioDialog.h"
+#include "SurroundPanner.h"
 #include "FormDialog.h"
 #include "ProjectInfoDialog.h"
 #include "RenderQueueDialog.h"
@@ -873,6 +874,14 @@ private:
     void                   setTrackColour(int trackIndex, unsigned int argb);
     void                   setTrackSpeakers(int trackIndex, int speakers);
     void                   setMixChannels(int channels);
+
+    // The surround panner (app/SurroundPanner.h), for a track by id: opened
+    // from its settings menu; a drag of it is one undo step.
+    void                   showSurroundPanner(int trackIndex);
+    void                   beginSurroundPanDrag(int trackId);
+    void                   moveSurroundPan(int trackId, SurroundPanner::Position position);
+    void                   endSurroundPanDrag(int trackId);
+    PendingDrag<int, SurroundPanner::Position> surroundPanDrag_;
     void                   moveClipToTrack(int srcTrackIndex, int clipIndex, int destTrackIndex, double newStartBeats);
     void                   setTimeSignature(int numerator, int denominator);
     void                   updateTimeSignatureControls();
