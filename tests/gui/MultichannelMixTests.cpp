@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -960,6 +961,77 @@ TEST_CASE("The head the binaural decode hears with", "[gui][multichannel][binaur
         INFO(azimuth << " " << elevation);
         CHECK(std::abs(10.0 * std::log10(power)) < 1.5);
     }
+}
+
+TEST_CASE("The pinna's echoes come sooner from higher up, and move its notches up", "[gui][multichannel][binaural]")
+{
+    using namespace engine::binaural;
+
+    // In the model's terms: ahead is 0 and 0, overhead phi 90, the right
+    // ear's side theta 90; behind is given its mirror image in front.
+    const auto at = [](float azimuth, float elevation, float theta, float phi)
+    {
+        const auto [t, p] = pinnaAngles(azimuth, elevation);
+        INFO(azimuth << " " << elevation << " -> " << t << " " << p);
+        CHECK_THAT(t, WithinAbs(theta, 1.0e-3));
+        CHECK_THAT(p, WithinAbs(phi, 1.0e-3));
+    };
+    at(0.0f, 0.0f, 0.0f, 0.0f);
+    at(0.0f, 90.0f, 0.0f, 90.0f);
+    at(90.0f, 0.0f, 90.0f, 0.0f);
+    at(-90.0f, 0.0f, -90.0f, 0.0f);
+    at(0.0f, -45.0f, 0.0f, -45.0f);
+    at(180.0f, 0.0f, 0.0f, 0.0f);
+    at(180.0f, 45.0f, 0.0f, 45.0f);
+    at(180.0f, -45.0f, 0.0f, -45.0f);
+
+    // Overhead, each echo is its shortest, B samples at 44.1 kHz; ahead,
+    // the first is A + B.
+    const auto overhead = pinnaDelays(0.0f, 90.0f);
+    for (size_t n = 0; n < kPinnaEchoes.size(); ++n)
+        CHECK_THAT(overhead[n], WithinAbs(kPinnaEchoes[n].offset / 44100.0, 1.0e-9));
+    CHECK_THAT(pinnaDelays(0.0f, 0.0f)[0], WithinAbs(3.0 / 44100.0, 1.0e-9));
+    CHECK(longestPinnaDelay() == Catch::Approx(18.0 / 44100.0));
+
+    // The later four, the sooner the higher the sound, ahead or to a side;
+    // and the same in either ear.
+    for (const float azimuth : { 0.0f, 60.0f, -60.0f })
+        for (float elevation = -60.0f; elevation < 60.0f; elevation += 30.0f)
+        {
+            const auto lower = pinnaDelays(azimuth, elevation), higher = pinnaDelays(azimuth, elevation + 30.0f);
+            for (size_t n = 1; n < kPinnaEchoes.size(); ++n)
+            {
+                INFO(azimuth << " " << elevation << " echo " << n);
+                CHECK(higher[n] < lower[n]);
+            }
+        }
+    CHECK(pinnaDelays(40.0f, 20.0f) == pinnaDelays(-40.0f, 20.0f));
+
+    // At DC the echoes cancel: unity. Above 4 kHz the deepest notch moves
+    // up as the sound rises, as an ear's does.
+    CHECK_THAT(pinnaGain(30.0f, 20.0f, 0.0f), WithinAbs(1.0, 1.0e-5));
+    const auto notch = [](float elevation)
+    {
+        float deepest = 1.0e9f, frequency = 0.0f;
+        for (float f = 4000.0f; f <= 16000.0f; f += 10.0f)
+            if (const float gain = pinnaGain(0.0f, elevation, f); gain < deepest)
+            {
+                deepest   = gain;
+                frequency = f;
+            }
+        return frequency;
+    };
+    INFO("notches " << notch(-30.0f) << " " << notch(0.0f) << " " << notch(30.0f));
+    CHECK(notch(-30.0f) < notch(0.0f));
+    CHECK(notch(0.0f) < notch(30.0f));
+
+    // The treble they add, on average, is what's taken back off.
+    double power = 0.0;
+    int    count = 0;
+    for (float f = 3000.0f; f <= 20000.0f; f += 25.0f, ++count)
+        power += std::pow(pinnaGain(20.0f, 10.0f, f), 2.0);
+    CHECK_THAT(pinnaTreble(), WithinAbs(1.0 / std::sqrt(2.625), 1.0e-6));
+    CHECK(power / count * pinnaTreble() * pinnaTreble() == Catch::Approx(1.0).margin(0.25));
 }
 
 TEST_CASE("A 5.1 mix heard binaurally", "[gui][multichannel][binaural]")

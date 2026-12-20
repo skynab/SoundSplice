@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cmath>
+#include <complex>
+#include <utility>
 #include <vector>
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -23,8 +25,14 @@ namespace soundsplice::engine
     near ear (+6 dB) and takes it away at the far one (to -20 dB, with the
     bright spot straight behind a sphere has). A sound from behind loses a
     little more treble too, as the outer ear shades it, which is what tells
-    behind from in front. Left, right and the surrounds come through clearly;
-    height, which a sphere has no cue for, barely.
+    behind from in front.
+
+    Height, which a sphere has no cue for, comes from their pinna: the
+    sound, and five echoes of it off the outer ear a few tens of
+    microseconds later, each later the lower the sound comes from. Their
+    notches move up the spectrum as a sound rises, as a real ear's do. The
+    treble the echoes add on average is taken back off, so the mix isn't
+    brighter for them.
 
     Ambisonics is decoded first onto virtual speakers all round - eight on
     the horizon, four above, four below, one overhead and one underneath -
@@ -90,11 +98,97 @@ namespace binaural
     }
 
     /** The outer ear's shade on a sound from behind: up to 6 dB less above
-        about 3 kHz straight behind, none ahead or to the side. */
-    inline Shelf rearShade(float azimuth, float elevation, double sampleRate) noexcept
+        about 3 kHz straight behind, none ahead or to the side; @p treble
+        more (or less) above it from anywhere. */
+    inline Shelf rearShade(float azimuth, float elevation, double sampleRate, float treble = 1.0f) noexcept
     {
         const float behind = juce::jmax(0.0f, -std::cos(juce::degreesToRadians(azimuth)) * std::cos(juce::degreesToRadians(elevation)));
-        return Shelf::of(1.0f - 0.5f * behind, juce::MathConstants<float>::twoPi * 3000.0f, sampleRate);
+        return Shelf::of((1.0f - 0.5f * behind) * treble, juce::MathConstants<float>::twoPi * 3000.0f, sampleRate);
+    }
+
+    /** One of the pinna's echoes: how much of the sound it is, and its delay,
+        A cos(theta / 2) sin(D (90 - phi)) + B samples at 44.1 kHz (Brown and
+        Duda's Table I, D the value they fitted most of their listeners). */
+    struct PinnaEcho
+    {
+        float reflection, amplitude, offset, scale;
+    };
+
+    inline constexpr std::array<PinnaEcho, 5> kPinnaEchoes { { { 0.5f, 1.0f, 2.0f, 1.0f },
+                                                               { -1.0f, 5.0f, 4.0f, 0.5f },
+                                                               { 0.5f, 5.0f, 7.0f, 0.5f },
+                                                               { -0.25f, 5.0f, 11.0f, 0.5f },
+                                                               { 0.25f, 5.0f, 13.0f, 0.5f } } };
+
+    inline constexpr double kPinnaRate = 44100.0; // the rate the echoes' delays are counted at
+
+    /** A sound from @p azimuth and @p elevation (ours: 0 ahead, negative to
+        the left, up positive) in the pinna model's interaural-polar terms:
+        theta, how far round towards the right ear (-90 to 90), and phi, its
+        elevation round the line through the ears (0 ahead, 90 overhead). The
+        model is for the front half; a sound from behind is given its mirror
+        image in front, phi 180 less, and the rear shade tells them apart. */
+    inline std::pair<float, float> pinnaAngles(float azimuth, float elevation) noexcept
+    {
+        const float a = juce::degreesToRadians(azimuth), e = juce::degreesToRadians(elevation);
+        const float x = std::cos(e) * std::cos(a), y = std::cos(e) * std::sin(a), z = std::sin(e);
+        const float theta = juce::radiansToDegrees(std::asin(juce::jlimit(-1.0f, 1.0f, y)));
+        float       phi   = juce::radiansToDegrees(std::atan2(z, x));
+        if (phi > 90.0f)
+            phi = 180.0f - phi;
+        else if (phi < -90.0f)
+            phi = -180.0f - phi;
+        return { theta, phi };
+    }
+
+    /** Each echo's delay in seconds for a sound from @p azimuth and
+        @p elevation: shorter the higher it comes from, the shortest
+        overhead. The same at either ear. */
+    inline std::array<float, 5> pinnaDelays(float azimuth, float elevation) noexcept
+    {
+        const auto [theta, phi] = pinnaAngles(azimuth, elevation);
+        std::array<float, 5> delays {};
+        for (size_t n = 0; n < kPinnaEchoes.size(); ++n)
+        {
+            const auto& echo = kPinnaEchoes[n];
+            const float samples = echo.amplitude * std::cos(juce::degreesToRadians(theta) * 0.5f)
+                                    * std::sin(juce::degreesToRadians(echo.scale * (90.0f - phi)))
+                                + echo.offset;
+            delays[n] = samples / (float) kPinnaRate;
+        }
+        return delays;
+    }
+
+    /** The longest an echo is ever late, in seconds. */
+    inline float longestPinnaDelay() noexcept
+    {
+        float longest = 0.0f;
+        for (const auto& echo : kPinnaEchoes)
+            longest = juce::jmax(longest, (echo.amplitude + echo.offset) / (float) kPinnaRate);
+        return longest;
+    }
+
+    /** How loud the pinna makes a sound from @p azimuth and @p elevation at
+        @p frequency: the sound and its echoes added up. 1 at DC, where the
+        echoes cancel out. */
+    inline float pinnaGain(float azimuth, float elevation, float frequency) noexcept
+    {
+        const auto           delays = pinnaDelays(azimuth, elevation);
+        std::complex<double> sum { 1.0, 0.0 };
+        for (size_t n = 0; n < kPinnaEchoes.size(); ++n)
+            sum += (double) kPinnaEchoes[n].reflection
+                 * std::polar(1.0, -juce::MathConstants<double>::twoPi * (double) frequency * (double) delays[n]);
+        return (float) std::abs(sum);
+    }
+
+    /** The treble the echoes add on average, the sound's power and theirs,
+        taken back off: 1 over the square root of 1 and their squares. */
+    inline float pinnaTreble() noexcept
+    {
+        float power = 1.0f;
+        for (const auto& echo : kPinnaEchoes)
+            power += echo.reflection * echo.reflection;
+        return 1.0f / std::sqrt(power);
     }
 
     /** Where the virtual speakers an ambisonic mix is decoded onto stand. */
@@ -195,7 +289,8 @@ public:
         const auto addSpeaker = [&](float azimuth, float elevation, int channel,
                                     const std::array<float, speakers::kMaxMixChannels>* decode)
         {
-            Source source;
+            const auto pinna = binaural::pinnaDelays(azimuth, elevation);
+            Source     source;
             source.channel = channel;
             if (decode != nullptr)
             {
@@ -208,8 +303,10 @@ public:
                 auto&       ear = source.ears[(size_t) e];
                 ear.delay = binaural::delaySeconds(c) * (float) sampleRate;
                 ear.head  = binaural::headShadow(c, sampleRate);
-                ear.rear  = binaural::rearShade(azimuth, elevation, sampleRate);
+                ear.rear  = binaural::rearShade(azimuth, elevation, sampleRate, binaural::pinnaTreble());
                 ear.gain  = kLevel;
+                for (size_t n = 0; n < ear.pinna.size(); ++n)
+                    ear.pinna[n] = ear.delay + pinna[n] * (float) sampleRate;
             }
             sources_.push_back(source);
         };
@@ -232,9 +329,9 @@ public:
             lfeChannel_ = layout.getChannelIndexForType(juce::AudioChannelSet::LFE);
         }
 
-        // A delay line long enough for the far ear at this rate, a power of
-        // two so reading round it is a mask.
-        const int longest = (int) std::ceil(binaural::delaySeconds(-1.0f) * sampleRate) + 4;
+        // A delay line long enough for the far ear and its latest echo at
+        // this rate, a power of two so reading round it is a mask.
+        const int longest = (int) std::ceil((binaural::delaySeconds(-1.0f) + binaural::longestPinnaDelay()) * sampleRate) + 4;
         size_     = juce::nextPowerOfTwo(juce::jmax(8, longest));
         lines_.assign(sources_.size() * (size_t) size_, 0.0f);
         reset();
@@ -282,14 +379,22 @@ public:
                 float* line = lines_.data() + s * (size_t) size_;
                 line[write_ & mask] = x;
 
-                for (int e = 0; e < 2; ++e)
+                // Sample @p delay samples back, between two if it falls between.
+                const auto tap = [&](float delay)
                 {
-                    auto&       ear   = source.ears[(size_t) e];
-                    const int   whole = (int) ear.delay;
-                    const float frac  = ear.delay - (float) whole;
+                    const int   whole = (int) delay;
+                    const float frac  = delay - (float) whole;
                     const float a     = line[(write_ - whole) & mask];
                     const float b     = line[(write_ - whole - 1) & mask];
-                    const float late  = a + frac * (b - a);
+                    return a + frac * (b - a);
+                };
+
+                for (int e = 0; e < 2; ++e)
+                {
+                    auto& ear  = source.ears[(size_t) e];
+                    float late = tap(ear.delay);
+                    for (size_t n = 0; n < ear.pinna.size(); ++n)
+                        late += binaural::kPinnaEchoes[n].reflection * tap(ear.pinna[n]);
 
                     const float shadowed = ear.head.b0 * late + ear.head.b1 * ear.headX - ear.head.a1 * ear.headY;
                     ear.headX = late;
@@ -320,8 +425,9 @@ public:
 private:
     struct Ear
     {
-        float           delay = 0.0f; // samples
-        binaural::Shelf head, rear;
+        float                delay = 0.0f; // samples
+        std::array<float, 5> pinna {};     // each echo's, from the sound's arrival, in samples
+        binaural::Shelf      head, rear;
         float           gain  = 1.0f;
         float           headX = 0.0f, headY = 0.0f, rearX = 0.0f, rearY = 0.0f;
     };

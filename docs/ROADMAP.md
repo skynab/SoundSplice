@@ -433,8 +433,11 @@ voice, podcast and restoration work:
     each (`speakers::ambisonicDecode`, first order). ✅ **Listening on headphones**: File > Listen on Headphones
     (Binaural) hears a surround or ambisonic mix, and a file of more than two channels in the Waveform editor,
     as speakers round the listener would sound - Brown and Duda's spherical head, no measured HRTF to license:
-    each ear late by the way round the head and through its shadow, a little less treble from behind;
-    ambisonics decoded first onto eighteen virtual speakers all round, max-rE (`engine/Binaural.h`). Exports
+    each ear late by the way round the head and through its shadow, a little less treble from behind,
+    and their pinna for height - the sound and five echoes off the outer ear, sooner the higher it comes
+    from, so its notches rise with it (about 9.9 kHz from 30 degrees below to 12.7 kHz from 30 above), the
+    treble they add taken back off; ambisonics decoded first onto eighteen virtual speakers all round,
+    max-rE (`engine/Binaural.h`). Exports
     are as they were. ✅ **FLAC, AIFF and CAF keep their speakers**: JUCE's FLAC and AIFF writers take only a
     channel count, so an export or a save says what more than two channels are for after - in a FLAC the
     WAVEFORMATEXTENSIBLE_CHANNEL_MASK comment the reference encoder writes (only where its channels aren't
@@ -447,8 +450,8 @@ voice, podcast and restoration work:
     playing them, all of it ITU-R BS.2094's common definitions - mono, stereo, 3.0, 5.0, 5.1, 7.1 and AmbiX's
     HOA, each speaker where the mix puts it - but quad and 7.0, which BS.2094 has no pack for: those get a
     pack of their own, of its speakers (`engine/Adm.h`). A WAV's or BW64's chna is read back too, and says more
-    than its header, as ADM files' masks are often 0. ⬜ Height a sphere can't give, which measured HRTFs
-    would · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ ADM objects, and reading an axml
+    than its header, as ADM files' masks are often 0. ⬜ A measured HRTF, for the height and the sense of in
+    front a model gives only roughly · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ ADM objects, and reading an axml
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane
