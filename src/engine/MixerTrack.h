@@ -355,8 +355,9 @@ private:
         const auto* curve  = automationAngle();
 
         Panning from {}, to_ {};
-        pannerGains(curve != nullptr ? curve->valueAt(beatAtStart, angle) : angle, width, mono, lfe, height, from);
-        pannerGains(curve != nullptr ? curve->valueAt(beatAtEnd, angle) : angle, width, mono, lfe, height, to_);
+        // The angle the shorter way round between its points (angleAt).
+        pannerGains(curve != nullptr ? curve->angleAt(beatAtStart, angle) : angle, width, mono, lfe, height, from);
+        pannerGains(curve != nullptr ? curve->angleAt(beatAtEnd, angle) : angle, width, mono, lfe, height, to_);
 
         const int sources = juce::jmin(mono ? 1 : 2, scratch.getNumChannels());
         const auto addPanned = [&](juce::AudioBuffer<float>& target, float startGain, float endGain)

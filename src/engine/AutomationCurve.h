@@ -72,6 +72,36 @@ public:
         return (float) (lower.value + (upper.value - lower.value) * shapedFraction(lower.shape, (beat - lower.beat) / span));
     }
 
+    /** valueAt for a curve of angles in degrees, which turns the shorter way
+        round from one point to the next: from 170 to -170 through 180, not
+        the long way through 0. A turn of more than half a circle needs a
+        point between. The angle it gives may be past 180 either way; read
+        it as the same direction as its value less a whole turn. */
+    float angleAt(double beat, float fallback) const noexcept
+    {
+        if (points_.empty())
+            return fallback;
+        if (beat <= points_.front().beat)
+            return points_.front().value;
+        if (beat >= points_.back().beat)
+            return points_.back().value;
+
+        const auto hi = std::lower_bound(points_.begin(), points_.end(), beat,
+                                         [](const AutomationCurvePoint& p, double b) { return p.beat < b; });
+        const auto& upper = *hi;
+        const auto& lower = *(hi - 1);
+
+        const double span = upper.beat - lower.beat;
+        if (span <= 0.0)
+            return lower.value;
+
+        double turn = std::fmod((double) upper.value - lower.value + 180.0, 360.0);
+        if (turn < 0.0)
+            turn += 360.0;
+        turn -= 180.0;
+        return (float) (lower.value + turn * shapedFraction(lower.shape, (beat - lower.beat) / span));
+    }
+
 private:
     std::vector<AutomationCurvePoint> points_;
 };

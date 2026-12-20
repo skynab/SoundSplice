@@ -612,10 +612,12 @@ TEST_CASE("A panned track's angle can be automated", "[gui][multichannel][panner
     playFile(engine, writeChannels(mono.getFile(), 1));
     engine.setActiveTrackCount(1);
 
-    // From the left surround to the right one, round the front, over the
+    // From the left surround to the right one, round the front - by way of
+    // a point there, the turn being more than half a circle - over the
     // render's eight beats.
     engine::TrackAutomation curves;
     curves.angle.addPoint(0.0, -110.0f);
+    curves.angle.addPoint(4.0, 0.0f);
     curves.angle.addPoint(8.0, 110.0f);
     engine.setTrackAutomation(0, curves);
 
@@ -627,6 +629,20 @@ TEST_CASE("A panned track's angle can be automated", "[gui][multichannel][panner
     CHECK(rendered.getMagnitude(4, rendered.getNumSamples() - quarter, quarter) < 0.01f);
     // Halfway, ahead: the centre.
     CHECK(rendered.getMagnitude(2, rendered.getNumSamples() / 2 - quarter / 4, quarter / 2) > 0.9f * levelOf(0));
+
+    // Two points either side of behind: it turns the short way, behind the
+    // listener, the centre never hearing it.
+    engine::TrackAutomation behind;
+    behind.angle.addPoint(0.0, 150.0f);
+    behind.angle.addPoint(8.0, -150.0f);
+    CHECK_THAT(behind.angle.angleAt(4.0, 0.0f), WithinAbs(180.0, 1.0e-4));
+    CHECK_THAT(behind.angle.angleAt(2.0, 0.0f), WithinAbs(165.0, 1.0e-4));
+    CHECK_THAT(behind.angle.valueAt(4.0, 0.0f), WithinAbs(0.0, 1.0e-4)); // a plain curve goes through the front
+    engine.setTrackAutomation(0, behind);
+    const auto round = render(engine);
+    CHECK(round.getMagnitude(2, 0, round.getNumSamples()) < 1.0e-4f);
+    CHECK(round.getMagnitude(4, round.getNumSamples() / 2 - quarter / 4, quarter / 2) > 0.6f * levelOf(0));
+    CHECK(round.getMagnitude(5, round.getNumSamples() / 2 - quarter / 4, quarter / 2) > 0.6f * levelOf(0));
 }
 
 TEST_CASE("Ambisonics encodes a direction as AmbiX has it", "[gui][multichannel][ambisonic]")
