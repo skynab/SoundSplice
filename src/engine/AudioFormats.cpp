@@ -113,6 +113,16 @@ namespace
 
     using ContainerParser = std::optional<PcmContainer> (*)(const pcmcontainer::ReadAt&, std::uint64_t);
 
+    /** A BW64 file, and only that: a RIFF or RF64 one is turned down, for
+        JUCE's WAV reader to have. */
+    std::optional<PcmContainer> parseBw64(const pcmcontainer::ReadAt& read, std::uint64_t fileLength)
+    {
+        std::uint8_t id[4];
+        if (fileLength < sizeof id || ! read(0, id, sizeof id) || std::memcmp(id, "BW64", 4) != 0)
+            return std::nullopt;
+        return pcmcontainer::parseRf64(read, fileLength);
+    }
+
     class PcmContainerFormat : public juce::AudioFormat
     {
     public:
@@ -837,10 +847,12 @@ void audioformats::registerAll(juce::AudioFormatManager& formats)
     formats.registerFormat(new Wave64Format(), false);
     formats.registerFormat(new PcmContainerFormat("RF64 file", { ".rf64", ".bw64" }, pcmcontainer::parseRf64), false);
     formats.registerFormat(new PcmContainerFormat("CAF file", { ".caf" }, pcmcontainer::parseCaf), false);
+    // A BW64 file named .wav, as BS.2088 names them. JUCE's WAV reader turns
+    // one down, and on a Mac Core Audio would read it, but as a speaker
+    // layout of its own: channels for no speaker came back as 5.1. BW64
+    // only, so JUCE's reader keeps every RIFF and RF64 .wav.
+    formats.registerFormat(new PcmContainerFormat("BW64 file", { ".wav" }, parseBw64), false);
     formats.registerBasicFormats();
-    // A BW64 file named .wav, as BS.2088 names them, which JUCE's WAV reader
-    // turns down: after it, so it keeps every .wav it can read.
-    formats.registerFormat(new PcmContainerFormat("BW64 file", { ".wav" }, pcmcontainer::parseRf64), false);
    #if JUCE_WINDOWS
     // Last, so the formats above keep their own files: Media Foundation can
     // read MP3 and WMA too, but JUCE's readers do those already.
