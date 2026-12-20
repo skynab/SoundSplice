@@ -4,9 +4,17 @@
 
 namespace soundsplice::engine
 {
+class TempoMap;
+
 /** An immutable snapshot of the transport at the start of an audio block. */
 struct TransportSnapshot
 {
+    /** The tempo map in force, for anything placed in beats but played in
+        real time - an audio clip - to find where it is in samples. Null in
+        contexts built by hand (tests), which fall back to the block's own
+        tempo. Valid for the block only. */
+    const TempoMap* tempoMap = nullptr;
+
     bool    playing            = false;
     int64_t playheadSamples    = 0;
     double  bpm                = 120.0;
@@ -43,6 +51,15 @@ struct ProcessContext
     double            sampleRate = 0.0;
     int               numSamples = 0;
     TransportSnapshot transport;
+
+    /** This block's epoch (ClipStreamer::beginBlock), which a streamed clip
+        reports where it's reading against; see engine/ClipStream.h. */
+    std::uint64_t streamEpoch = 0;
+
+    /** Rendering offline rather than to a device: a streamed clip loads the
+        audio it needs on the spot instead of playing silence until it's
+        loaded. */
+    bool offline = false;
 };
 
 } // namespace soundsplice::engine

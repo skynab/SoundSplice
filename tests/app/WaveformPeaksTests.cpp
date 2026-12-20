@@ -32,6 +32,78 @@ TEST_CASE("An empty build leaves an empty cache", "[app][waveformpeaks]")
     REQUIRE(peaks.overallMagnitude() == 0.0f);
 }
 
+TEST_CASE("Peaks built a chunk at a time match peaks built at once", "[app][waveformpeaks]")
+{
+    // Distinct extremes everywhere, and a length that doesn't end on a bin.
+    std::vector<float> left((size_t) 1000), right((size_t) 1000);
+    for (int i = 0; i < 1000; ++i)
+    {
+        left[(size_t) i]  = std::sin((float) i * 0.37f) * (float) (i % 17);
+        right[(size_t) i] = std::cos((float) i * 0.11f) * (float) (i % 5);
+    }
+
+    WaveformPeaks whole;
+    whole.build({ left, right }, 64);
+
+    // Chunks of awkward sizes, none of them a multiple of a bin.
+    WaveformPeaks chunked;
+    chunked.clear();
+    int at = 0;
+    for (const int size : { 1, 63, 100, 200, 5, 631 })
+    {
+        chunked.append({ std::vector<float>(left.begin() + at, left.begin() + at + size),
+                         std::vector<float>(right.begin() + at, right.begin() + at + size) });
+        at += size;
+    }
+    REQUIRE(at == 1000);
+
+    REQUIRE(chunked.totalSamples() == whole.totalSamples());
+    REQUIRE(chunked.numChannels() == 2);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int from = 0; from < 1000; from += 64)
+        {
+            REQUIRE(chunked.range(ch, from, from + 64).minimum == whole.range(ch, from, from + 64).minimum);
+            REQUIRE(chunked.range(ch, from, from + 64).maximum == whole.range(ch, from, from + 64).maximum);
+        }
+
+    // Nothing appended is nothing changed.
+    chunked.append({});
+    REQUIRE(chunked.totalSamples() == 1000);
+}
+
+TEST_CASE("RMS is the root-mean-square of the samples, however they were added", "[app][waveformpeaks]")
+{
+    WaveformPeaks peaks;
+
+    // A constant signal's RMS is its level.
+    peaks.build({ std::vector<float>(200, 0.5f) }, 64);
+    REQUIRE(std::abs(peaks.rms(0, 0, 200) - 0.5f) < 1.0e-5f);
+
+    // A full-scale sine over whole cycles: 1/sqrt(2).
+    std::vector<float> sine(6400);
+    for (int i = 0; i < 6400; ++i)
+        sine[(size_t) i] = std::sin(2.0f * 3.14159265f * (float) i / 64.0f);
+
+    peaks.build({ sine }, 64);
+    const float whole = peaks.rms(0, 0, 6400);
+    REQUIRE(std::abs(whole - 0.70710678f) < 1.0e-3f);
+
+    // Built in chunks that don't line up with bins, it comes out the same.
+    WaveformPeaks chunked;
+    chunked.append({ std::vector<float>(sine.begin(), sine.begin() + 100) });
+    chunked.append({ std::vector<float>(sine.begin() + 100, sine.end()) });
+    REQUIRE(std::abs(chunked.rms(0, 0, 6400) - whole) < 1.0e-4f);
+
+    // A partly filled last bin counts only the samples it has: 70 samples of
+    // 1.0 are an RMS of 1.0, not diluted by the six missing from its last bin.
+    peaks.build({ std::vector<float>(70, 1.0f) }, 64);
+    REQUIRE(std::abs(peaks.rms(0, 0, 70) - 1.0f) < 1.0e-5f);
+
+    // Nothing to measure.
+    REQUIRE(peaks.rms(3, 0, 70) == 0.0f);
+    REQUIRE(WaveformPeaks {}.rms(0, 0, 10) == 0.0f);
+}
+
 TEST_CASE("Peaks capture the extremes of each bin", "[app][waveformpeaks]")
 {
     // A signal whose min and max are both away from zero, so a cache that
@@ -148,4 +220,38 @@ TEST_CASE("A zero or negative bin size is corrected, not divided by", "[app][wav
     REQUIRE(peaks.samplesPerBin() >= 1);
     REQUIRE_FALSE(peaks.isEmpty());
     REQUIRE_FALSE(peaks.range(0, 0, 100).isEmpty());
+}
+
+TEST_CASE("Bins added one at a time read as a build of the same samples", "[app][waveformpeaks]")
+{
+    // How a take being recorded is drawn: its bins arrive summed up already,
+    // and must draw just as the file they become will.
+    const auto samples = ramp(16, -1.0f, 1.0f);
+
+    WaveformPeaks built;
+    built.build({ samples, samples }, 4);
+
+    WaveformPeaks live;
+    live.start(2, 4);
+    REQUIRE(live.isEmpty());
+    REQUIRE(live.numChannels() == 2);
+    for (int b = 0; b < 4; ++b)
+    {
+        PeakBin bins[2];
+        float   squares[2] {};
+        bins[0] = bins[1] = built.range(0, b * 4, b * 4 + 4);
+        for (int i = b * 4; i < b * 4 + 4; ++i)
+            squares[0] = squares[1] = squares[0] + samples[(size_t) i] * samples[(size_t) i];
+        live.appendBin(bins, squares);
+    }
+
+    REQUIRE(live.totalSamples() == built.totalSamples());
+    REQUIRE(live.samplesPerBin() == 4);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int from = 0; from < 16; from += 3)
+        {
+            REQUIRE(live.range(ch, from, from + 5).minimum == built.range(ch, from, from + 5).minimum);
+            REQUIRE(live.range(ch, from, from + 5).maximum == built.range(ch, from, from + 5).maximum);
+            REQUIRE(std::abs(live.rms(ch, from, from + 5) - built.rms(ch, from, from + 5)) < 1.0e-5f);
+        }
 }

@@ -5,6 +5,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "Theme.h"
 #include "AudioFileTypes.h"
 
 #include "engine/EqCurve.h"
@@ -156,7 +157,7 @@ public:
         repaint();
     }
 
-    void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(0xff1a1a1e)); }
+    void paint(juce::Graphics& g) override { g.fillAll(theme::surface(*this, theme::paneId)); }
 
     /** Over the children, not behind them: the controls live inside a
         viewport that covers the whole pane, so a highlight drawn in paint()
@@ -168,9 +169,9 @@ public:
 
         // Only shown mid-drag: a permanent "drop files here" banner would be
         // clutter on a pane whose actual job is the controls.
-        g.setColour(juce::Colours::cyan.withAlpha(0.12f));
+        g.setColour(theme::colour(*this, theme::accentId).withAlpha(0.12f));
         g.fillAll();
-        g.setColour(juce::Colours::cyan.withAlpha(0.9f));
+        g.setColour(theme::colour(*this, theme::accentId).withAlpha(0.9f));
         g.drawRect(getLocalBounds(), 2);
         g.setFont(juce::FontOptions(15.0f));
         g.drawText("Drop audio to add it to the project",
@@ -237,7 +238,7 @@ public:
         g.fillRoundedRectangle(curve, 3.0f);
 
         const float zeroY = yForDb(0.0f, curve);
-        g.setColour(juce::Colours::white.withAlpha(0.25f));
+        g.setColour(theme::colour(*this, theme::dividerId));
         g.drawLine(curve.getX(), zeroY, curve.getRight(), zeroY);
 
         // Built from the same ShelfPeakFilter the rack runs, so the drawing
@@ -259,8 +260,8 @@ public:
                 path.lineTo(x, y);
         }
 
-        g.setColour(settings_.enabled ? juce::Colours::cyan.withAlpha(0.9f)
-                                      : juce::Colours::white.withAlpha(0.25f));
+        g.setColour(settings_.enabled ? theme::colour(*this, theme::signalId).withAlpha(0.9f)
+                                      : theme::colour(*this, theme::dividerId));
         g.strokePath(path, juce::PathStrokeType(1.5f));
 
         // Gain-reduction meter, in the strip under the curve — both are
@@ -276,11 +277,11 @@ public:
             const float amount = juce::jlimit(0.0f, 1.0f, -reductionDb_ / kMeterRangeDb);
             if (amount > 0.0f)
             {
-                g.setColour(juce::Colours::orange.withAlpha(0.85f));
+                g.setColour(theme::colour(*this, theme::warnId).withAlpha(0.85f));
                 g.fillRoundedRectangle(meter.withWidth(meter.getWidth() * amount), 2.0f);
             }
 
-            g.setColour(juce::Colours::white.withAlpha(0.75f));
+            g.setColour(theme::colour(*this, theme::textMutedId));
             g.setFont(juce::FontOptions(10.0f));
             g.drawText(juce::String(reductionDb_, 1) + " dB", meter, juce::Justification::centred);
         }
@@ -399,7 +400,7 @@ private:
     {
         label.setText(text, juce::dontSendNotification);
         label.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
-        label.setColour(juce::Label::textColourId, juce::Colours::white.withAlpha(0.85f));
+        label.setColour(juce::Label::textColourId, theme::colour(*this, theme::textId));
         label.setInterceptsMouseClicks(false, false);
         content_.addAndMakeVisible(label);
     }

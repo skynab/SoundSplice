@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(SoundSplice
-  VERSION 0.0.1
+  VERSION 0.8.0
   DESCRIPTION "SoundSplice — a focused audio editor"
   HOMEPAGE_URL "https://github.com/skynab/SoundSplice"
   LANGUAGES C CXX)
@@ -31,18 +31,37 @@ if(MSVC)
   add_compile_definitions(_USE_MATH_DEFINES)
 endif()
 
+# MP3 import on Linux. macOS and Windows read MP3 through the system's
+# decoders (Core Audio, Windows Media), which registerBasicFormats includes;
+# Linux has none, so without JUCE's own decoder - off by default - an .mp3
+# offered for import there simply wouldn't open.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_compile_definitions(JUCE_USE_MP3AUDIOFORMAT=1)
+endif()
+
 option(SOUNDSPLICE_BUILD_APP   "Build the SoundSplice application (pulls JUCE)" ON)
 option(SOUNDSPLICE_BUILD_TESTS "Build unit tests (pulls Catch2)"                 ON)
 option(SOUNDSPLICE_BUILD_TOOLS "Build command-line tools (needs JUCE)"          ON)
+# JUCE's link-time optimisation, for Release builds of the app. It moves the
+# app's code generation into the link, which then takes minutes after even a
+# one-file change; CI turns it off for everything but release tags.
+option(SOUNDSPLICE_LTO "Link-time optimisation for the app's Release build" ON)
 
 enable_testing()
 
 include(cmake/get_cpm.cmake)
+include(cmake/pch.cmake)
 
 # ---- Framework-independent layers -------------------------------------------
 # The real-time primitives are pure C++ with no JUCE dependency, so they build
 # and test fast and in isolation. Everything on the audio thread trusts them.
 add_subdirectory(src/rt)
+
+# The model's few compiled tables - see src/model/CMakeLists.txt.
+add_subdirectory(src/model)
+
+# Time-stretching and pitch-shifting (MIT, header-only) - see cmake/stretch.cmake.
+include(cmake/stretch.cmake)
 
 # ---- Application (JUCE) ------------------------------------------------------
 if(SOUNDSPLICE_BUILD_APP)
@@ -57,12 +76,31 @@ if(SOUNDSPLICE_BUILD_APP)
   # bounce tool and the GUI tests link the same export code.
   include(cmake/lame.cmake)
 
+  # Opus and WavPack decoders, for import - see cmake/codecs.cmake.
+  include(cmake/codecs.cmake)
+
+  # Lua, for scripting - see cmake/lua.cmake.
+  include(cmake/lua.cmake)
+
+  # RNNoise, for AI speech enhancement - see cmake/rnnoise.cmake.
+  include(cmake/rnnoise.cmake)
+
+  # whisper.cpp, for transcription - see cmake/whisper.cmake.
+  include(cmake/whisper.cmake)
+
+  # ONNX Runtime, for stem separation - see cmake/onnxruntime.cmake.
+  include(cmake/onnxruntime.cmake)
+
   add_subdirectory(src/app)
 
   # Tools link JUCE, so they build only when the app (and thus JUCE) is enabled.
   if(SOUNDSPLICE_BUILD_TOOLS)
     add_subdirectory(tools/bounce)
+    add_subdirectory(tools/cli)
   endif()
+
+  # The Windows installer - see cmake/Packaging.cmake.
+  include(cmake/Packaging.cmake)
 endif()
 
 # ---- Tests -------------------------------------------------------------------

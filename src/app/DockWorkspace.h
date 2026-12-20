@@ -7,6 +7,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "Theme.h"
 #include "DockLayoutTree.h"
 #include "DockRegion.h"
 
@@ -31,15 +32,19 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff26262a));
-        g.setColour(juce::Colours::white.withAlpha(hovered_ ? 0.30f : 0.10f));
+        g.fillAll(theme::surface(*this, theme::workspaceId));
 
-        // A short grip mark in the middle, so the bar reads as draggable.
+        // The gap between panes is the divider. Under the mouse it shows a
+        // grip in the accent, so it reads as draggable without a bar
+        // between every pair of panes all the time.
+        if (! hovered_)
+            return;
+        g.setColour(theme::colour(*this, theme::accentId).withAlpha(0.8f));
         auto centre = getLocalBounds().toFloat().getCentre();
         if (horizontal_)
-            g.fillRect(centre.x - 0.5f, centre.y - 12.0f, 1.0f, 24.0f);
+            g.fillRoundedRectangle(centre.x - 1.0f, centre.y - 14.0f, 2.0f, 28.0f, 1.0f);
         else
-            g.fillRect(centre.x - 12.0f, centre.y - 0.5f, 24.0f, 1.0f);
+            g.fillRoundedRectangle(centre.x - 14.0f, centre.y - 1.0f, 28.0f, 2.0f, 1.0f);
     }
 
     void mouseEnter(const juce::MouseEvent&) override { hovered_ = true;  repaint(); }
@@ -92,6 +97,9 @@ public:
     void registerPanel(const juce::String& name, juce::Component& content)
     {
         panels_[name] = &content;
+        // What a screen reader calls the pane, where it hasn't a name of its own.
+        if (content.getTitle().isEmpty())
+            content.setTitle(name);
     }
 
     /** The region a fresh workspace starts with — the one every default
@@ -339,10 +347,17 @@ public:
         return true;
     }
 
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(theme::surface(*this, theme::workspaceId));
+    }
+
     void resized() override
     {
+        // The panes float, so the workspace keeps the same gap round its
+        // edge as between them.
         if (root_ != nullptr)
-            layoutNode(*root_, getLocalBounds());
+            layoutNode(*root_, getLocalBounds().reduced(kDividerThickness));
     }
 
 private:
@@ -362,7 +377,7 @@ private:
         bool isLeaf() const noexcept { return region != nullptr; }
     };
 
-    static constexpr int kDividerThickness = 8;
+    static constexpr int kDividerThickness = 6;
     static constexpr int kMinPaneSize      = 80; // keeps a divider drag from crushing a pane away
 
     /** Deferred structural cleanup after a move — see movePanel. */

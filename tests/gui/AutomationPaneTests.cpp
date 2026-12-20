@@ -18,7 +18,7 @@ namespace
     void prepare(AutomationPane& pane, const model::AutomationLane& lane = {})
     {
         pane.setSize(800, 240);
-        pane.setLane("Bass", model::TrackType::Instrument, lane, 64.0);
+        pane.setLane("Bass", model::TrackType::Audio, lane, 64.0);
     }
 
     juce::MouseEvent eventAt(juce::Component& component, juce::Point<float> position,
@@ -94,7 +94,7 @@ TEST_CASE("Dragging moves the point that was grabbed", "[gui][automation]")
     REQUIRE(moved.value > valueBefore); // dragged up = louder
 }
 
-TEST_CASE("Right-clicking a point removes it", "[gui][automation]")
+TEST_CASE("Alt-clicking a point removes it", "[gui][automation]")
 {
     JuceFixture fixture;
     AutomationPane pane;
@@ -106,8 +106,35 @@ TEST_CASE("Right-clicking a point removes it", "[gui][automation]")
     pane.mouseDown(eventAt(pane, at));
     REQUIRE(pane.laneForTesting().points().size() == 1);
 
-    pane.mouseDown(eventAt(pane, at, juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier)));
+    pane.mouseDown(eventAt(pane, at, juce::ModifierKeys(juce::ModifierKeys::altModifier)));
     REQUIRE(pane.laneForTesting().points().empty());
+}
+
+TEST_CASE("A point's menu sets its curve or removes it, as one edit each", "[gui][automation]")
+{
+    JuceFixture fixture;
+    AutomationPane pane;
+
+    model::AutomationLane existing;
+    existing.addPoint(0.0, -12.0f);
+    existing.addPoint(8.0, 0.0f);
+    prepare(pane, existing);
+
+    int edits = 0;
+    pane.onLaneEdited = [&](const AutomationTarget&, const model::AutomationLane&) { ++edits; };
+
+    pane.applyPointMenuChoice(0, AutomationPane::kShapeBase + (int) model::CurveShape::Hold);
+    REQUIRE(pane.laneForTesting().points()[0].shape == model::CurveShape::Hold);
+    REQUIRE(pane.laneForTesting().valueAt(7.9) == -12.0f);
+    REQUIRE(edits == 1);
+
+    pane.applyPointMenuChoice(1, AutomationPane::kRemovePoint);
+    REQUIRE(pane.laneForTesting().points().size() == 1);
+    REQUIRE(edits == 2);
+
+    pane.applyPointMenuChoice(5, AutomationPane::kRemovePoint); // no such point
+    pane.applyPointMenuChoice(0, 0);                           // dismissed
+    REQUIRE(edits == 2);
 }
 
 TEST_CASE("Right-clicking empty space adds nothing", "[gui][automation]")
@@ -135,7 +162,7 @@ TEST_CASE("An edit is reported once, when the gesture ends", "[gui][automation]"
     int edits = 0;
     int starts = 0;
     int ends   = 0;
-    pane.onLaneEdited       = [&](model::TrackParam, const model::AutomationLane&) { ++edits; };
+    pane.onLaneEdited       = [&](const AutomationTarget&, const model::AutomationLane&) { ++edits; };
     pane.onEditGestureStart = [&] { ++starts; };
     pane.onEditGestureEnd   = [&] { ++ends; };
 
@@ -167,7 +194,7 @@ TEST_CASE("Clear empties the lane and reports it", "[gui][automation]")
     REQUIRE(pane.laneForTesting().points().size() == 2);
 
     int edits = 0;
-    pane.onLaneEdited = [&](model::TrackParam, const model::AutomationLane& lane)
+    pane.onLaneEdited = [&](const AutomationTarget&, const model::AutomationLane& lane)
     {
         ++edits;
         REQUIRE(lane.empty());
@@ -206,4 +233,79 @@ TEST_CASE("The pane parents and sizes its controls", "[gui][automation]")
     }
 
     REQUIRE_FALSE(pane.laneBoundsForTesting().isEmpty());
+}
+
+TEST_CASE("The picker offers effect parameters and reports edits against them", "[gui][automation]")
+{
+    JuceFixture fixture;
+    AutomationPane pane;
+    prepare(pane);
+
+    const auto cutoff = AutomationTarget::effect(0, model::EffectKind::Filter, "cutoff");
+    auto       targets = AutomationPane::trackTargets();
+    targets.push_back({ cutoff, "Cutoff", "1. Filter", { 20.0f, 18000.0f, "18000 Hz", "20 Hz", 1000.0f } });
+    pane.setTargets(targets);
+    REQUIRE(pane.target() == AutomationTarget::track(model::TrackParam::Gain));
+
+    pane.selectTarget(cutoff);
+    REQUIRE(pane.target() == cutoff);
+
+    AutomationTarget edited;
+    pane.onLaneEdited = [&](const AutomationTarget& target, const model::AutomationLane&) { edited = target; };
+    const auto lane = pane.laneBoundsForTesting();
+    const juce::Point<float> at { (float) lane.getCentreX(), (float) lane.getY() + 8.0f };
+    pane.mouseDown(eventAt(pane, at));
+    pane.mouseUp(eventAt(pane, at));
+    REQUIRE(edited == cutoff);
+    REQUIRE(pane.laneForTesting().points().front().value > 17000.0f); // near the top of its own range
+
+    // Rebuilt with the same effect still there, the selection stays; with it
+    // gone, it falls back to Volume rather than pointing at nothing.
+    pane.setTargets(targets);
+    REQUIRE(pane.target() == cutoff);
+    pane.setTargets(AutomationPane::trackTargets());
+    REQUIRE(pane.target() == AutomationTarget::track(model::TrackParam::Gain));
+}
+
+TEST_CASE("A surround angle's lane is drawn the way it turns, round the back", "[gui][automation]")
+{
+    JuceFixture fixture;
+    AutomationPane pane;
+    pane.setSize(800, 240);
+
+    const auto angle   = AutomationTarget::track(model::TrackParam::SurroundAngle);
+    auto       targets = AutomationPane::trackTargets();
+    targets.push_back({ angle, "Surround angle", {}, automationRangeFor(model::TrackParam::SurroundAngle) });
+    pane.setTargets(targets);
+    pane.selectTarget(angle);
+    REQUIRE(pane.target() == angle);
+
+    // From 120 at beat 4 to -120 at beat 20: the short way is round the back.
+    model::AutomationLane lane;
+    lane.addPoint(4.0, 120.0f);
+    lane.addPoint(20.0, -120.0f);
+    pane.setLane("Pad", model::TrackType::Audio, lane, 64.0);
+
+    const auto image  = pane.createComponentSnapshot(pane.getLocalBounds(), true, 1.0f);
+    const auto bounds = pane.laneBoundsForTesting();
+    const int  height = bounds.getHeight();
+    const auto lineIn = [&](int fromY, int toY)
+    {
+        // Between the two points (beats 4 and 20 are x 206 and 590), the
+        // curve's orange and nothing else's.
+        for (int x = 230; x <= 570; ++x)
+            for (int y = fromY; y < toY; ++y)
+            {
+                const auto c = image.getPixelAt(x, y);
+                if (c.getRed() > 200 && c.getGreen() > 110 && c.getGreen() < 210 && c.getBlue() < 110)
+                    return true;
+            }
+        return false;
+    };
+
+    // Up off the top and back on at the bottom...
+    CHECK(lineIn(bounds.getY(), bounds.getY() + height / 10));
+    CHECK(lineIn(bounds.getBottom() - height / 10, bounds.getBottom()));
+    // ...never through the middle, which is ahead.
+    CHECK_FALSE(lineIn(bounds.getY() + height / 3, bounds.getBottom() - height / 3));
 }

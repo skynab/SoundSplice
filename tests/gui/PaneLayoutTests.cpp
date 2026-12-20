@@ -5,9 +5,10 @@
 #include <app/AudioEditorPane.h>
 #include <app/MasteringPane.h>
 #include <app/EffectChainPanel.h>
+#include <model/EffectParams.h>
 #include <app/FileBrowserPanel.h>
 #include <app/MixerStrip.h>
-#include <app/SessionView.h>
+#include <app/OpenFilesPane.h>
 
 using namespace soundsplice;
 
@@ -29,39 +30,12 @@ namespace
         { 0, 0, 140, 90 },
     };
 
-    model::Song songWithEverything()
-    {
-        model::Song song;
-        const int synth  = model::addTrack(song, model::TrackType::Instrument, "Synth").id;
-        const int bass   = model::addTrack(song, model::TrackType::Instrument, "Bass").id;
-        model::addTrack(song, model::TrackType::Audio, "Vox");
-
-        model::Clip clip;
-        clip.type                = model::ClipType::Instrument;
-        clip.lengthBeats         = 4.0;
-        clip.pattern.lengthBeats = 4.0;
-        model::addClip(song, synth, clip);
-        model::addClip(song, bass, clip);
-
-        model::addScene(song, "Intro");
-        model::addScene(song, "Chorus");
-        model::setSessionClip(song, 0, 0, clip);
-        return song;
-    }
-
     std::vector<model::EffectSlot> chainOfEveryKind()
     {
+        // Every built-in, so an effect added later is laid out here too.
         std::vector<model::EffectSlot> chain;
-        for (auto kind : { model::EffectKind::Filter, model::EffectKind::Delay,
-                           model::EffectKind::Reverb, model::EffectKind::Drive,
-                           model::EffectKind::Compressor, model::EffectKind::Tremolo,
-                           model::EffectKind::Chorus, model::EffectKind::Wobble })
-        {
-            model::EffectSlot slot;
-            slot.kind    = kind;
-            slot.enabled = true;
-            chain.push_back(slot);
-        }
+        for (const auto& effect : model::builtInEffects())
+            chain.push_back(model::makeEffectSlot(effect.kind));
         return chain;
     }
 }
@@ -141,23 +115,6 @@ TEST_CASE("The audio editor is usable with no clip selected", "[gui][panes]")
     paneaudit::requireUsable(pane, "AudioEditorPane with no clip");
 }
 
-TEST_CASE("The session view lays out usably at every size", "[gui][panes]")
-{
-    JuceFixture fixture;
-
-    for (const auto& size : kSizes)
-    {
-        SessionView view;
-        view.setVisible(true);
-        view.setBounds(size);
-        view.setSong(songWithEverything());
-        view.setPlayingSlots({ 0, -1, -1 });
-        view.resized();
-
-        paneaudit::requireUsable(view, "SessionView at " + size.toString());
-    }
-}
-
 TEST_CASE("A mixer strip lays out usably at every size", "[gui][panes]")
 {
     // Strips are packed side by side, so a narrow one is the normal case once
@@ -228,6 +185,29 @@ TEST_CASE("The file browser lays out usably at every size", "[gui][panes]")
         panel.resized();
 
         paneaudit::requireUsable(panel, "FileBrowserPanel at " + size.toString());
+    }
+}
+
+TEST_CASE("The open files pane lays out usably at every size, empty or not", "[gui][panes]")
+{
+    JuceFixture fixture;
+
+    std::vector<OpenFilesPane::Entry> entries;
+    for (int i = 1; i <= 12; ++i)
+        entries.push_back({ i, "Take " + juce::String(i), "Vox  |  0:12.5", juce::Colours::orange });
+
+    for (const auto& size : kSizes)
+    {
+        for (bool empty : { true, false })
+        {
+            OpenFilesPane pane;
+            pane.setEntries(empty ? std::vector<OpenFilesPane::Entry> {} : entries, empty ? 0 : 5);
+            pane.setVisible(true);
+            pane.setBounds(size);
+            pane.resized();
+
+            paneaudit::requireUsable(pane, "OpenFilesPane at " + size.toString() + (empty ? " (empty)" : ""));
+        }
     }
 }
 
@@ -318,4 +298,37 @@ TEST_CASE("The audit notices a control pushed outside its parent", "[gui][panes]
     const auto findings = paneaudit::audit(pane);
     REQUIRE(findings.size() == 1);
     REQUIRE(findings[0].what == "control outside its parent");
+}
+
+TEST_CASE("A long effect's controls scroll rather than falling off a short panel", "[gui][panes]")
+{
+    JuceFixture fixture;
+
+    EffectChainPanel panel;
+    panel.setVisible(true);
+    panel.setBounds(0, 0, 360, 260);
+    panel.setChain({ model::makeEffectSlot(model::EffectKind::ParametricEq) });
+    panel.selectSlotForTesting(0);
+    panel.resized();
+
+    // Every row's control is shown and sized, the last as well as the first,
+    // inside something that scrolls to them.
+    std::vector<juce::Component*> controls;
+    paneaudit::collectControls(panel, controls);
+    int sliders = 0, scrolled = 0;
+    for (auto* control : controls)
+    {
+        auto* slider = dynamic_cast<juce::Slider*>(control);
+        if (slider == nullptr)
+            continue;
+        ++sliders;
+        REQUIRE(paneaudit::effectivelyVisible(panel, slider));
+        REQUIRE(slider->getHeight() > 0);
+        if (slider->getBottom() > 260)
+            ++scrolled;
+        REQUIRE(slider->findParentComponentOfClass<juce::Viewport>() != nullptr);
+    }
+    REQUIRE(sliders == 18);  // six bands' frequency, gain and Q
+    REQUIRE(scrolled > 0);   // more than the panel's height, reached by scrolling
+    paneaudit::requireUsable(panel, "EffectChainPanel with a parametric EQ");
 }

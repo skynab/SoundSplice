@@ -140,8 +140,11 @@ public:
         writeIndex_ = (writeIndex_ + 1) % size;
     }
 
+    /** The most channels one maximizer limits together: a third-order
+        ambisonic mix's. */
+    static constexpr int   kMaxChannels = 16;
+
 private:
-    static constexpr int   kMaxChannels = 2;
     /** Short enough that the latency is inaudible in practice, long enough to
         catch the leading edge of a real transient. */
     static constexpr float kLookaheadMs = 1.5f;

@@ -1,123 +1,35 @@
-#include "MainComponent.h"
+#include "MainComponentInternal.h"
+#include "model/SongDiff.h"
 
-#include "ScrollFollow.h"
-#include "Shortcuts.h"
+#include "model/ArrangementEdits.h"
 
-#include "Icons.h"
-
-#include "engine/ClipSlot.h"
-#include "app/ExportAudioDialog.h"
-#include "app/RowWrapLayout.h"
-#include "app/OfflineRenderJob.h"
-#include "app/RenderProgress.h"
-#include "app/StemNaming.h"
-#include "engine/EffectSlotFactory.h"
-#include "engine/NoteOps.h"
-#include "engine/MidiFileIO.h"
-#include "engine/OfflineRenderer.h"
-#include "model/MasteringPresets.h"
-#include "model/Serialization.h"
-
-#include <algorithm>
-#include <cmath>
-#include <iterator>
-#include <vector>
+// Part of MainComponent (shared pieces in MainComponentInternal.h).
+// The application shell: construction and teardown, the timer, painting and
+// top-level layout, device notifications and the status banner.
 
 namespace soundsplice
 {
-/** View-menu ids for panels start well clear of the fixed commands, so adding
-    a pane can never collide with one. */
-static constexpr int kFirstPanelMenuId = 100;
-
-/** Layout entries in the View menu. Between the fixed commands (1..32) and
-    the panel toggles (kFirstPanelMenuId upward), which is the only free
-    range — the panel list is unbounded above, so this can't sit past it. */
-static constexpr int kFirstLayoutMenuId = 40;
-
-/** Colour entries in the per-track gear menu, clear of that menu's own
-    fixed items. */
-static constexpr int kFirstColourMenuId = 200;
-
-/** How close to the edge the playhead gets before the keys grid pages. Small,
-    so almost the whole width is travelled before each jump. */
-static constexpr int kKeysFollowMargin = 24;
-
-/** Extra beats rendered past the last clip when bouncing, so reverb and delay
-    tails decay into the file instead of being chopped off at the final beat.
-    Two bars at 4/4 — comfortably longer than the master reverb's tail at its
-    largest room size. */
-static constexpr double kBounceTailBeats = 8.0;
-
-/** What Normalize aims the loudest sample at. Just under full scale rather
-    than at it: a clip normalised to exactly 1.0 has no headroom left for the
-    track fader, pan law, or any effect that can overshoot, so it would be
-    the first thing to clip the master bus. */
-static constexpr float kNormaliseTargetPeak = 0.98f;
-
-/** The time signatures offered. A fixed list because these are the ones
-    people write in; a free numerator and denominator invites 4/7, which the
-    rest of the app would have to have an opinion about. */
-struct TimeSignatureOption { int numerator, denominator; };
-
-static constexpr TimeSignatureOption kTimeSignatures[] = {
-    { 4, 4 }, { 3, 4 }, { 2, 4 }, { 5, 4 }, { 6, 8 }, { 7, 8 }, { 12, 8 },
-};
-
-static constexpr int kNumTimeSignatures = (int) (sizeof(kTimeSignatures) / sizeof(kTimeSignatures[0]));
-
-using Cmd = engine::EngineCommand::Type;
-
-
-
-namespace
+MainComponent::MainComponent(bool headless)
+    : engine_(! headless), settings_(app::settingsFile(), makeSettingsOptions())
 {
-    /** Adds a menu item that advertises its shortcut. PopupMenu's plain
-        addItem overload has nowhere to put one, and an undiscoverable
-        shortcut may as well not exist. */
-    void addItem(juce::PopupMenu& menu, int id, const juce::String& text,
-                 const juce::KeyPress& shortcut, bool enabled = true)
-    {
-        juce::PopupMenu::Item item(text);
-        item.itemID                = id;
-        item.isEnabled             = enabled;
-        item.shortcutKeyDescription = shortcut.getTextDescriptionWithIcons();
-        menu.addItem(std::move(item));
-    }
+    headless_ = headless;
+    app::OfflineRenderJob::setShowsWindow(! headless);
+    initAutomationRecorder();
+    menuBar_.setModel(this); // shown in the title strip (see setUpShell)
 
-    /** "Undo Delete track" rather than a bare "Undo". Every edit already
-        records what it was; not showing it left the user to remember what
-        they'd done, which is the one thing undo exists to spare them. */
-    juce::String withAction(const char* verb, bool available, const std::string& action)
-    {
-        juce::String text(verb);
-        if (available && ! action.empty())
-            text += " " + juce::String(action);
-        return text;
-    }
-
-    /** "Play / pause  (space)" — a control with no menu entry has nowhere
-        else to say what its shortcut is. */
-    juce::String withShortcut(const juce::String& text, const juce::KeyPress& key)
-    {
-        return text + "  (" + key.getTextDescriptionWithIcons() + ")";
-    }
-
-    juce::PropertiesFile::Options makeSettingsOptions()
-    {
-        juce::PropertiesFile::Options opts;
-        opts.applicationName     = "SoundSplice";
-        opts.filenameSuffix      = ".settings";
-        opts.folderName          = "SoundSplice";
-        opts.osxLibrarySubFolder = "Application Support";
-        return opts;
-    }
-}
-
-MainComponent::MainComponent()
-    : settings_(makeSettingsOptions())
-{
-    menuBar_.setModel(this);
-    addAndMakeVisible(menuBar_);
+    // Every command goes through one manager, so the menus and the keyboard
+    // can't disagree about what a command is or whether it can be used right
+    // now — see CommandTable.h. The key mappings listen on this component,
+    // which is where keyPressed used to catch the same keys: a focused text
+    // field still gets its own keys first.
+    commandManager_.registerAllCommandsForTarget(this);
+    commandManager_.setFirstCommandTarget(this);
+    if (const auto custom = shortcutsets::fromXml(settings_.getValue("shortcuts")))
+        shortcutsets::apply(*commandManager_.getKeyMappings(), *custom);
+    commandSpy_.onInvoked = [this](juce::CommandID id) { noteMacroCommand(id); };
+    commandManager_.addListener(&commandSpy_);
+    addKeyListener(commandManager_.getKeyMappings());
+    setApplicationCommandManagerToWatch(&commandManager_);
 
     // Dockable workspace: a tree of tab groups, arranged entirely by dragging
     // tabs (see DockWorkspace). The panel registry below is the one place
@@ -136,10 +48,27 @@ MainComponent::MainComponent()
     // Stop button is gone rather than kept alongside.
     playPauseButton.onClick = [this]
     {
+        // The Waveform view edits one file, so its transport plays that file
+        // alone; Multitrack plays the song. A file still playing when the
+        // view changes stops first, whichever one is pressed.
+        if (playsOpenFile())
+        {
+            toggleFilePlayback();
+            return;
+        }
+        // The Waveform editor plays only the open file, never the song.
+        if (activeWorkspace_ == layouts::Workspace::AudioEditing && ! audioTake_.running)
+        {
+            showStatus("Open a file to play it - Multitrack plays the song");
+            return;
+        }
+        if (filePlayback_.active)
+            stopFilePlayback(false);
+
         if (engine_.isPlaying())
         {
             post(Cmd::SetPlaying, 0.0);
-            if (awaitingRecordedTake_)
+            if (audioTake_.running)
                 engine_.stopRecording(); // the transport stopping would also end
                                          // the take, but this makes it explicit
         }
@@ -158,10 +87,29 @@ MainComponent::MainComponent()
         }
     };
 
-    firstFrameButton.onClick    = [this] { seekToBeat(0.0); };
+    firstFrameButton.onClick    = [this]
+    {
+        // In the Waveform view, the start of the file rather than the song.
+        if (playsOpenFile())
+        {
+            stopFilePlayback(false);
+            seekToBeat(songBeatForClipSeconds(0.0));
+            return;
+        }
+        seekToBeat(0.0);
+    };
     previousFrameButton.onClick = [this] { stepByBars(-1); };
     nextFrameButton.onClick     = [this] { stepByBars(+1); };
-    lastFrameButton.onClick     = [this] { seekToBeat(songEndBeats()); };
+    lastFrameButton.onClick     = [this]
+    {
+        if (playsOpenFile())
+        {
+            stopFilePlayback(false);
+            seekToBeat(songBeatForClipSeconds(audioEditor_.lengthSeconds()));
+            return;
+        }
+        seekToBeat(songEndBeats());
+    };
 
     {
         auto play  = icons::fromSvg(icons::kPlay);
@@ -205,7 +153,7 @@ MainComponent::MainComponent()
         post(Cmd::SetLooping, loopButton.getToggleState() ? 1.0 : 0.0);
         updateLoopRegion();
     };
-    loopButton.setTooltip(withShortcut("Loop over what's arranged", keys::loop));
+    loopButton.setTooltip(withShortcut("Loop the time selection, or everything arranged", keys::loop));
     recordButton.onClick = [this] { toggleRecording(); };
     {
         // One control, two states: the disc arms, the square stops. They're
@@ -225,7 +173,32 @@ MainComponent::MainComponent()
     // dragging its divider — this is what makes a one-row pane worth dragging
     // down to, rather than resizing the region from under them.
     followSystemOutput_ = settings_.getValue("followSystemOutput", "1") != "0";
+    engine_.setBinauralMonitoring(settings_.getValue("binauralMonitoring", "0") == "1");
     arrangementView_.setSnapToGrid(settings_.getValue("snapClipsToGrid", "1") != "0");
+    arrangementView_.setSnapToMarkers(settings_.getValue("snapToMarkers", "1") != "0");
+    arrangementView_.setSnapToClipEdges(settings_.getValue("snapToClipEdges", "1") != "0");
+    arrangementView_.setShowEnvelopes(settings_.getValue("showClipEnvelopes", "0") == "1");
+    arrangementView_.setShowTakeLanes(settings_.getValue("showTakeLanes", "0") == "1");
+    autoCrossfades_ = settings_.getValue("autoCrossfades", "1") == "1";
+    arrangementView_.setShowSpectrograms(settings_.getValue("trackSpectrograms", "0") == "1");
+    audioEditor_.setDbScale(settings_.getValue("waveformDbScale", "0") == "1");
+    audioEditor_.setSpectrogramView(settings_.getValue("spectrogramView", "0") == "1");
+    audioEditor_.setSplitView(settings_.getValue("spectrogramSplit", "0") == "1");
+    audioEditor_.setSpectrogramScale((spectrogramimage::Scale) juce::jlimit(0, 2, settings_.getIntValue("spectrogramScale", 0)));
+    loadSpectrogramSettings();
+    {
+        // Anything unrecognised (a hand-edited file, a format from a later
+        // build) falls back to bars and beats and 30 fps.
+        const int format = settings_.getValue("timeFormat", "0").getIntValue();
+        timeDisplay_.format = format >= (int) app::TimeFormat::BarsBeats && format <= (int) app::TimeFormat::Timecode
+                                  ? (app::TimeFormat) format
+                                  : app::TimeFormat::BarsBeats;
+
+        const int fps = settings_.getValue("timecodeFps", "30").getIntValue();
+        timeDisplay_.fps = (fps == 24 || fps == 25) ? fps : 30;
+
+        arrangementView_.setTimeDisplay(timeDisplay_);
+    }
     transportCollapsed_ = settings_.getValue("transportCollapsed", "0") != "0";
     collapseTransportButton_.onClick = [this]
     {
@@ -236,13 +209,17 @@ MainComponent::MainComponent()
     };
     leftPane_.addAndMakeVisible(collapseTransportButton_);
 
-    leftPane_.addAndMakeVisible(firstFrameButton);
-    leftPane_.addAndMakeVisible(previousFrameButton);
-    leftPane_.addAndMakeVisible(playPauseButton);
-    leftPane_.addAndMakeVisible(nextFrameButton);
-    leftPane_.addAndMakeVisible(lastFrameButton);
-    leftPane_.addAndMakeVisible(recordButton);
-    leftPane_.addAndMakeVisible(loopButton);
+    // The transport's own buttons are played from the transport bar along
+    // the window's bottom (see setUpShell), which clicks these. They stay
+    // here, hidden, as the controls the commands and the keyboard go
+    // through.
+    leftPane_.addChildComponent(firstFrameButton);
+    leftPane_.addChildComponent(previousFrameButton);
+    leftPane_.addChildComponent(playPauseButton);
+    leftPane_.addChildComponent(nextFrameButton);
+    leftPane_.addChildComponent(lastFrameButton);
+    leftPane_.addChildComponent(recordButton);
+    leftPane_.addChildComponent(loopButton);
 
     // Click + count-in. Both are app preferences rather than project data —
     // how you like to record, not part of the song — so they persist through
@@ -290,6 +267,19 @@ MainComponent::MainComponent()
     engine_.setCountInBars(juce::jmax(0, countInBox_.getSelectedId() - 1));
     leftPane_.addAndMakeVisible(countInBox_);
 
+    // What's coming in, left over right, with a light that stays red after a
+    // clip until it's clicked - the level to check before a take.
+    engine_.setRecordFormat(savedRecordFormat());
+
+    // Kept input for retroactive recording, if it was on last time.
+    if (settings_.getBoolValue("keepRecentInput", false))
+        engine_.setRetroactiveSeconds(kRecentInputSeconds);
+
+    inputMeter_.setHorizontal(true);
+    inputMeter_.setShowsClipping(true);
+    inputMeter_.setTooltip("Input level. A red light means the input clipped - click to clear it");
+    leftPane_.addAndMakeVisible(inputMeter_);
+
     leftPane_.onResized = [this] { layoutLeftPane(); };
     applyTransportCollapse(); // apply whatever state was restored above
 
@@ -304,7 +294,7 @@ MainComponent::MainComponent()
         const auto& sig = kTimeSignatures[i];
         timeSigBox_.addItem(juce::String(sig.numerator) + "/" + juce::String(sig.denominator), i + 1);
     }
-    timeSigBox_.setTooltip("Time signature - sets the bar length, and the grid in the Tracks and Keys panes");
+    timeSigBox_.setTooltip("Time signature - sets the bar length, and the grid in the Tracks pane");
     timeSigBox_.onChange = [this]
     {
         const int index = timeSigBox_.getSelectedId() - 1;
@@ -330,6 +320,9 @@ MainComponent::MainComponent()
 
     addTrackButton.onClick = [this] { addTrack(); };
     mixerView_.addAndMakeVisible(addTrackButton);
+    addBusButton.onClick = [this] { addBusTrack(); };
+    addBusButton.setTooltip("Add a bus: route or send tracks to it to mix them together through its effects");
+    mixerView_.addAndMakeVisible(addBusButton);
 
     // ---- master panel: its own dock tab (see workspace_.registerPanel
     // below), not a pull-out inside Mixer — it applies to the whole song,
@@ -344,243 +337,74 @@ MainComponent::MainComponent()
     {
         const float db = (float) masterSlider.getValue();
         post(Cmd::SetMasterGainDb, db);
-        if (recordAutomation_ && engine_.isPlaying())
-        {
-            const double beat = uiTempoMap_.ppqFromSamples(engine_.playheadSamples());
-            history_.mutableCurrent().masterGainDb.addPoint(beat, db);
-        }
+        automationControlMoved(LaneKey::master(), db, masterSlider.isMouseButtonDown());
     };
+    masterSlider.onDragStart = [this]
+    {
+        automationControlMoved(LaneKey::master(), (float) masterSlider.getValue(), true);
+    };
+    masterSlider.onDragEnd = [this] { automationControlReleased(LaneKey::master()); };
     masterPanel_.addAndMakeVisible(masterSlider);
     masterLabel.attachToComponent(&masterSlider, true);
 
-    // ---- master filter (stored in the document) ----
-    filterButton.onClick = [this]
+    // ---- the master's insert effects: edited in the effects panel, in its
+    // Master scope ----
+    masterEffectsButton_.setTooltip("Edit the master bus's effects, which every track plays through");
+    masterEffectsButton_.onClick = [this]
     {
-        const bool on = filterButton.getToggleState();
-        history_.edit(on ? "Enable master filter" : "Disable master filter",
-                      [on](model::Song& s) { s.filter.enabled = on; });
-        engine_.setMasterFilterEnabled(on);
+        effectChain_.setScope(EffectChainPanel::Scope::Master);
+        workspace_.openPanel("Track FX");
+        workspace_.revealPanel("Track FX");
+        refreshEffectChainForSelected();
     };
-    masterPanel_.addAndMakeVisible(filterButton);
+    masterPanel_.addAndMakeVisible(masterEffectsButton_);
 
-    filterModeBox_.addItem("Low-pass", 1);
-    filterModeBox_.addItem("High-pass", 2);
-    filterModeBox_.addItem("Band-pass", 3);
-    filterModeBox_.setSelectedId(1, juce::dontSendNotification);
-    filterModeBox_.onChange = [this]
+    // ---- automation: the mode moving a control records in (Read, Touch,
+    // Latch, Write - see model::AutomationMode), and Clr Auto, which clears
+    // the master lane and the currently selected track's ----
+    autoModeBox.addItem("Read",  1 + (int) model::AutomationMode::Read);
+    autoModeBox.addItem("Touch", 1 + (int) model::AutomationMode::Touch);
+    autoModeBox.addItem("Latch", 1 + (int) model::AutomationMode::Latch);
+    autoModeBox.addItem("Write", 1 + (int) model::AutomationMode::Write);
+    autoModeBox.setSelectedId(1 + (int) model::AutomationMode::Read, juce::dontSendNotification);
+    autoModeBox.setTooltip("Automation: Read plays the lanes. Touch writes a control while you hold it, "
+                           "Latch keeps writing its last value until playback stops, "
+                           "Write also writes every track's volume and pan");
+    autoModeBox.onChange = [this]
     {
-        const int mode = juce::jmax(0, filterModeBox_.getSelectedId() - 1);
-        history_.edit("Set master filter mode", [mode](model::Song& s) { s.filter.mode = mode; });
-        engine_.setMasterFilterMode(mode);
+        setAutomationMode((model::AutomationMode) (autoModeBox.getSelectedId() - 1));
     };
-    masterPanel_.addAndMakeVisible(filterModeBox_);
-
-    filterCutoffSlider.setRange(20.0, 18000.0, 1.0);
-    filterCutoffSlider.setSkewFactorFromMidPoint(1000.0);
-    filterCutoffSlider.setValue(1000.0, juce::dontSendNotification);
-    filterCutoffSlider.setTextValueSuffix(" Hz");
-    filterCutoffSlider.onValueChange = [this]
-    {
-        const float hz = (float) filterCutoffSlider.getValue();
-        history_.mutableCurrent().filter.cutoff = hz;
-        engine_.setMasterFilterCutoff(hz);
-    };
-    wireUndoableSlider(filterCutoffSlider, "Set master filter cutoff",
-                       [](const model::Song& s) { return s.filter.cutoff; },
-                       [](model::Song& s, float v) { s.filter.cutoff = v; });
-    masterPanel_.addAndMakeVisible(filterCutoffSlider);
-
-    filterResoSlider.setRange(0.1, 5.0, 0.01);
-    filterResoSlider.setValue(0.707, juce::dontSendNotification);
-    filterResoSlider.setTextValueSuffix(" Q");
-    filterResoSlider.onValueChange = [this]
-    {
-        const float q = (float) filterResoSlider.getValue();
-        history_.mutableCurrent().filter.resonance = q;
-        engine_.setMasterFilterResonance(q);
-    };
-    wireUndoableSlider(filterResoSlider, "Set master filter resonance",
-                       [](const model::Song& s) { return s.filter.resonance; },
-                       [](model::Song& s, float v) { s.filter.resonance = v; });
-    masterPanel_.addAndMakeVisible(filterResoSlider);
-
-    // ---- master delay (stored in the document, so it saves + restores) ----
-    delayButton.onClick = [this]
-    {
-        const bool on = delayButton.getToggleState();
-        history_.edit(on ? "Enable master delay" : "Disable master delay",
-                      [on](model::Song& s) { s.delay.enabled = on; });
-        engine_.setMasterDelayEnabled(on);
-    };
-    masterPanel_.addAndMakeVisible(delayButton);
-
-    delayTimeSlider.setRange(20.0, 1000.0, 1.0);
-    delayTimeSlider.setValue(300.0, juce::dontSendNotification);
-    delayTimeSlider.setTextValueSuffix(" ms");
-    delayTimeSlider.onValueChange = [this]
-    {
-        const float ms = (float) delayTimeSlider.getValue();
-        history_.mutableCurrent().delay.timeMs = ms;
-        engine_.setMasterDelayTimeMs(ms);
-    };
-    wireUndoableSlider(delayTimeSlider, "Set master delay time",
-                       [](const model::Song& s) { return s.delay.timeMs; },
-                       [](model::Song& s, float v) { s.delay.timeMs = v; });
-    masterPanel_.addAndMakeVisible(delayTimeSlider);
-
-    delayFbSlider.setRange(0.0, 95.0, 1.0);
-    delayFbSlider.setValue(35.0, juce::dontSendNotification);
-    delayFbSlider.setTextValueSuffix(" %");
-    delayFbSlider.onValueChange = [this]
-    {
-        const float fb = (float) (delayFbSlider.getValue() / 100.0);
-        history_.mutableCurrent().delay.feedback = fb;
-        engine_.setMasterDelayFeedback(fb);
-    };
-    wireUndoableSlider(delayFbSlider, "Set master delay feedback",
-                       [](const model::Song& s) { return s.delay.feedback; },
-                       [](model::Song& s, float v) { s.delay.feedback = v; });
-    masterPanel_.addAndMakeVisible(delayFbSlider);
-
-    delayMixSlider.setRange(0.0, 100.0, 1.0);
-    delayMixSlider.setValue(30.0, juce::dontSendNotification);
-    delayMixSlider.setTextValueSuffix(" %");
-    delayMixSlider.onValueChange = [this]
-    {
-        const float mix = (float) (delayMixSlider.getValue() / 100.0);
-        history_.mutableCurrent().delay.mix = mix;
-        engine_.setMasterDelayMix(mix);
-    };
-    wireUndoableSlider(delayMixSlider, "Set master delay mix",
-                       [](const model::Song& s) { return s.delay.mix; },
-                       [](model::Song& s, float v) { s.delay.mix = v; });
-    masterPanel_.addAndMakeVisible(delayMixSlider);
-
-    // ---- master reverb (stored in the document) ----
-    reverbButton.onClick = [this]
-    {
-        const bool on = reverbButton.getToggleState();
-        history_.edit(on ? "Enable master reverb" : "Disable master reverb",
-                      [on](model::Song& s) { s.reverb.enabled = on; });
-        engine_.setMasterReverbEnabled(on);
-    };
-    masterPanel_.addAndMakeVisible(reverbButton);
-
-    reverbRoomSlider.setRange(0.0, 100.0, 1.0);
-    reverbRoomSlider.setValue(50.0, juce::dontSendNotification);
-    reverbRoomSlider.setTextValueSuffix(" room");
-    reverbRoomSlider.onValueChange = [this]
-    {
-        const float v = (float) (reverbRoomSlider.getValue() / 100.0);
-        history_.mutableCurrent().reverb.roomSize = v;
-        engine_.setMasterReverbRoomSize(v);
-    };
-    wireUndoableSlider(reverbRoomSlider, "Set master reverb room size",
-                       [](const model::Song& s) { return s.reverb.roomSize; },
-                       [](model::Song& s, float v) { s.reverb.roomSize = v; });
-    masterPanel_.addAndMakeVisible(reverbRoomSlider);
-
-    reverbDampSlider.setRange(0.0, 100.0, 1.0);
-    reverbDampSlider.setValue(50.0, juce::dontSendNotification);
-    reverbDampSlider.setTextValueSuffix(" damp");
-    reverbDampSlider.onValueChange = [this]
-    {
-        const float v = (float) (reverbDampSlider.getValue() / 100.0);
-        history_.mutableCurrent().reverb.damping = v;
-        engine_.setMasterReverbDamping(v);
-    };
-    wireUndoableSlider(reverbDampSlider, "Set master reverb damping",
-                       [](const model::Song& s) { return s.reverb.damping; },
-                       [](model::Song& s, float v) { s.reverb.damping = v; });
-    masterPanel_.addAndMakeVisible(reverbDampSlider);
-
-    reverbMixSlider.setRange(0.0, 100.0, 1.0);
-    reverbMixSlider.setValue(30.0, juce::dontSendNotification);
-    reverbMixSlider.setTextValueSuffix(" %");
-    reverbMixSlider.onValueChange = [this]
-    {
-        const float v = (float) (reverbMixSlider.getValue() / 100.0);
-        history_.mutableCurrent().reverb.mix = v;
-        engine_.setMasterReverbMix(v);
-    };
-    wireUndoableSlider(reverbMixSlider, "Set master reverb mix",
-                       [](const model::Song& s) { return s.reverb.mix; },
-                       [](model::Song& s, float v) { s.reverb.mix = v; });
-    masterPanel_.addAndMakeVisible(reverbMixSlider);
-
-    // ---- master EQ: fixed-band bass/mid/treble, the whole song's tone shape
-    // (stored in the document) ----
-    eqButton.onClick = [this]
-    {
-        const bool on = eqButton.getToggleState();
-        history_.edit(on ? "Enable master EQ" : "Disable master EQ",
-                      [on](model::Song& s) { s.eq.enabled = on; });
-        engine_.setMasterEqEnabled(on);
-        eqCurveView_.setSettings(history_.current().eq);
-    };
-    masterPanel_.addAndMakeVisible(eqButton);
-
-    eqBassSlider.setRange(-18.0, 18.0, 0.1);
-    eqBassSlider.setValue(0.0, juce::dontSendNotification);
-    eqBassSlider.setTextValueSuffix(" dB bass");
-    eqBassSlider.onValueChange = [this]
-    {
-        const float v = (float) eqBassSlider.getValue();
-        history_.mutableCurrent().eq.bassDb = v;
-        engine_.setMasterEqBassDb(v);
-        eqCurveView_.setSettings(history_.current().eq);
-    };
-    wireUndoableSlider(eqBassSlider, "Set master EQ bass",
-                       [](const model::Song& s) { return s.eq.bassDb; },
-                       [](model::Song& s, float v) { s.eq.bassDb = v; });
-    masterPanel_.addAndMakeVisible(eqBassSlider);
-
-    eqMidSlider.setRange(-18.0, 18.0, 0.1);
-    eqMidSlider.setValue(0.0, juce::dontSendNotification);
-    eqMidSlider.setTextValueSuffix(" dB mid");
-    eqMidSlider.onValueChange = [this]
-    {
-        const float v = (float) eqMidSlider.getValue();
-        history_.mutableCurrent().eq.midDb = v;
-        engine_.setMasterEqMidDb(v);
-        eqCurveView_.setSettings(history_.current().eq);
-    };
-    wireUndoableSlider(eqMidSlider, "Set master EQ mid",
-                       [](const model::Song& s) { return s.eq.midDb; },
-                       [](model::Song& s, float v) { s.eq.midDb = v; });
-    masterPanel_.addAndMakeVisible(eqMidSlider);
-
-    eqTrebleSlider.setRange(-18.0, 18.0, 0.1);
-    eqTrebleSlider.setValue(0.0, juce::dontSendNotification);
-    eqTrebleSlider.setTextValueSuffix(" dB treble");
-    eqTrebleSlider.onValueChange = [this]
-    {
-        const float v = (float) eqTrebleSlider.getValue();
-        history_.mutableCurrent().eq.trebleDb = v;
-        engine_.setMasterEqTrebleDb(v);
-        eqCurveView_.setSettings(history_.current().eq);
-    };
-    wireUndoableSlider(eqTrebleSlider, "Set master EQ treble",
-                       [](const model::Song& s) { return s.eq.trebleDb; },
-                       [](model::Song& s, float v) { s.eq.trebleDb = v; });
-    masterPanel_.addAndMakeVisible(eqTrebleSlider);
-    masterPanel_.addAndMakeVisible(eqCurveView_);
-
-    // ---- gain automation: arm, then move the master fader or a track's fader
-    // while playing (Rec Auto arms both; Clr Auto clears both, the master lane
-    // and the currently selected track's) ----
-    autoRecButton.onClick   = [this] { recordAutomation_ = autoRecButton.getToggleState(); };
     autoClearButton.onClick = [this]
     {
-        auto& song = history_.mutableCurrent();
-        song.masterGainDb.clear();
-        if (selectedTrackIndex_ >= 0 && selectedTrackIndex_ < (int) song.tracks.size())
-            song.tracks[(size_t) selectedTrackIndex_].automation.clear(); // every parameter, not just gain
+        const auto& current  = history_.current();
+        const int   track    = selectedTrackIndex_;
+        const bool  hasTrack = track >= 0 && track < (int) current.tracks.size();
+
+        // Nothing to clear isn't worth an undo step.
+        if (current.masterGainDb.empty() && (! hasTrack || current.tracks[(size_t) track].automation.empty()))
+            return;
+
+        // An undo step, since this throws away everything that was drawn or
+        // recorded - a misclick has to be recoverable.
+        history_.edit("Clear automation", [track, hasTrack](model::Song& s)
+        {
+            s.masterGainDb.clear();
+            if (hasTrack)
+                s.tracks[(size_t) track].automation.clear(); // every parameter, not just gain
+        });
+
+        syncEngineTracks();
+        arrangementView_.setSong(history_.current());
+        refreshAutomationPaneForSelected();
     };
-    masterPanel_.addAndMakeVisible(autoRecButton);
+    masterPanel_.addAndMakeVisible(autoModeBox);
     masterPanel_.addAndMakeVisible(autoClearButton);
 
     masterPanel_.addAndMakeVisible(meter_);
+
+    loudnessReadout_.onReset = [this] { engine_.resetMasterLoudness(); };
+    masterPanel_.addAndMakeVisible(loudnessReadout_);
+    masterPanel_.addAndMakeVisible(stereoScope_);
 
     // ---- per-track channel strips ----
     for (int i = 0; i < engine_.maxTracks(); ++i)
@@ -593,102 +417,74 @@ MainComponent::MainComponent()
         strip->onSoloChange = [this, i](bool s)   { setTrackSolo(i, s); };
         strip->onPanChange  = [this, i](float p)  { setTrackPan(i, p); };
         strip->onSelect     = [this, i]           { selectTrack(i); };
+        strip->onArmChange  = [this, i](bool a)   { setTrackArmed(i, a); };
+        strip->onInputMenuRequested = [this, i]   { chooseTrackInput(i); };
+        strip->onAutomationModeMenuRequested = [this, i] { chooseTrackAutomationMode(i); };
+        strip->onOutputMenuRequested = [this, i] { chooseTrackOutput(i); };
+        strip->onSendsMenuRequested  = [this, i] { showSendsMenu(i); };
+        strip->onSendLevelChange     = [this, i](int send, float db) { setSendLevel(i, send, db); };
+        strip->onSendDragStart       = [this, i](int send) { beginSendDrag(i, send); };
+        strip->onSendDragEnd         = [this, i](int send) { endSendDrag(i, send); };
         trackStrips_.add(strip);
         mixerView_.addAndMakeVisible(strip);
     }
 
     mixerView_.onResized = [this] { layoutMixerView(); };
 
-    pianoRoll_.onChange = [this](const engine::Pattern& p) { editPattern(p); };
-    pianoRoll_.onNotePreview = [this](int noteNumber) { previewNote(noteNumber); };
-    pianoRoll_.onNotesDeleted = [this](int count)
-    {
-        // Delete in the keys pane always means notes, so it reports even when
-        // nothing was selected — otherwise a user who expected the track to
-        // go, or who forgot to select, gets silence and no idea which.
-        if (count > 0)
-            showStatus("Deleted " + juce::String(count) + (count == 1 ? " note" : " notes"));
-        else
-            showStatus("Select notes first - shift-click, or shift-drag a box");
-    };
-
-    // ---- edit tab: a header showing which track/clip is open, and the piano
-    // roll ----
-    editingLabel_.setFont(juce::Font(juce::FontOptions(13.0f)));
-    editTab_.addAndMakeVisible(editingLabel_);
-
-    // Pattern length of the open clip, in bars — how long the content loops
-    // over, as opposed to the clip's window on the timeline (which the
-    // arrangement's resize handle sets). Deliberately separate controls: they
-    // are separate concepts, and resizing the window shouldn't silently
-    // re-loop the notes inside it.
-    barsLabel_.setFont(juce::Font(juce::FontOptions(11.0f)));
-    barsLabel_.setJustificationType(juce::Justification::centredRight);
-    editTab_.addAndMakeVisible(barsLabel_);
-
-    for (int bars : { 1, 2, 4 })
-        barsBox_.addItem(juce::String(bars), bars);
-    barsBox_.onChange = [this] { setPatternBars(barsBox_.getSelectedId()); };
-    editTab_.addAndMakeVisible(barsBox_);
-
-    // Not added to editTab_ directly: keysViewport_ takes it as its viewed
-    // component below, and adding it here as well would reparent it straight
-    // back out of the viewport.
-    editTab_.onResized = [this] { layoutEditTab(); };
-
     // ---- arrange tab: a zoomable/scrollable timeline, click to seek ----
     arrangementViewport_.setViewedComponent(&arrangementView_, false);
     arrangeTab_.addAndMakeVisible(arrangementViewport_);
 
-    // A magnifying glass, a slider and an editable multiplier. The icon says
-    // what the control is without spending width on the word; the slider
-    // makes the whole range reachable in one gesture; the box shows the exact
-    // figure and takes one typed in. Both panes get the same control from one
-    // definition — two copies of this would be two things to keep in step.
-    setUpZoomControls(arrangeTab_, zoomIcon_, zoomSlider_, zoomBox_,
+    // Zoom out, a slider, zoom in and Fit - the Audio pane's control - and an
+    // editable multiplier. The slider makes the whole range reachable in one
+    // gesture; the box shows the exact figure and takes one typed in.
+    setUpZoomControls(arrangeTab_, zoomControl_, zoomBox_,
                       ArrangementView::kMinZoom, ArrangementView::kMaxZoom,
                       withShortcut("Timeline zoom", keys::zoomIn),
                       [this](float zoom) { setTimelineZoom(zoom); });
 
-    setUpZoomControls(editTab_, keysZoomIcon_, keysZoomSlider_, keysZoomBox_,
-                      PianoRoll::kMinPitchZoom, PianoRoll::kMaxPitchZoom,
-                      "Pitch zoom - how many notes the grid shows (cmd-scroll)",
-                      [this](float zoom) { setKeysZoom(zoom); });
-
-    setUpZoomControls(editTab_, keysTimeZoomIcon_, keysTimeZoomSlider_, keysTimeZoomBox_,
-                      PianoRoll::kMinTimeZoom, PianoRoll::kMaxTimeZoom,
-                      "Time zoom - how wide each step is (shift-scroll)",
-                      [this](float zoom) { setKeysTimeZoom(zoom); });
-
-    // The roll scrolls horizontally once it's wider than its pane, exactly as
-    // the arrangement does.
-    keysViewport_.setViewedComponent(&pianoRoll_, false);
-    keysViewport_.setScrollBarsShown(false, true); // horizontal only: rows fill the height
-    editTab_.addAndMakeVisible(keysViewport_);
-
-    pianoRoll_.onTimeZoomChanged = [this] { updateKeysTimeZoomControls(); layoutEditTab(); };
-
-    // On by default: a scrolled grid that doesn't follow playback means the
-    // playhead simply leaves the screen. Off is for editing one bar while the
-    // rest of the pattern plays, where the view jumping is the annoyance.
-    keysFollowButton_.setButtonText("Follow");
-    keysFollowButton_.setTooltip("Scroll the grid to keep the playhead in view");
-    keysFollowButton_.setToggleState(true, juce::dontSendNotification);
-    editTab_.addAndMakeVisible(keysFollowButton_);
-
-    // The wheel zooms the roll too, so the control follows it rather than
-    // drifting from what's on screen.
-    pianoRoll_.onPitchZoomChanged = [this] { updateKeysZoomControls(); };
-    addClipButton_.onClick = [this] { addClipToSelectedTrack(); };
-
-    arrangeTab_.addAndMakeVisible(addClipButton_);
     arrangeTab_.onResized = [this] { layoutArrangeTab(); };
+
+    // Ctrl+scroll goes through the tracks, which plain scroll no longer does
+    // over the timeline.
+    arrangementView_.onScrollTracksWheel = [this](float notches)
+    {
+        const int by = juce::roundToInt(-notches * 256.0f); // a notch is about a lane
+        arrangementViewport_.setViewPosition(arrangementViewport_.getViewPositionX(),
+                                             juce::jmax(0, arrangementViewport_.getViewPositionY() + by));
+    };
+
+    // Scrolling zooms about the mouse: the beat under it stays under it,
+    // so zooming in on something doesn't push it out of view.
+    arrangementView_.onZoomWheel = [this](float notches, float anchorX)
+    {
+        const double beat    = arrangementView_.geometry().beatForX(anchorX);
+        const int    onView  = (int) anchorX - arrangementViewport_.getViewPositionX();
+        setTimelineZoom(arrangementView_.zoom() * (float) std::pow(2.0, (double) notches * 1.2));
+        const int    x       = (int) arrangementView_.geometry().xForBeat(beat) - onView;
+        arrangementViewport_.setViewPosition(juce::jmax(0, x), arrangementViewport_.getViewPositionY());
+    };
 
     arrangementView_.onSeek = [this](double beat)
     {
         const double sampleRate = engine_.sampleRate() > 0.0 ? engine_.sampleRate() : 48000.0;
         uiTempoMap_.setSampleRate(sampleRate);
         post(Cmd::Seek, (double) uiTempoMap_.samplesFromPpq(juce::jmax(0.0, beat)));
+    };
+
+    // Scrubbing the ruler while stopped plays from under the mouse, and stops
+    // again when it's let go; while playing, it just moves the playhead.
+    arrangementView_.onScrubStarted = [this]
+    {
+        if (engine_.isPlaying() || audioTake_.running)
+            return;
+        scrubStartedPlayback_ = true;
+        post(Cmd::SetPlaying, 1.0);
+    };
+    arrangementView_.onScrubEnded = [this]
+    {
+        if (std::exchange(scrubStartedPlayback_, false))
+            post(Cmd::SetPlaying, 0.0);
     };
 
     // Muting from the tracks pane goes through the same setTrackMuted the
@@ -717,6 +513,8 @@ MainComponent::MainComponent()
         showTrackSettingsMenu(trackIndex);
     };
 
+    arrangementView_.onFolderToggled = [this](int trackIndex) { toggleFolder(trackIndex); };
+
     arrangementView_.onTrackDuplicateRequested = [this](int trackIndex)
     {
         duplicateTrackAt(trackIndex);
@@ -727,15 +525,38 @@ MainComponent::MainComponent()
         selectTrackAndClip(trackIndex, clipIndex);
     };
 
+    arrangementView_.onTimeSelectionChanged = [this](const model::TimeSelection& selection)
+    {
+        setTimeSelection(selection);
+    };
+    arrangementView_.onRazorAreasChanged  = [this](const model::RazorAreas& areas) { setRazorAreas(areas); };
+    arrangementView_.onRazorMoveRequested = [this](double beats, int tracks) { moveRazorAreas(beats, tracks); };
+
     arrangementView_.onClipMoved = [this](int trackIndex, int clipIndex, double newStartBeats)
     {
-        history_.edit("Move clip", [trackIndex, clipIndex, newStartBeats](model::Song& s)
+        const bool crossfade = autoCrossfades_;
+        history_.edit("Move clip", [trackIndex, clipIndex, newStartBeats, crossfade](model::Song& s)
         {
             if (trackIndex < 0 || trackIndex >= (int) s.tracks.size())
                 return;
             auto& clips = s.tracks[(size_t) trackIndex].clips;
-            if (clipIndex >= 0 && clipIndex < (int) clips.size())
-                clips[(size_t) clipIndex].startBeats = juce::jmax(0.0, newStartBeats);
+            if (clipIndex < 0 || clipIndex >= (int) clips.size())
+                return;
+
+            // The clips lined up with it on the rest of its edit group go too.
+            const double to      = juce::jmax(0.0, newStartBeats);
+            const double delta   = to - clips[(size_t) clipIndex].startBeats;
+            const auto   aligned = model::groupedit::alignedClips(s, trackIndex, clipIndex);
+            clips[(size_t) clipIndex].startBeats = to;
+            for (const auto& [t, c] : aligned)
+                s.tracks[(size_t) t].clips[(size_t) c].startBeats += delta;
+
+            if (crossfade)
+            {
+                model::arrangeedit::applyAutoCrossfades(s, trackIndex);
+                for (const auto& [t, c] : aligned)
+                    model::arrangeedit::applyAutoCrossfades(s, t);
+            }
         });
 
         arrangementView_.setSong(history_.current());
@@ -747,24 +568,6 @@ MainComponent::MainComponent()
         moveClipToTrack(srcTrackIndex, clipIndex, destTrackIndex, newStartBeats);
     };
 
-    sessionView_.onLaunchClip  = [this](int track, int scene)
-    {
-        engine_.launchSessionSlot(track, scene);
-        if (! engine_.isPlaying())
-            post(Cmd::SetPlaying, 1.0); // launching implies you want to hear it
-    };
-    sessionView_.onLaunchScene = [this](int scene)
-    {
-        engine_.launchScene(scene);
-        if (! engine_.isPlaying())
-            post(Cmd::SetPlaying, 1.0);
-    };
-    sessionView_.onStopTrack   = [this](int track) { engine_.stopSessionSlot(track); };
-    sessionView_.onStopAll     = [this] { engine_.stopAllSessionSlots(); };
-    sessionView_.onAddScene    = [this] { addSessionScene(); };
-    sessionView_.onDeleteScene = [this](int scene) { deleteSessionScene(scene); };
-    sessionView_.onClipSelected = [this](int track, int scene) { captureClipIntoSession(track, scene); };
-
     audioEditor_.onGainChanged   = [this](float gainDb) { setSelectedClipGainDb(gainDb); };
     audioEditor_.onGainDragStart = [this] { beginClipGainDrag(); };
     audioEditor_.onGainDragEnd   = [this] { endClipGainDrag(); };
@@ -774,14 +577,16 @@ MainComponent::MainComponent()
     // for the editor meant two playheads that disagreed about "now".
     audioEditor_.onSeekRequested = [this](double secondsIntoFile)
     {
+        // A click while the file plays carries on playing from there.
+        const bool restart = filePlayback_.active;
+        stopFilePlayback(false);
         seekToBeat(songBeatForClipSeconds(secondsIntoFile));
+        if (restart)
+        {
+            audioEditor_.setPlaybackState(false, secondsIntoFile);
+            toggleFilePlayback();
+        }
     };
-    audioEditor_.onPlayRequested = [this](double fromSeconds)
-    {
-        seekToBeat(songBeatForClipSeconds(fromSeconds));
-        post(Cmd::SetPlaying, 1.0);
-    };
-    audioEditor_.onStopRequested = [this] { post(Cmd::SetPlaying, 0.0); };
     audioEditor_.onFilesDropped = [this](const juce::Array<juce::File>& files)
     {
         // Each on its own new track, at the start. importAudioFileAtBeat
@@ -804,15 +609,47 @@ MainComponent::MainComponent()
     audioEditor_.onApplyEffectsRequested = [this] { showApplyEffectsDialog(); };
     audioEditor_.onSpeedPitchRequested   = [this] { showSpeedPitchDialog(); };
     analyserPane_.onAnalyseRequested     = [this] { analyseSelection(); };
+    analyserPane_.onLoudnessRequested    = [this] { measureLoudnessOfSelection(); };
 
-    automationPane_.onLaneEdited = [this](model::TrackParam param, const model::AutomationLane& lane)
+    openFilesPane_.onChosen   = [this](int clipId) { showOpenFile(clipId); };
+    openFilesPane_.onClosed   = [this](int clipId) { closeOpenFile(clipId); };
+    openFilesPane_.onCloseAll = [this] { closeAllOpenFiles(); };
+    openFilesPane_.onShowInMultitrack = [this](int clipId) { showOpenFileInMultitrack(clipId); };
+    openFilesPane_.onRevealInFiles    = [this](int clipId) { revealOpenFileInFiles(clipId); };
+    askToCloseModified_ = [this](const juce::String& what, bool canSave, std::function<void(CloseChoice)> answer)
     {
-        applyEditedAutomationLane(param, lane);
+        auto* window = new juce::AlertWindow("Unsaved changes",
+                                             what + (what.endsWith(" files") ? " have" : " has")
+                                                 + " unsaved changes. Close anyway? Undo brings a closed file back.",
+                                             juce::MessageBoxIconType::WarningIcon, this);
+        if (canSave)
+            window->addButton("Save and Close", 1, juce::KeyPress(juce::KeyPress::returnKey));
+        window->addButton("Close Without Saving", 2);
+        window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+        window->enterModalState(true, juce::ModalCallbackFunction::create([answer](int result)
+        {
+            answer(result == 1 ? CloseChoice::saveAndClose : result == 2 ? CloseChoice::discard : CloseChoice::cancel);
+        }), true);
+    };
+    openFilesPane_.onRenameRequested  = [this](int clipId) { renameOpenFile(clipId); };
+    openFilesPane_.onMoveRequested    = [this](int clipId) { moveOpenFile(clipId); };
+
+    automationPane_.onLaneEdited = [this](const AutomationTarget& target, const model::AutomationLane& lane)
+    {
+        applyEditedAutomationLane(target, lane);
     };
     // The parameter picker changing means a different lane entirely, so the
     // pane has to be handed the new one rather than keeping the old one on
     // screen under a new name.
-    automationPane_.onParamChanged = [this](model::TrackParam) { refreshAutomationPaneForSelected(); };
+    automationPane_.onParamChanged = [this](const AutomationTarget&) { refreshAutomationPaneForSelected(); };
+    audioEditor_.onSampleDetailNeeded = [this](double fromSeconds, double toSeconds)
+    {
+        sendSampleDetailToEditor(fromSeconds, toSeconds);
+    };
+    audioEditor_.onSamplesDrawn = [this](int channel, long firstSample, const std::vector<float>& values)
+    {
+        drawSamplesOnSelectedClip(channel, firstSample, values);
+    };
     audioEditor_.onCaptureNoisePrintRequested = [this] { captureNoisePrint(); };
     audioEditor_.onReduceNoiseRequested = [this](float amountDb, float floorDb)
     {
@@ -843,12 +680,17 @@ MainComponent::MainComponent()
     effectChain_.onPluginAdded  = [this](const engine::PluginEntry& entry)
     {
         model::PluginRef ref;
-        ref.format     = entry.format == "VST3" ? model::PluginFormat::VST3
-                       : entry.format == "AudioUnit" ? model::PluginFormat::AudioUnit
-                                                     : model::PluginFormat::Unknown;
+        ref.format     = model::pluginFormatFromName(entry.format);
         ref.identifier = entry.identifier;
         ref.name       = entry.name;
         addEffectSlot(model::EffectKind::Plugin, ref);
+    };
+    effectChain_.onScopeChanged         = [this](EffectChainPanel::Scope) { refreshEffectChainForSelected(); };
+    effectChain_.onSidechainMenuRequested = [this](int slot) { chooseSidechain(slot); };
+    effectChain_.sidechainName = [this](int trackId)
+    {
+        const auto* track = model::findTrack(history_.current(), trackId);
+        return track != nullptr ? juce::String(track->name) : juce::String("(gone)");
     };
     effectChain_.onSlotRemoved          = [this](int slot) { removeEffectSlot(slot); };
     effectChain_.onSlotMoved            = [this](int slot, int delta) { moveEffectSlot(slot, delta); };
@@ -861,27 +703,100 @@ MainComponent::MainComponent()
     // A previous scan, so launching doesn't re-probe every plugin on the
     // machine — probing instantiates each one and is slow.
     engine_.pluginHost().restoreScanCache(settings_.getValue("pluginScanCache").toStdString());
-    effectChain_.setAvailablePlugins(engine_.pluginHost().knownPlugins());
+    engine_.pluginHost().setProber(probePluginInChildProcess);
+    effectChain_.setAvailablePlugins(engine_.pluginHost().offeredPlugins());
     effectChain_.onPluginEditorRequested = [this](int slot) { openPluginEditor(slot); };
+
+    // The user's saved effect presets. App settings rather than the project:
+    // a sound someone has dialled in is reached for across projects.
+    userEffectPresets_ = model::deserializeUserPresets(settings_.getValue("effectPresets").toStdString());
+    favorites_         = model::deserializeFavorites(settings_.getValue("favorites").toStdString());
+    macros_            = macros::deserialize(settings_.getValue("macros"));
+    screensets_        = screensets::deserialize(settings_.getValue("screensets"));
+    renderPresets_     = app::exportchoices::deserializePresets(settings_.getValue("renderPresets"));
+    renderQueue_       = app::exportchoices::deserializeQueue(settings_.getValue("renderQueue"));
+
+    // The Script pane keeps what's in it between runs of the app.
+    scriptPane_.setCode(settings_.getValue("script.text",
+        "-- Lua: Help lists what a script can call. Ctrl+Return runs it.\n"
+        "for i, track in ipairs(soundsplice.tracks()) do\n"
+        "    print(i, track.name, track.volume .. \" dB\")\n"
+        "end\n"));
+    scriptPane_.onRun         = [this](const juce::String& code, const juce::String& name) { runScript(code, name); };
+    scriptPane_.onCodeChanged = [this](const juce::String& code) { settings_.setValue("script.text", code); };
+    effectChain_.setUserPresets(userEffectPresets_);
+    effectChain_.onPresetSaveRequested = [this](const model::EffectSlot& slot, int) { promptToSaveEffectPreset(slot); };
+    effectChain_.onImpulseResponseRequested = [this](int slot, bool browse) { chooseImpulseResponse(slot, browse); };
+    effectChain_.onUserPresetDeleted   = [this](const std::string& effectId, const std::string& name)
+    {
+        deleteUserEffectPreset(effectId, name);
+    };
 
 
     workspace_.registerPanel("Files", fileBrowser_);
     workspace_.registerPanel("Transport", leftPane_);
     workspace_.registerPanel("Tracks", arrangeTab_);
-    workspace_.registerPanel("Keys", editTab_);
     workspace_.registerPanel("Audio", audioEditor_);
+    workspace_.registerPanel("Open Files", openFilesPane_);
     workspace_.registerPanel("Mastering", masteringPane_);
     workspace_.registerPanel("Analyser", analyserPane_);
+    workspace_.registerPanel("Diagnostics", diagnosticsPane_);
+    workspace_.registerPanel("Essential Sound", essentialSoundPane_);
+    workspace_.registerPanel("Script", scriptPane_);
+    workspace_.registerPanel("Delivery", deliveryPane_);
+    workspace_.registerPanel("History", historyPane_);
+    workspace_.registerPanel("Transcript", transcriptPane_);
+    workspace_.registerPanel("Video", videoPane_);
+    videoPane_.onLoad   = [this] { loadVideo(); };
+    videoPane_.onRemove = [this]
+    {
+        history_.edit("Remove video", [](model::Song& s) { s.videoFile.clear(); });
+        refreshFromModel();
+    };
+    videoPane_.onOffsetChanged = [this](double offset)
+    {
+        history_.edit("Move video", [offset](model::Song& s) { s.videoOffsetSeconds = offset; });
+    };
+    transcriptPane_.onSeek       = [this](double seconds) { seekToBeat(model::clockFor(history_.current()).beatAt(seconds)); };
+    transcriptPane_.onDelete     = [this](const std::vector<std::pair<double, double>>& ranges) { deleteTranscriptRanges(ranges); };
+    transcriptPane_.onTranscribe = [this] { transcribeSelectedTrack(); };
+    transcriptPane_.onExport     = [this] { exportTranscript(); };
+    historyPane_.onGoTo = [this](int step)
+    {
+        history_.jumpTo(step);
+        refreshFromModel();
+        showStatus("Went to step " + juce::String(step) + (history_.labelAt(step).empty() ? juce::String()
+                                                                                              : ": " + juce::String(history_.labelAt(step))));
+    };
+    historyPane_.onSwitchBranch = [this](int branch)
+    {
+        if (history_.switchToBranch(branch))
+        {
+            refreshFromModel();
+            showStatus("Switched to a branch: redo goes along it");
+        }
+        refreshHistoryPane(true);
+    };
+    historyPane_.onCompare = [this](int step)
+    {
+        juce::StringArray lines;
+        if (step >= 0 && step < history_.size())
+            for (const auto& line : model::differences(history_.stateAt(step), history_.current()))
+                lines.add(juce::String::fromUTF8(line.c_str()));
+        return lines;
+    };
+    deliveryPane_.onCheck      = [this](int spec) { runDeliveryCheck(spec); };
+    deliveryPane_.onMakeItPass = [this](int spec) { exportToDeliverySpec(spec); };
     workspace_.registerPanel("Automation", automationPane_);
-    workspace_.registerPanel("Session", sessionView_);
     workspace_.registerPanel("Track FX", effectChain_);
     workspace_.registerPanel("Mixer", mixerView_);
     workspace_.registerPanel("Master", masterPanel_);
-    workspace_.registerPanel("Keyboard", keyboard_);
     loadDockLayout(); // last session's arrangement, or the default one
 
-    fileBrowser_.setRecordingsDirectory(recordingsDirectory());
-    fileBrowser_.showDirectory(recordingsDirectory());
+    // Where takes are actually written: the scratch folder, or the saved
+    // project's audio folder.
+    fileBrowser_.recordingsFolder = [this] { return audioDirectoryFor(recordingsDirectory()); };
+    fileBrowser_.showDirectory(fileBrowser_.recordingsFolder());
     // Double-clicking a file imports it rather than "previewing" it. The
     // preview loaded the file into the transport-slaved player, which only
     // sounds while the song is already rolling — so double-clicking a file
@@ -938,6 +853,65 @@ MainComponent::MainComponent()
         trimClipStartTo(trackIndex, clipIndex, newStartBeats);
     };
 
+    arrangementView_.onClipSlipped = [this](int trackIndex, int clipIndex, double newOffsetSeconds)
+    {
+        slipClipTo(trackIndex, clipIndex, newOffsetSeconds);
+    };
+
+    arrangementView_.onClipFadesChanged = [this](int trackIndex, int clipIndex, const engine::ClipFades& fades)
+    {
+        setClipFades(trackIndex, clipIndex, fades, "Set clip fade");
+    };
+
+    arrangementView_.onClipMenuRequested = [this](int trackIndex, int clipIndex)
+    {
+        showClipMenu(trackIndex, clipIndex);
+    };
+
+    arrangementView_.onMarkerMenuRequested   = [this](int markerId) { showMarkerMenu(markerId); };
+    arrangementView_.onMarkerRenameRequested = [this](int markerId) { renameMarkerPrompt(markerId); };
+    arrangementView_.onMarkerMoved = [this](int markerId, double startBeats) { moveMarkerTo(markerId, startBeats); };
+    arrangementView_.onTempoChangeRequested = [this](double beat) { editTempoChangeAt(beat); };
+    arrangementView_.onTempoChangeRemoved   = [this](double beat) { removeTempoChangeAt(beat); };
+    arrangementView_.onTempoRampToggled     = [this](double beat) { toggleTempoRamp(beat); };
+    arrangementView_.onTempoChangeMoved     = [this](double from, double to) { moveTempoChange(from, to); };
+    arrangementView_.onClipEnvelopeChanged = [this](int trackIndex, int clipIndex, const engine::ClipEnvelope& envelope)
+    {
+        setClipEnvelope(trackIndex, clipIndex, envelope);
+    };
+
+    // Take lanes: a click on a take's row plays that take over the clip, a
+    // drag along one comps what it crossed to it.
+    arrangementView_.onTakeChosen = [this](int trackIndex, int clipIndex, int take)
+    {
+        const auto& song = history_.current();
+        if (trackIndex < 0 || trackIndex >= (int) song.tracks.size()
+            || clipIndex < 0 || clipIndex >= (int) song.tracks[(size_t) trackIndex].clips.size())
+            return;
+        const auto& clip = song.tracks[(size_t) trackIndex].clips[(size_t) clipIndex];
+        useClipTake(trackIndex, clip.id, clip.startBeats, clip.startBeats + clip.lengthBeats, take);
+    };
+    arrangementView_.onTakeSwiped = [this](int trackIndex, int take, double fromBeats, double toBeats)
+    {
+        swipeCompTake(trackIndex, take, fromBeats, toBeats);
+    };
+
+    essentialSoundPane_.onRoleChosen      = [this](model::SoundRole role) { setEssentialRole(role); };
+    essentialSoundPane_.onAmountChanged   = [this](const std::string& task, float v) { setEssentialAmount(task, v); };
+    essentialSoundPane_.onAmountDragStart = [this](const std::string&)
+    {
+        if (const auto* clip = selectedAudioClip())
+            essentialDrag_.begin({}, clip->essential);
+    };
+    essentialSoundPane_.onAmountDragEnd   = [this](const std::string&) { endEssentialDrag(); };
+    essentialSoundPane_.onMatchLoudness   = [this](model::SoundRole role, double lufs) { matchLoudnessForRole(role, lufs); };
+    essentialSoundPane_.onDuck            = [this](model::SoundRole role, float depthDb) { duckUnderDialogue(role, depthDb); };
+
+    diagnosticsPane_.onScan   = [this] { runDiagnostics(); };
+    diagnosticsPane_.onSelect = [this](const DiagnosticsPane::Row& row) { selectDiagnostic(row); };
+    diagnosticsPane_.onFix    = [this](const DiagnosticsPane::Row& row) { fixDiagnostic(row); };
+    diagnosticsPane_.onFixAll = [this](engine::diagnostics::Kind kind) { fixAllDiagnostics(kind); };
+
     arrangementView_.onFileDropped = [this](const juce::File& file, double dropBeat, int trackIndex)
     {
         importAudioFileAtBeat(file, dropBeat, trackIndex);
@@ -945,29 +919,28 @@ MainComponent::MainComponent()
 
     // Mirror the initial document into the engine + UI.
     syncEngineTracks();
-    engine_.setArmedTrack(0);
-    refreshPianoRollForSelected();
     refreshEffectChainForSelected();
     refreshAudioEditorForSelected();
     refreshAutomationPaneForSelected();
-    refreshSessionView();
     arrangementView_.setSong(history_.current());
     arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
     updateMixerStrips();
-    updateDelayControls();
-    updateFilterControls();
-    updateReverbControls();
-    updateEqControls();
     updateMasteringControls();
-    updateEditingLabel();
 
     engine_.deviceManager().addChangeListener(this);
     logAudioDeviceStatus();
 
+    setUpShell(); // after the transport's controls, whose tooltips it copies
     addChildComponent(status_);
+    addChildComponent(palette_);
+    palette_.onChosen = [this](const palette::Entry& entry)
+    {
+        settings_.setValue("paletteRecent", palette::noteRecent(juce::StringArray::fromLines(settings_.getValue("paletteRecent")),
+                                                                entry.key).joinIntoString("\n"));
+        if (entry.run)
+            entry.run();
+    };
     updateZoomControls();     // the readouts must say something before the first click
-    updateKeysZoomControls();
-    updateKeysTimeZoomControls();
 
     // The document the app opens with counts as saved, so an untouched session
     // doesn't prompt on quit. This has to come *after* all the control setup
@@ -984,7 +957,25 @@ MainComponent::MainComponent()
 
     setWantsKeyboardFocus(true);
     setSize(900, 800);
+
+    // Set before the timer starts, so the first tick can't treat a recovery
+    // file waiting to be offered as a stale one to clear away.
+    recoveryPending_ = autosaveFile().existsAsFile();
+    lastAutosaveMs_  = juce::Time::getMillisecondCounterHiRes();
+
+    if (headless_)
+        return;
+
+    applyTheme();
     startTimerHz(30);
+
+    // Offered once the window is up rather than from inside the constructor,
+    // so the question has something to appear in front of.
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)]
+    {
+        if (safe != nullptr)
+            safe->offerAutosaveRecovery();
+    });
 }
 
 MainComponent::~MainComponent()
@@ -998,260 +989,21 @@ MainComponent::~MainComponent()
         renderJob_.reset();
     }
 
-    saveDockLayout();
+    // A clean document leaves nothing to recover. A dirty one only gets here
+    // past the discard prompt, which has already cleared it, so an autosave
+    // that survives into the next launch is one a crash left behind.
+    if (! headless_)
+    {
+        if (! hasUnsavedChanges() && ! recoveryPending_)
+            discardAutosave();
+        saveDockLayout();
+    }
     stopTimer();
+    removeKeyListener(commandManager_.getKeyMappings());
+    commandManager_.removeListener(&commandSpy_);
+    setApplicationCommandManagerToWatch(nullptr);
     menuBar_.setModel(nullptr);
     engine_.deviceManager().removeChangeListener(this);
-}
-
-juce::StringArray MainComponent::getMenuBarNames()
-{
-    return { "File", "Edit", "View" };
-}
-
-juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce::String&)
-{
-    juce::PopupMenu menu;
-
-    if (topLevelMenuIndex == 0) // File
-    {
-        addItem(menu, 1, "New Project", keys::newProject);
-        addItem(menu, 2, "Open Project...", keys::open);
-        addItem(menu, 3, "Save Project", keys::save,
-                hasUnsavedChanges() || projectFile_ == juce::File{});
-        addItem(menu, 24, "Save Project As...", keys::saveAs);
-        menu.addSeparator();
-        menu.addItem(4, "Preview Audio File...");
-        menu.addItem(7, "Import Audio to Track...   (or drag files in)");
-        menu.addItem(8, "Import MIDI...");
-        menu.addItem(9, "Export MIDI...");
-        addItem(menu, 5, "Export Audio...", keys::exportAudio);
-        menu.addSeparator();
-        menu.addItem(13, "Set Project Root Folder...");
-        menu.addSeparator();
-        menu.addItem(6, "Audio Settings...");
-        // Right next to Audio Settings, which is where anyone whose sound is
-        // coming out of the wrong device goes looking.
-        menu.addItem(32, "Follow System Output Device", true, followSystemOutput_);
-    }
-    else if (topLevelMenuIndex == 1) // Edit
-    {
-        addItem(menu, 10, withAction("Undo", history_.canUndo(), history_.undoLabel()),
-                keys::undo, history_.canUndo());
-        addItem(menu, 11, withAction("Redo", history_.canRedo(), history_.redoLabel()),
-                keys::redo, history_.canRedo());
-        menu.addSeparator();
-        menu.addItem(12, "Clear Notes");
-        menu.addSeparator();
-        // Notes and clips get their own commands rather than one pair whose
-        // meaning depends on which pane has focus.
-        addItem(menu, 15, "Copy Notes", keys::copyNotes);
-        addItem(menu, 16, "Paste Notes", keys::pasteNotes, ! noteClipboard_.empty());
-        menu.addSeparator();
-        // Audio edits get their own names too, for the same reason notes and
-        // clips do: a command means one thing rather than depending on which
-        // pane has focus. They act on the audio editor's selection, so they
-        // are only enabled when there is one.
-        {
-            const bool hasAudio     = selectedAudioClip() != nullptr;
-            const bool hasSelection = hasAudio && ! audioEditor_.selection().isEmpty();
-
-            // The shortcuts are shown because they really do work here —
-            // but only while the Audio pane is in front, which is why they
-            // are attached to these items rather than promised globally.
-            addItem(menu, 50, "Cut Audio",   keys::cutAudio,   hasSelection);
-            addItem(menu, 51, "Copy Audio",  keys::copyNotes,  hasSelection);
-            addItem(menu, 52, "Paste Audio", keys::pasteNotes,
-                    hasAudio && ! audioClipboard_.empty());
-            menu.addItem(53, "Delete Audio",   hasSelection, false);
-            menu.addItem(54, "Trim to Selection", hasSelection, false);
-            menu.addItem(55, "Split at Cursor",   hasSelection, false);
-            menu.addItem(56, "Silence Audio",  hasSelection, false);
-            menu.addItem(57, "Fade In",        hasSelection, false);
-            menu.addItem(58, "Fade Out",       hasSelection, false);
-            menu.addItem(59, "Reverse Audio",  hasSelection, false);
-
-        }
-        menu.addSeparator();
-        addItem(menu, 17, "Copy Clip", keys::copyClip);
-        addItem(menu, 18, "Paste Clip", keys::pasteClip, ! clipClipboard_.empty());
-        addItem(menu, 19, "Duplicate Clip", keys::duplicate);
-        menu.addSeparator();
-        addItem(menu, 28, "Copy Track", keys::copyTrack);
-        addItem(menu, 29, "Paste Track", keys::pasteTrack, trackClipboard_.has_value());
-        addItem(menu, 30, "Duplicate Track", keys::duplicateTrack);
-        addItem(menu, 25, "Delete Clip", keys::deleteClip);
-        menu.addSeparator();
-        menu.addItem(26, "Rename Track...");
-        // The last track isn't deletable: a song with none has no pane that
-        // can do anything, and no obvious way back.
-        addItem(menu, 27, "Delete Track", keys::deleteTrack, trackCount() > 1);
-        menu.addSeparator();
-        addItem(menu, 20, "Quantize", keys::quantize);
-        menu.addItem(21, "Swing - Light");
-        menu.addItem(22, "Swing - Medium");
-        menu.addItem(23, "Swing - Heavy");
-    }
-    else if (topLevelMenuIndex == 2) // View
-    {
-        // Every pane, ticked when it's open. This is the only way back to a
-        // pane once its tab has been closed, so the list is built from what
-        // the workspace *knows about* rather than what's currently on screen.
-        for (const auto& name : workspace_.registeredPanels())
-        {
-            const int id = kFirstPanelMenuId + panelMenuIndex(name);
-            menu.addItem(id, name, true, workspace_.isPanelOpen(name));
-        }
-
-        menu.addSeparator();
-
-        // Ids sit in 33..99: 1..32 are the fixed commands and panel toggles
-        // run from kFirstPanelMenuId upward, so this is the only free range.
-        juce::PopupMenu layoutMenu;
-        for (int i = 0; i < layouts::kNumWorkspaces; ++i)
-        {
-            const auto workspace = (layouts::Workspace) i;
-            layoutMenu.addItem(kFirstLayoutMenuId + i, layouts::workspaceName(workspace),
-                               true, workspace == activeWorkspace_);
-        }
-        menu.addSubMenu("Layout", layoutMenu);
-
-        // Alt inverts this for a single drag, so it's a default rather than
-        // a lock — worth saying, since a user who finds it off will otherwise
-        // hunt for the menu every time they want one clip on the grid.
-        menu.addItem(33, "Snap Clips to Grid   (hold Alt to invert)",
-                     true, arrangementView_.snapsToGrid());
-
-        // Splitting is a drag gesture (drop a tab on a pane's edge), so the
-        // only layout command left is a way back to this one's default.
-        menu.addItem(14, "Reset Layout");
-    }
-
-    return menu;
-}
-
-void MainComponent::menuItemSelected(int menuItemID, int)
-{
-    switch (menuItemID)
-    {
-        case 1:  newProject(); break;
-        case 2:  openProject(); break;
-        case 3:  saveProject(); break;
-        case 24: saveProjectAs(); break;
-        case 25: deleteSelectedClip(); break;
-        case 26: renameSelectedTrack(); break;
-        case 27: deleteSelectedTrack(); break;
-        case 28: copyTrack(); break;
-        case 29: pasteTrack(); break;
-        case 30: duplicateTrackAt(selectedTrackIndex_); break;
-        case 4:  chooseFile(); break; // preview only - see chooseFile
-        case 5:  exportAudioDialog(); break;
-        case 6:  showAudioSettings(); break;
-        case 7:  importAudioToNewTrack(); break;
-        case 50: cutAudioSelection(); break;
-        case 51: copyAudioSelection(); break;
-        case 52: pasteAudioAtSelection(); break;
-        case 53: deleteAudioSelection(); break;
-        case 54: trimToAudioSelection(); break;
-        case 55: splitClipAtSelection(); break;
-        case 56: silenceAudioSelection(); break;
-        case 57: fadeInAudioSelection(); break;
-        case 58: fadeOutAudioSelection(); break;
-        case 59: reverseAudioSelection(); break;
-
-        case 33:
-        {
-            const bool snap = ! arrangementView_.snapsToGrid();
-            arrangementView_.setSnapToGrid(snap);
-            settings_.setValue("snapClipsToGrid", snap ? "1" : "0");
-            settings_.saveIfNeeded();
-            showStatus(snap ? "Clips snap to the grid" : "Clips move freely");
-            break;
-        }
-
-        case 32:
-            followSystemOutput_ = ! followSystemOutput_;
-            settings_.setValue("followSystemOutput", followSystemOutput_ ? "1" : "0");
-            settings_.saveIfNeeded();
-            if (followSystemOutput_)
-                followSystemOutputIfEnabled();
-            showStatus(followSystemOutput_ ? "Following the system output device"
-                                           : "Staying on the selected output device");
-            break;
-        case 8:  importMidiFileDialog(); break;
-        case 9:  exportMidiFileDialog(); break;
-        case 10: history_.undo(); refreshFromModel(); break;
-        case 11: history_.redo(); refreshFromModel(); break;
-        case 12: pianoRoll_.clear(); break;
-        case 13: setProjectRootFolderDialog(); break;
-        case 14: buildDefaultDockLayout(); saveDockLayout(); break;
-        case 15: copyNotes(); break;
-        case 16: pasteNotes(); break;
-        case 17: copyClip(); break;
-        case 18: pasteClip(); break;
-        case 19: duplicateClip(); break;
-        case 20: quantizeNotes(0.0); break;
-        case 21: quantizeNotes(0.25); break;
-        case 22: quantizeNotes(0.5); break;
-        case 23: quantizeNotes(0.66); break;
-
-        // A View-menu panel entry. Opening an already-open pane would be a
-        // no-op the user would read as broken, so togglePanel reveals a buried
-        // one and closes one that's already in front.
-        default:
-            // Checked before the panel range, which is unbounded above.
-            if (menuItemID >= kFirstLayoutMenuId
-                && menuItemID < kFirstLayoutMenuId + layouts::kNumWorkspaces)
-            {
-                applyWorkspaceLayout((layouts::Workspace) (menuItemID - kFirstLayoutMenuId));
-                break;
-            }
-
-            if (menuItemID >= kFirstPanelMenuId)
-                togglePanel(menuItemID - kFirstPanelMenuId);
-            break;
-    }
-}
-
-/** Discards the current document for an empty one, asking first. */
-void MainComponent::newProject()
-{
-    confirmDiscardChanges([this] { createEmptyProject(); });
-}
-
-/** The document a fresh launch and File > New both start from: one synth
-    track holding one empty one-bar clip, so the piano roll has something to
-    open and recording has somewhere to land. */
-model::Song MainComponent::makeEmptySong()
-{
-    model::Song song;
-    const int id = model::addTrack(song, model::TrackType::Instrument, "Synth 1").id;
-    model::Clip clip;
-    clip.type                = model::ClipType::Instrument;
-    clip.lengthBeats         = 4.0;
-    clip.pattern.lengthBeats = 4.0;
-    model::addClip(song, id, clip);
-    return song;
-}
-
-void MainComponent::createEmptyProject()
-{
-    const model::Song song = makeEmptySong();
-
-    history_.reset(song);
-    selectedTrackIndex_ = 0;
-    tempoSlider.setValue(song.bpm, juce::dontSendNotification);
-
-    uiTempoMap_.setTempo(song.bpm);
-    post(Cmd::SetTempo, song.bpm);
-    refreshFromModel();
-    clipLabel.setText("No clip loaded", juce::dontSendNotification);
-
-    // A brand-new project has nothing worth saving yet, so it starts clean —
-    // quitting straight after New shouldn't ask about it.
-    projectFile_  = juce::File{};
-    savedStateId_ = history_.stateId();
-    updateWindowTitle();
 }
 
 void MainComponent::showAudioSettings()
@@ -1280,2929 +1032,19 @@ int MainComponent::trackCount() const
     return (int) history_.current().tracks.size();
 }
 
-const engine::Pattern& MainComponent::currentPattern() const
-{
-    static const engine::Pattern empty;
-    const auto& song = history_.current();
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
-        return empty;
-    const auto& track = song.tracks[(size_t) selectedTrackIndex_];
-    if (selectedClipIndex_ < 0 || selectedClipIndex_ >= (int) track.clips.size())
-        return empty;
-    return track.clips[(size_t) selectedClipIndex_].pattern;
-}
-
-void MainComponent::editPattern(const engine::Pattern& pattern)
-{
-    const int trackIdx = selectedTrackIndex_;
-    const int clipIdx  = selectedClipIndex_;
-    history_.edit("Edit notes", [&pattern, trackIdx, clipIdx](model::Song& s)
-    {
-        if (trackIdx < 0 || trackIdx >= (int) s.tracks.size())
-            return;
-        auto& clips = s.tracks[(size_t) trackIdx].clips;
-        if (clipIdx >= 0 && clipIdx < (int) clips.size())
-            clips[(size_t) clipIdx].pattern = pattern;
-    });
-    syncEngineTracks(); // rebuilds every track's clip list, including this edit
-}
-
-void MainComponent::addTrack()
-{
-    if (trackCount() >= engine_.maxTracks())
-        return;
-
-    history_.edit("Add track", [](model::Song& s)
-    {
-        const auto name = "Synth " + juce::String((int) s.tracks.size() + 1);
-        const int  id   = model::addTrack(s, model::TrackType::Instrument, name.toStdString()).id;
-        model::Clip clip;
-        clip.type                = model::ClipType::Instrument;
-        clip.lengthBeats         = 4.0;
-        clip.pattern.lengthBeats = 4.0;
-        model::addClip(s, id, clip);
-    });
-
-    selectedTrackIndex_ = trackCount() - 1;
-    selectedClipIndex_  = 0;
-    syncEngineTracks();
-    engine_.setArmedTrack(selectedTrackIndex_);
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateMixerStrips();
-    updateEditingLabel();
-}
-
-/** Bar length in beats, from the current time signature. */
-double MainComponent::beatsPerBar() const
-{
-    return juce::jmax(1.0, uiTempoMap_.quartersPerBar());
-}
-
-/** Adds a new clip to the currently selected track, positioned 2 beats after
-    its last existing clip (or at beat 0 if it has none), and selects it for
-    editing. */
-void MainComponent::addClipToSelectedTrack()
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const int trackIdx = selectedTrackIndex_;
-    int       newClipIndex = -1;
-
-    history_.edit("Add clip", [trackIdx, &newClipIndex](model::Song& s)
-    {
-        if (trackIdx < 0 || trackIdx >= (int) s.tracks.size())
-            return;
-        auto& track = s.tracks[(size_t) trackIdx];
-
-        double nextStart = 0.0;
-        for (const auto& c : track.clips)
-            nextStart = juce::jmax(nextStart, c.startBeats + c.lengthBeats);
-        if (! track.clips.empty())
-            nextStart += 2.0; // a small gap after the last clip
-
-        model::Clip clip;
-        clip.id                  = model::allocateId(s);
-        clip.type                = model::ClipType::Instrument;
-        clip.startBeats          = nextStart;
-        clip.lengthBeats         = 4.0;
-        clip.pattern.lengthBeats = 4.0;
-        track.clips.push_back(clip);
-        newClipIndex = (int) track.clips.size() - 1;
-    });
-
-    if (newClipIndex < 0)
-        return;
-
-    selectedClipIndex_ = newClipIndex;
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateEditingLabel();
-}
-
-/** Redraws the session grid from the document. Which cells are *playing* is
-    pushed separately from the engine each timer tick — see timerCallback —
-    because a launch stays pending until the next bar line and the grid would
-    otherwise light the wrong cell. */
-void MainComponent::refreshSessionView()
-{
-    sessionView_.setSong(history_.current());
-}
-
-/** Adds a scene (a grid row), giving every track an empty slot in it. */
-/** Removes a session row and every clip in it. Stops playback first: the
-    slots the engine is holding are addressed by index, and the row below
-    would inherit the index of the one that just went away. */
-void MainComponent::deleteSessionScene(int sceneIndex)
-{
-    const auto& song = history_.current();
-    if (sceneIndex < 0 || sceneIndex >= (int) song.scenes.size())
-        return;
-
-    const auto name = song.scenes[(size_t) sceneIndex].name;
-
-    engine_.stopAllSessionSlots();
-
-    history_.edit("Delete scene", [sceneIndex](model::Song& s) { model::removeScene(s, sceneIndex); });
-
-    syncEngineTracks();
-    refreshSessionView();
-
-    // Bigger blast radius than a track deletion — every clip on every track
-    // in the row — so it earns the same reassurance, not less.
-    showStatus("Deleted \"" + juce::String(name) + "\" - undo to bring it back");
-}
-
-void MainComponent::addSessionScene()
-{
-    std::string name;
-    history_.edit("Add scene", [&name](model::Song& s)
-    {
-        name = "Scene " + std::to_string(s.scenes.size() + 1);
-        model::addScene(s, name);
-    });
-
-    syncEngineTracks();
-    refreshSessionView();
-    showStatus("Added \"" + juce::String(name) + "\"");
-}
-
-/** Clicking an empty cell fills it with a copy of the track's currently open
-    clip — the quickest way to get material into the grid without a separate
-    "new session clip" flow. Declines if there's nothing to copy. */
-void MainComponent::captureClipIntoSession(int trackIndex, int sceneIndex)
-{
-    const auto& song = history_.current();
-    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size())
-        return;
-
-    const auto& clips = song.tracks[(size_t) trackIndex].clips;
-    if (clips.empty())
-    {
-        showError("Nothing to capture - this track has no clips");
-        return;
-    }
-
-    const int  sourceIndex = juce::jlimit(0, (int) clips.size() - 1,
-                                          trackIndex == selectedTrackIndex_ ? selectedClipIndex_ : 0);
-    const auto source      = clips[(size_t) sourceIndex];
-
-    history_.edit("Add session clip", [trackIndex, sceneIndex, &source](model::Song& s)
-    {
-        model::setSessionClip(s, trackIndex, sceneIndex, source);
-    });
-
-    syncEngineTracks();
-    refreshSessionView();
-}
-
-/** Shows the selected track's insert effects. Applies to *every* track
-    type — an audio track wants a filter as much as an instrument one does. */
-void MainComponent::refreshEffectChainForSelected()
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-    {
-        effectChain_.setNoTrackSelected();
-        return;
-    }
-
-    effectChain_.setChain(history_.current().tracks[(size_t) selectedTrackIndex_].effectChain);
-}
-
-/** Live tweak from the Track FX pane — updates the document in place (not a
-    separate undo step per knob notch) and mirrors it into the engine, the
-    same pattern the mixer faders and the Synth pane use. */
-/** One chain slot's parameters in the engine's terms. `enabled` is the
-    slot's own bypass, not the per-settings flag — bypass has to mean the same
-    thing for a hosted plugin as for a built-in. */
-/** How long the blend back to the unprocessed audio takes at each edge of a
-    rendered selection. Long enough to remove the step an effect's level
-    change leaves, far too short to hear as a fade. */
-static constexpr double kEffectEdgeFadeSeconds = 0.005;
-
-// makeEffectNode and toSlotParams used to live here. They moved to
-// engine/EffectSlotFactory.h when a *third* copy of the same mapping turned
-// up in the bounce tool: the tool's copy had silently fallen behind the
-// engine's, so the tool was measuring a different signal path from the one
-// the app plays - which is the one thing it exists not to do.
-
-/** Adds a slot to the end of the selected track's chain. Structural, so it
-    goes through history_ — and adding a plugin rebuilds the engine chain,
-    which is what instantiates it. */
-void MainComponent::addEffectSlot(model::EffectKind kind, const model::PluginRef& plugin)
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const int index = selectedTrackIndex_;
-    history_.edit("Add effect", [index, kind, &plugin](model::Song& s)
-    {
-        model::EffectSlot slot;
-        slot.kind    = kind;
-        slot.enabled = true; // added because you want to hear it
-        slot.plugin  = plugin;
-        s.tracks[(size_t) index].effectChain.push_back(std::move(slot));
-    });
-
-    // Any open editor belongs to a node the rebuild is about to delete.
-    closePluginEditors();
-    syncEngineTracks();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-}
-
-void MainComponent::removeEffectSlot(int slotIndex)
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const int index = selectedTrackIndex_;
-    history_.edit("Remove effect", [index, slotIndex](model::Song& s)
-    {
-        auto& chain = s.tracks[(size_t) index].effectChain;
-        if (slotIndex >= 0 && slotIndex < (int) chain.size())
-            chain.erase(chain.begin() + slotIndex);
-    });
-
-    closePluginEditors();
-    syncEngineTracks();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-}
-
-/** Moves a slot one place up or down. Order is the whole point of a chain, so
-    this is a real document edit rather than a view-only sort. */
-void MainComponent::moveEffectSlot(int slotIndex, int delta)
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const int index = selectedTrackIndex_;
-    history_.edit("Reorder effects", [index, slotIndex, delta](model::Song& s)
-    {
-        auto&     chain  = s.tracks[(size_t) index].effectChain;
-        const int target = slotIndex + delta;
-        if (slotIndex < 0 || slotIndex >= (int) chain.size() || target < 0 || target >= (int) chain.size())
-            return;
-        std::swap(chain[(size_t) slotIndex], chain[(size_t) target]);
-    });
-
-    closePluginEditors();
-    syncEngineTracks();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-}
-
-/** Bypass. Not structural — the node stays in the chain — so this is a live
-    tweak straight into the document and the engine, with no rebuild and no
-    plugin reinstantiation. */
-void MainComponent::setEffectSlotBypass(int slotIndex, bool enabled)
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const auto& chain = history_.current().tracks[(size_t) selectedTrackIndex_].effectChain;
-    if (slotIndex < 0 || slotIndex >= (int) chain.size())
-        return;
-
-    const int index = selectedTrackIndex_;
-    history_.edit(enabled ? "Enable effect" : "Bypass effect", [index, slotIndex, enabled](model::Song& s)
-    {
-        s.tracks[(size_t) index].effectChain[(size_t) slotIndex].enabled = enabled;
-    });
-
-    const auto& updatedChain = history_.current().tracks[(size_t) selectedTrackIndex_].effectChain;
-    engine_.setTrackEffectSlotParams(selectedTrackIndex_, slotIndex, engine::toSlotParams(updatedChain[(size_t) slotIndex]));
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-}
-
-/** A knob turn on a built-in slot: live, non-undoable per notch, same as the
-    mixer faders. */
-void MainComponent::setEffectSlotParams(const model::EffectSlot& slot, int slotIndex)
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    auto& chain = history_.mutableCurrent().tracks[(size_t) selectedTrackIndex_].effectChain;
-    if (slotIndex < 0 || slotIndex >= (int) chain.size())
-        return;
-
-    chain[(size_t) slotIndex] = slot;
-    engine_.setTrackEffectSlotParams(selectedTrackIndex_, slotIndex, engine::toSlotParams(slot));
-}
-
-/** Probes for plugins and caches the result, so the next launch doesn't
-    re-probe everything. In-process, so a plugin that crashes on probe takes
-    the app with it — the dead man's pedal means it's skipped next time (see
-    engine::PluginHost, and §20 for what's still owed here). */
-void MainComponent::scanForPlugins()
-{
-    showBusy("Scanning for plugins...");
-
-    const auto pedal = recordingsDirectory().getParentDirectory().getChildFile("plugin-scan.tmp");
-
-    for (const auto& format : engine_.pluginHost().availableFormats())
-        engine_.pluginHost().scanFormat(format, pedal);
-
-    settings_.setValue("pluginScanCache", juce::String(engine_.pluginHost().saveScanCache()));
-    settings_.saveIfNeeded();
-
-    effectChain_.setAvailablePlugins(engine_.pluginHost().knownPlugins());
-    showStatus("Found " + juce::String((int) engine_.pluginHost().knownPlugins().size()) + " plugin(s)");
-}
-
-/** Opens a hosted plugin's own editor. */
-void MainComponent::openPluginEditor(int slotIndex)
-{
-    auto* node = engine_.trackPluginNode(selectedTrackIndex_, slotIndex);
-    if (node == nullptr || node->instance() == nullptr)
-    {
-        showError("That plugin isn't loaded on this machine");
-        return;
-    }
-
-    // One window per plugin instance; re-opening focuses the existing one.
-    for (auto* existing : pluginWindows_)
-        if (existing->plugin() == node->instance())
-        {
-            existing->toFront(true);
-            return;
-        }
-
-    auto* window = pluginWindows_.add(new PluginEditorWindow(node->instance()->getName(), *node->instance()));
-    window->onCloseRequested = [this](PluginEditorWindow* w) { pluginWindows_.removeObject(w); };
-}
-
-/** Closes every plugin editor. Called before anything that rebuilds a chain,
-    because the rebuild deletes the PluginNodes those editors are drawing —
-    an editor outliving its processor is a crash, not a glitch. */
-void MainComponent::closePluginEditors()
-{
-    pluginWindows_.clear();
-}
-/** Copies the piano roll's selected notes, or the whole pattern if nothing
-    is selected — the same "no selection means everything" rule quantize
-    uses, so both commands are useful before the selection gesture is
-    discovered. */
-void MainComponent::copyNotes()
-{
-    const auto& pattern   = currentPattern();
-    const auto& selection = pianoRoll_.selectedNoteIndices();
-
-    noteClipboard_.clear();
-    if (selection.empty())
-    {
-        noteClipboard_ = pattern.notes;
-    }
-    else
-    {
-        for (int index : selection)
-            if (index >= 0 && index < (int) pattern.notes.size())
-                noteClipboard_.push_back(pattern.notes[(size_t) index]);
-    }
-
-    showStatus("Copied " + juce::String((int) noteClipboard_.size()) + " note(s)");
-}
-
-/** Pastes notes into the open clip at the positions they were copied from,
-    which is what makes "copy this part into that clip" work. Anything past
-    the destination pattern's end is dropped rather than pasted somewhere it
-    can't be seen or heard. */
-void MainComponent::pasteNotes()
-{
-    if (noteClipboard_.empty() || selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const int trackIdx = selectedTrackIndex_;
-    const int clipIdx  = selectedClipIndex_;
-    const auto notes   = noteClipboard_;
-
-    history_.edit("Paste notes", [trackIdx, clipIdx, &notes](model::Song& s)
-    {
-        if (trackIdx < 0 || trackIdx >= (int) s.tracks.size())
-            return;
-        auto& clips = s.tracks[(size_t) trackIdx].clips;
-        if (clipIdx < 0 || clipIdx >= (int) clips.size())
-            return;
-
-        auto& pattern = clips[(size_t) clipIdx].pattern;
-        for (const auto& note : notes)
-            if (note.startBeats < pattern.lengthBeats)
-                pattern.notes.push_back(note);
-    });
-
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-}
-
-/** Copies the selected clip whole — pattern, length and all. */
-void MainComponent::copyClip()
-{
-    const auto& song = history_.current();
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
-        return;
-
-    const auto& clips = song.tracks[(size_t) selectedTrackIndex_].clips;
-    if (selectedClipIndex_ < 0 || selectedClipIndex_ >= (int) clips.size())
-        return;
-
-    clipClipboard_.assign(1, clips[(size_t) selectedClipIndex_]);
-    showStatus("Copied clip");
-}
-
-/** Pastes onto the selected track at the playhead, snapped to a beat — the
-    playhead is the one position the user can see, which makes where it lands
-    predictable. */
-void MainComponent::pasteClip()
-{
-    if (clipClipboard_.empty() || selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const double dropBeat = std::round(uiTempoMap_.ppqFromSamples(engine_.playheadSamples()));
-    const int    trackIdx = selectedTrackIndex_;
-    auto         pasted   = clipClipboard_.front();
-    int          newIndex = -1;
-
-    history_.edit("Paste clip", [trackIdx, dropBeat, &pasted, &newIndex](model::Song& s)
-    {
-        if (trackIdx < 0 || trackIdx >= (int) s.tracks.size())
-            return;
-        auto& track  = s.tracks[(size_t) trackIdx];
-
-        auto clip       = pasted;
-        clip.id         = model::allocateId(s); // a paste is a new clip, not the same one twice
-        clip.startBeats = juce::jmax(0.0, dropBeat);
-        track.clips.push_back(std::move(clip));
-        newIndex = (int) track.clips.size() - 1;
-    });
-
-    if (newIndex >= 0)
-        selectedClipIndex_ = newIndex;
-
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateEditingLabel();
-}
-
-/** Copy + paste in one step, landing the copy immediately after the original
-    — the usual way to extend a part by a bar. */
-/** Whether selectedClipIndex_ currently names a real clip on the selected
-    track — the same bounds check deleteSelectedClip() itself needs, pulled
-    out so the bare-delete-key dispatcher (see keyPressed) can ask "is there
-    a clip to act on" without duplicating it. */
-bool MainComponent::hasSelectedClip() const
-{
-    const auto& song = history_.current();
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
-        return false;
-
-    const auto& track = song.tracks[(size_t) selectedTrackIndex_];
-    return selectedClipIndex_ >= 0 && selectedClipIndex_ < (int) track.clips.size();
-}
-
-/** Deletes the selected arrangement clip. No confirmation: undo is the safety
-    net for editing actions, and a prompt on every delete is friction the user
-    pays for on the many times they meant it. */
-void MainComponent::deleteSelectedClip()
-{
-    const auto& song = history_.current();
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
-        return;
-
-    const auto& track = song.tracks[(size_t) selectedTrackIndex_];
-    if (selectedClipIndex_ < 0 || selectedClipIndex_ >= (int) track.clips.size())
-        return;
-
-    const int trackId   = track.id;
-    const int clipIndex = selectedClipIndex_;
-
-    history_.edit("Delete clip", [trackId, clipIndex](model::Song& s)
-    {
-        model::removeClip(s, trackId, clipIndex);
-    });
-
-    // The clip after the deleted one shuffles down into its index; selecting
-    // it keeps the selection somewhere real, and clamps at the end.
-    const auto& clips = history_.current().tracks[(size_t) selectedTrackIndex_].clips;
-    selectedClipIndex_ = clips.empty() ? 0 : juce::jmin(clipIndex, (int) clips.size() - 1);
-
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateEditingLabel();
-
-    // Reachable by a bare key and the most-used delete in the app, so it's
-    // the one most likely to be hit by accident — same reasoning as track
-    // deletion below.
-    showStatus("Deleted clip - undo to bring it back");
-}
-
-/** Deletes the selected track and everything on it. Undo covers it, as with
-    clips — but the last track isn't deletable, because a song with no tracks
-    has no pane that can do anything and no obvious way back. */
-void MainComponent::deleteSelectedTrack()
-{
-    deleteTrackAt(selectedTrackIndex_);
-}
-
-/** Deletes one track by index, which is not necessarily the selected one —
-    the gear menu acts on the track whose gear was clicked.
-
-    That is why the selection is fixed up through selectionAfterTrackRemoved
-    rather than merely clamped: removing a track above the selected one shifts
-    it down, and getting that wrong doesn't crash, it quietly leaves a
-    different track selected than the one that was highlighted, so the next
-    edit lands somewhere the user didn't mean. */
-void MainComponent::deleteTrackAt(int trackIndex)
-{
-    const auto& song = history_.current();
-    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size())
-    {
-        showError("No track to delete");
-        return;
-    }
-
-    if (song.tracks.size() <= 1)
-    {
-        showError("The last track can't be deleted");
-        return;
-    }
-
-    const auto& track   = song.tracks[(size_t) trackIndex];
-    const int   trackId = track.id;
-
-    // Copied before the edit: committing one move-assigns the document, which
-    // leaves any reference into the old one dangling.
-    const auto name = track.name.empty() ? ("track " + juce::String(trackIndex + 1))
-                                         : ("\"" + juce::String(track.name) + "\"");
-
-    history_.edit("Delete track", [trackId](model::Song& s) { model::removeTrack(s, trackId); });
-
-    selectTrackAndRefreshAll(selectionAfterTrackRemoved(selectedTrackIndex_, trackIndex,
-                                                        trackCount()));
-
-    // Deleting is reachable by an unmodified key and by one menu click, so it
-    // can be hit by accident. Saying what went and that undo will bring it
-    // back is the difference between a recoverable slip and a mystery.
-    showStatus("Deleted " + name + " - undo to bring it back");
-}
-
-/** Renames the selected track. Track names are the only label distinguishing
-    one strip, row or tab from the next, and until now they were whatever the
-    Add button happened to generate. */
-void MainComponent::renameSelectedTrack()
-{
-    renameTrackAt(selectedTrackIndex_);
-}
-
-/** Copies a track and everything on it, putting the copy directly after it.
-
-    The point of duplicating a track here is a second copy of a part to loop
-    against the first, so the copy has to be complete — clips, instrument
-    settings, effect chain and all — and it has to be genuinely separate,
-    which is what model::duplicateTrack's reissuing of every id gives. */
-void MainComponent::duplicateTrackAt(int trackIndex)
-{
-    const auto& song = history_.current();
-    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size())
-    {
-        showError("No track to duplicate");
-        return;
-    }
-
-    if (trackCount() >= engine_.maxTracks())
-    {
-        showError("Track limit reached");
-        return;
-    }
-
-    const auto sourceName = juce::String(song.tracks[(size_t) trackIndex].name);
-
-    history_.edit("Duplicate track", [trackIndex](model::Song& s)
-    {
-        model::duplicateTrack(s, trackIndex);
-    });
-
-    selectTrackAndRefreshAll(trackIndex + 1); // the copy, so it can be worked on straight away
-    showStatus("Duplicated " + (sourceName.isEmpty() ? juce::String("track") : "\"" + sourceName + "\""));
-}
-
-/** Copies the selected track for later pasting. Deliberately its own
-    clipboard rather than sharing the clip one: pasting a track when a clip
-    was copied, or the reverse, is the kind of guess that loses work. */
-void MainComponent::copyTrack()
-{
-    const auto& song = history_.current();
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
-    {
-        showError("No track selected");
-        return;
-    }
-
-    const auto& track = song.tracks[(size_t) selectedTrackIndex_];
-    trackClipboard_   = track;
-
-    showStatus("Copied " + (track.name.empty() ? juce::String("track")
-                                               : "\"" + juce::String(track.name) + "\""));
-}
-
-void MainComponent::pasteTrack()
-{
-    if (! trackClipboard_.has_value())
-    {
-        showError("No track copied");
-        return;
-    }
-
-    if (trackCount() >= engine_.maxTracks())
-    {
-        showError("Track limit reached");
-        return;
-    }
-
-    const auto copied = *trackClipboard_;
-
-    // appendTrackCopy reissues every id, so pasting the same buffer twice
-    // gives two genuinely separate tracks rather than two the app can't tell
-    // apart.
-    history_.edit("Paste track", [&copied](model::Song& s) { model::appendTrackCopy(s, copied); });
-
-    selectTrackAndRefreshAll(trackCount() - 1);
-    showStatus("Pasted " + (copied.name.empty() ? juce::String("track")
-                                                : "\"" + juce::String(copied.name) + "\""));
-}
-
-/** The per-track settings menu, opened from the gear in the tracks pane. */
-void MainComponent::showTrackSettingsMenu(int trackIndex)
-{
-    const auto& song = history_.current();
-    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size())
-        return;
-
-    const auto& track = song.tracks[(size_t) trackIndex];
-
-    juce::PopupMenu colours;
-    for (int i = 0; i < kNumTrackColours; ++i)
-    {
-        const auto& option = kTrackColours[i];
-        const bool  chosen = (track.colour == option.argb);
-
-        // Ticked rather than swatched: PopupMenu has no colour-chip item, and
-        // a tick at least says which one is in force.
-        colours.addItem(kFirstColourMenuId + i, option.name, true, chosen);
-    }
-
-    juce::PopupMenu menu;
-    menu.addSectionHeader(track.name.empty() ? ("Track " + juce::String(trackIndex + 1))
-                                             : juce::String(track.name));
-    menu.addSubMenu("Colour", colours);
-    menu.addItem(1, "Rename...");
-    menu.addSeparator();
-
-    // Greyed rather than absent when it's the last track: an item that isn't
-    // there reads as a missing feature, where a disabled one says the rule.
-    menu.addItem(2, "Delete Track", song.tracks.size() > 1);
-
-    juce::Component::SafePointer<MainComponent> self(this);
-    menu.showMenuAsync(juce::PopupMenu::Options(), [self, trackIndex](int result)
-    {
-        if (self == nullptr || result == 0)
-            return;
-
-        if (result == 1)
-        {
-            self->renameTrackAt(trackIndex);
-            return;
-        }
-
-        if (result == 2)
-        {
-            self->deleteTrackAt(trackIndex);
-            return;
-        }
-
-        if (const int index = result - kFirstColourMenuId; index >= 0 && index < kNumTrackColours)
-            self->setTrackColour(trackIndex, kTrackColours[index].argb);
-    });
-}
-
-/** Colour is document state, so it's an undoable edit rather than a live
-    tweak — unlike mute, which is a performance control you flip while
-    listening and would not want filling the undo stack. */
-void MainComponent::setTrackColour(int trackIndex, unsigned int argb)
-{
-    const auto& song = history_.current();
-    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size())
-        return;
-
-    const int trackId = song.tracks[(size_t) trackIndex].id;
-
-    history_.edit("Recolour track", [trackId, argb](model::Song& s)
-    {
-        if (auto* track = model::findTrack(s, trackId))
-            track->colour = argb;
-    });
-
-    arrangementView_.setSong(history_.current());
-    updateMixerStrips();
-}
-
-/** Moves an arrangement clip from one track to another, in place of a
-    same-track reposition (see ArrangementView::onClipMovedToTrack — this
-    only ever fires when the drop landed on a track the view already
-    confirmed is compatible, but the check is repeated here rather than
-    trusted, since the model layer shouldn't rely on a UI-side gate alone).
-
-    Composed from the same two model primitives every other clip edit uses —
-    erase from the source track's clips, model::addClip into the
-    destination (which reissues the id) — as one history_.edit, so a
-    cross-track drag is one undo step just like a same-track one. */
-void MainComponent::moveClipToTrack(int srcTrackIndex, int clipIndex, int destTrackIndex, double newStartBeats)
-{
-    const auto& song = history_.current();
-    if (srcTrackIndex < 0 || srcTrackIndex >= (int) song.tracks.size())
-        return;
-    if (destTrackIndex < 0 || destTrackIndex >= (int) song.tracks.size())
-        return;
-
-    const auto& srcTrack = song.tracks[(size_t) srcTrackIndex];
-    if (clipIndex < 0 || clipIndex >= (int) srcTrack.clips.size())
-        return;
-
-    const auto& destTrack = song.tracks[(size_t) destTrackIndex];
-    if (srcTrack.type != destTrack.type || srcTrack.type == model::TrackType::Audio)
-        return;
-
-    const int srcTrackId  = srcTrack.id;
-    const int destTrackId = destTrack.id;
-    int       newClipIndex = -1;
-
-    history_.edit("Move clip to track", [srcTrackId, destTrackId, clipIndex, newStartBeats, &newClipIndex](model::Song& s)
-    {
-        auto* source = model::findTrack(s, srcTrackId);
-        if (source == nullptr || clipIndex < 0 || clipIndex >= (int) source->clips.size())
-            return;
-
-        model::Clip clip = source->clips[(size_t) clipIndex]; // copied before erase invalidates the reference
-        source->clips.erase(source->clips.begin() + clipIndex);
-        clip.startBeats = juce::jmax(0.0, newStartBeats);
-
-        if (model::addClip(s, destTrackId, clip) != nullptr)
-        {
-            if (auto* dest = model::findTrack(s, destTrackId))
-                newClipIndex = (int) dest->clips.size() - 1;
-        }
-    });
-
-    if (newClipIndex < 0)
-        return; // the edit above bailed out (a stale index) - nothing to select or refresh
-
-    selectedTrackIndex_ = destTrackIndex;
-    selectedClipIndex_  = newClipIndex;
-
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateEditingLabel();
-}
-
-void MainComponent::renameTrackAt(int trackIndex)
-{
-    const auto& song = history_.current();
-    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size())
-        return;
-
-    const auto& track   = song.tracks[(size_t) trackIndex];
-    const int   trackId = track.id;
-
-    auto* window = new juce::AlertWindow("Rename Track", {}, juce::MessageBoxIconType::NoIcon, this);
-    window->addTextEditor("name", juce::String(track.name), "Name:");
-    window->addButton("Rename", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-
-    window->enterModalState(true,
-        juce::ModalCallbackFunction::create(
-            [self = juce::Component::SafePointer<MainComponent>(this), window, trackId](int result)
-            {
-                if (self == nullptr || result != 1)
-                    return;
-
-                const auto name = window->getTextEditorContents("name").trim();
-                if (name.isEmpty())
-                    return; // an unnamed track is worse than the generated name
-
-                self->history_.edit("Rename track", [trackId, name](model::Song& s)
-                {
-                    model::renameTrack(s, trackId, name.toStdString());
-                });
-
-                self->syncEngineTracks();
-                self->updateMixerStrips();
-                self->refreshSessionView();
-                self->arrangementView_.setSong(self->history_.current());
-                self->updateEditingLabel();
-            }),
-        true);
-}
-
-void MainComponent::duplicateClip()
-{
-    const auto& song = history_.current();
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
-        return;
-
-    const auto& clips = song.tracks[(size_t) selectedTrackIndex_].clips;
-    if (selectedClipIndex_ < 0 || selectedClipIndex_ >= (int) clips.size())
-        return;
-
-    const auto source   = clips[(size_t) selectedClipIndex_];
-    const int  trackIdx = selectedTrackIndex_;
-    int        newIndex = -1;
-
-    history_.edit("Duplicate clip", [trackIdx, &source, &newIndex](model::Song& s)
-    {
-        auto& track = s.tracks[(size_t) trackIdx];
-
-        auto clip       = source;
-        clip.id         = model::allocateId(s);
-        clip.startBeats = source.startBeats + source.lengthBeats;
-        track.clips.push_back(std::move(clip));
-        newIndex = (int) track.clips.size() - 1;
-    });
-
-    if (newIndex >= 0)
-        selectedClipIndex_ = newIndex;
-
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateEditingLabel();
-}
-
-/** Snaps the open clip's notes onto the grid, optionally swung. Acts on the
-    piano roll's selection, or the whole pattern when nothing is selected. */
-void MainComponent::quantizeNotes(double swingAmount)
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const auto& song = history_.current();
-    if (selectedTrackIndex_ >= (int) song.tracks.size())
-        return;
-    const auto& clips = song.tracks[(size_t) selectedTrackIndex_].clips;
-    if (selectedClipIndex_ < 0 || selectedClipIndex_ >= (int) clips.size())
-        return;
-
-    const int  trackIdx  = selectedTrackIndex_;
-    const int  clipIdx   = selectedClipIndex_;
-    const auto selection = pianoRoll_.selectedNoteIndices();
-    const int  affected  = selection.empty()
-                              ? (int) clips[(size_t) clipIdx].pattern.notes.size()
-                              : (int) selection.size();
-
-    if (affected == 0)
-    {
-        showStatus("Nothing to " + juce::String(swingAmount > 0.0 ? "swing" : "quantize")
-                   + " - this clip has no notes");
-        return;
-    }
-
-    history_.edit(swingAmount > 0.0 ? "Swing" : "Quantize",
-                  [trackIdx, clipIdx, swingAmount, &selection](model::Song& s)
-    {
-        if (trackIdx < 0 || trackIdx >= (int) s.tracks.size())
-            return;
-        auto& trackClips = s.tracks[(size_t) trackIdx].clips;
-        if (clipIdx < 0 || clipIdx >= (int) trackClips.size())
-            return;
-
-        // The grid the editor draws is 16ths, so that's what notes snap to.
-        engine::NoteOps::quantizeNotes(trackClips[(size_t) clipIdx].pattern.notes, 0.25, swingAmount, selection);
-    });
-
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-
-    // Reloading the pattern clears the selection, which would silently widen
-    // a follow-up Swing to the whole part. Quantizing never adds, removes or
-    // reorders notes, so the same indices still mean the same notes.
-    pianoRoll_.setSelectedNoteIndices(selection);
-
-    showStatus((swingAmount > 0.0 ? "Swung " : "Quantized ") + juce::String(affected)
-               + (affected == 1 ? " note" : " notes"));
-}
-
-/** Sets a clip's window on the timeline (from the arrangement's resize
-    handle). Note this is the window, not the pattern's loop length — see
-    setPatternBars. A track holding a *single* clip is still given an
-    unbounded window by syncEngineTracks (the long-standing "one clip plays
-    until Stop" rule), so resizing a lone clip changes what you see and what
-    gets exported, but not when it stops sounding; that only bites once the
-    track has more than one clip. */
-void MainComponent::setClipLength(int trackIndex, int clipIndex, double newLengthBeats)
-{
-    history_.edit("Resize clip", [trackIndex, clipIndex, newLengthBeats](model::Song& s)
-    {
-        if (trackIndex < 0 || trackIndex >= (int) s.tracks.size())
-            return;
-        auto& clips = s.tracks[(size_t) trackIndex].clips;
-        if (clipIndex >= 0 && clipIndex < (int) clips.size())
-            clips[(size_t) clipIndex].lengthBeats = juce::jmax(1.0, newLengthBeats);
-    });
-
-    syncEngineTracks();
-    arrangementView_.setSong(history_.current());
-    updateEditingLabel();
-}
-
-/** Moves an audio clip's left edge (from the arrangement's left resize
-    handle) without moving its audio — see trimClipStart. The file is never
-    touched, so dragging the edge back out brings the audio back. */
-void MainComponent::trimClipStartTo(int trackIndex, int clipIndex, double newStartBeats)
-{
-    const double bpm = history_.current().bpm;
-
-    history_.edit("Trim clip start", [trackIndex, clipIndex, newStartBeats, bpm](model::Song& s)
-    {
-        if (trackIndex < 0 || trackIndex >= (int) s.tracks.size())
-            return;
-        auto& clips = s.tracks[(size_t) trackIndex].clips;
-        if (clipIndex < 0 || clipIndex >= (int) clips.size())
-            return;
-
-        auto& clip = clips[(size_t) clipIndex];
-        if (clip.type == model::ClipType::Audio)
-            clip = trimClipStart(clip, newStartBeats, bpm, kMinTrimmedClipBeats);
-    });
-
-    syncEngineTracks();
-    refreshAudioEditorForSelected();
-    arrangementView_.setSong(history_.current());
-    updateEditingLabel();
-}
-
-/** Sets how many bars the open clip's pattern loops over. Growing the pattern
-    also grows the clip's window if the window would otherwise be too short to
-    contain it — keeping a clip able to hold its own content isn't the same as
-    silently re-looping it, which is why the window is only ever grown here,
-    never shrunk. */
-void MainComponent::setPatternBars(int bars)
-{
-    if (bars <= 0 || selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const double beatsPerBar = juce::jmax(1.0, uiTempoMap_.quartersPerBar());
-    const double lengthBeats = beatsPerBar * bars;
-    const int    trackIdx    = selectedTrackIndex_;
-    const int    clipIdx     = selectedClipIndex_;
-
-    history_.edit("Set pattern length", [trackIdx, clipIdx, lengthBeats](model::Song& s)
-    {
-        if (trackIdx < 0 || trackIdx >= (int) s.tracks.size())
-            return;
-        auto& clips = s.tracks[(size_t) trackIdx].clips;
-        if (clipIdx < 0 || clipIdx >= (int) clips.size())
-            return;
-
-        auto& clip = clips[(size_t) clipIdx];
-        clip.pattern.lengthBeats = lengthBeats;
-        clip.lengthBeats         = juce::jmax(clip.lengthBeats, lengthBeats);
-
-        // Notes now past the end would be unreachable in the editor and
-        // silent in the sequencer, so drop them rather than leave them
-        // invisibly attached to the clip.
-        auto& notes = clip.pattern.notes;
-        notes.erase(std::remove_if(notes.begin(), notes.end(),
-                                   [lengthBeats](const engine::Note& n) { return n.startBeats >= lengthBeats; }),
-                    notes.end());
-    });
-
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    updateEditingLabel();
-}
-
-/** Mirrors the open clip's pattern length into the Bars box. */
-void MainComponent::updateBarsControl()
-{
-    const double beatsPerBar = juce::jmax(1.0, uiTempoMap_.quartersPerBar());
-    const auto&  pattern     = currentPattern();
-    const int    bars        = juce::jmax(1, (int) std::llround(pattern.lengthBeats / beatsPerBar));
-
-    // Only reflects lengths the box actually offers; an odd length set
-    // elsewhere leaves it blank rather than silently rounding the clip.
-    barsBox_.setSelectedId(bars == 1 || bars == 2 || bars == 4 ? bars : 0, juce::dontSendNotification);
-}
-
-/** model::PluginFormat -> the name JUCE's format manager uses. The document
-    stores an enum so the file format doesn't depend on JUCE's spelling; this
-    is the one place the two meet. */
-static std::string pluginFormatName(model::PluginFormat format)
-{
-    switch (format)
-    {
-        case model::PluginFormat::VST3:      return "VST3";
-        case model::PluginFormat::AudioUnit: return "AudioUnit";
-        case model::PluginFormat::Unknown:   break;
-    }
-    return {};
-}
-
-/** Converts a track's model automation lanes into the engine's curve form.
-    The engine can't use model::AutomationLane directly — `model` already
-    depends on `engine`, so the dependency can't run both ways — and this is
-    the single place the two representations meet, used by both live playback
-    and the offline exporter. */
-static engine::TrackAutomation toTrackAutomation(const model::Track& track)
-{
-    engine::TrackAutomation curves;
-
-    auto copyLane = [&track](model::TrackParam param, engine::AutomationCurve& into)
-    {
-        if (const auto* lane = track.lane(param))
-        {
-            for (const auto& point : lane->points())
-                into.addPoint(point.beat, point.value);
-            into.sortPoints();
-        }
-    };
-
-    copyLane(model::TrackParam::Gain, curves.gain);
-    copyLane(model::TrackParam::Pan, curves.pan);
-    return curves;
-}
-
-void MainComponent::syncEngineTracks()
-{
-    const auto& song = history_.current();
-    const int   n    = juce::jmin((int) song.tracks.size(), engine_.maxTracks());
-
-    for (int i = 0; i < n; ++i)
-    {
-        const auto& track = song.tracks[(size_t) i];
-
-        std::vector<engine::ClipSlot> slots;
-        for (const auto& clip : track.clips)
-        {
-            if (clip.type != model::ClipType::Instrument)
-                continue; // audio clips aren't sequenced
-
-            engine::ClipSlot slot;
-            slot.pattern     = clip.pattern;
-            slot.startBeats  = clip.startBeats;
-            slot.lengthBeats = clip.lengthBeats;
-            slots.push_back(slot);
-        }
-        engine_.setTrackClips(i, slots);
-
-        // Audio clips -> the track's own audio-clip player. Each Audio-type
-        // clip becomes one AudioClipSlot, gated to its own
-        // [startBeats, startBeats+lengthBeats) window exactly like the
-        // instrument clips above. Unconditionally resubmitted every sync,
-        // same as instrument clips — cheap, since AudioEngine caches decoded
-        // audio by file path (see AudioEngine::setTrackAudioClips), so this
-        // never re-decodes a file it's already loaded, even across tracks
-        // that share one.
-        std::vector<engine::AudioClipSpec> audioSpecs;
-        for (const auto& clip : track.clips)
-        {
-            if (clip.type != model::ClipType::Audio || clip.audioFile.empty())
-                continue;
-
-            engine::AudioClipSpec spec;
-            spec.file        = juce::File(clip.audioFile);
-            spec.startBeats  = clip.startBeats;
-            spec.lengthBeats = clip.lengthBeats;
-            spec.gainDb      = clip.gainDb;
-            spec.sourceOffsetSeconds = clip.sourceOffsetSeconds;
-            audioSpecs.push_back(spec);
-        }
-        // Submitted even when empty, which the guard here used to skip: the
-        // engine holds the last list it was given, so deleting a track's only
-        // audio clip left that clip still loaded and still playing, with
-        // nothing on screen to explain it. "Unconditionally resubmitted" in
-        // the comment above is only true if it's also submitted when there's
-        // nothing to submit.
-        engine_.setTrackAudioClips(i, audioSpecs);
-
-        engine_.setTrackMuted(i, track.muted);
-        engine_.setTrackSolo(i, track.solo);
-        engine_.setTrackGainDb(i, track.gainDb);
-        engine_.setTrackPan(i, track.pan);
-        engine_.setTrackAutomation(i, toTrackAutomation(track));
-
-        // The session grid's column for this track. Empty slots are submitted
-        // too — the index is the scene, so the list has to stay aligned with
-        // Song::scenes even where there's nothing to play.
-        std::vector<engine::SessionSlotData> sessionSlots;
-        sessionSlots.reserve(track.sessionSlots.size());
-        for (const auto& slot : track.sessionSlots)
-        {
-            engine::SessionSlotData data;
-            data.hasClip = slot.hasClip && slot.clip.type == model::ClipType::Instrument;
-            if (data.hasClip)
-                data.pattern = slot.clip.pattern;
-            sessionSlots.push_back(std::move(data));
-        }
-        engine_.setTrackSessionSlots(i, sessionSlots);
-
-        const auto& synth = track.synthSettings;
-        engine_.setTrackSynthWaveform(i, synth.waveform);
-        engine_.setTrackSynthAttackMs(i, synth.attackMs);
-        engine_.setTrackSynthDecayMs(i, synth.decayMs);
-        engine_.setTrackSynthSustain(i, synth.sustain);
-        engine_.setTrackSynthReleaseMs(i, synth.releaseMs);
-        engine_.setTrackSynthFilterEnabled(i, synth.filterEnabled);
-        engine_.setTrackSynthFilterMode(i, synth.filterMode);
-        engine_.setTrackSynthFilterCutoff(i, synth.filterCutoff);
-        engine_.setTrackSynthFilterResonance(i, synth.filterResonance);
-        engine_.setTrackSynthGainDb(i, synth.gainDb);
-        engine_.setTrackSynthFilterEnvAmount(i, synth.filterEnvAmount);
-        engine_.setTrackSynthFilterEnvAttackMs(i, synth.filterEnvAttackMs);
-        engine_.setTrackSynthFilterEnvDecayMs(i, synth.filterEnvDecayMs);
-        engine_.setTrackSynthFilterEnvSustain(i, synth.filterEnvSustain);
-        engine_.setTrackSynthFilterEnvReleaseMs(i, synth.filterEnvReleaseMs);
-        engine_.setTrackSynthSubOscEnabled(i, synth.subOscEnabled);
-        engine_.setTrackSynthSubOscLevel(i, synth.subOscLevel);
-        engine_.setTrackSynthUnisonVoices(i, synth.unisonVoices);
-        engine_.setTrackSynthUnisonDetuneCents(i, synth.unisonDetuneCents);
-
-        // The chain's shape, in order. Only pushed when it actually changed —
-        // rebuilding resets every tail in the chain, so an unrelated edit must
-        // not glitch a delay (see AudioEngine::setTrackEffectChain).
-        std::vector<engine::EffectSlotSpec> chainSpecs;
-        chainSpecs.reserve(track.effectChain.size());
-        for (const auto& slot : track.effectChain)
-        {
-            engine::EffectSlotSpec spec;
-            switch (slot.kind)
-            {
-                case model::EffectKind::Filter: spec.kind = engine::EffectNodeKind::Filter; break;
-                case model::EffectKind::Delay:  spec.kind = engine::EffectNodeKind::Delay;  break;
-                case model::EffectKind::Reverb: spec.kind = engine::EffectNodeKind::Reverb; break;
-                case model::EffectKind::Drive:  spec.kind = engine::EffectNodeKind::Drive;  break;
-                case model::EffectKind::Compressor: spec.kind = engine::EffectNodeKind::Compressor; break;
-                case model::EffectKind::Tremolo:    spec.kind = engine::EffectNodeKind::Tremolo;    break;
-                case model::EffectKind::Chorus:     spec.kind = engine::EffectNodeKind::Chorus;     break;
-                case model::EffectKind::Wobble:     spec.kind = engine::EffectNodeKind::Wobble;     break;
-                case model::EffectKind::Gate:       spec.kind = engine::EffectNodeKind::Gate;       break;
-                case model::EffectKind::Eq:         spec.kind = engine::EffectNodeKind::Eq;         break;
-                case model::EffectKind::Plugin:
-                    spec.kind             = engine::EffectNodeKind::Plugin;
-                    spec.pluginFormat     = pluginFormatName(slot.plugin.format);
-                    spec.pluginIdentifier = slot.plugin.identifier;
-                    spec.pluginState      = slot.plugin.state;
-                    break;
-            }
-            chainSpecs.push_back(std::move(spec));
-        }
-        // A rebuild destroys this track's nodes, hosted plugins included, so
-        // any editor drawing one has to go first. Only on an actual rebuild —
-        // closing plugin windows on every unrelated edit would be maddening.
-        if (engine_.setTrackEffectChain(i, chainSpecs))
-            closePluginEditors();
-
-        // Parameters, one call per slot, addressed by position — a chain may
-        // hold two filters, and "the filter" stops meaning anything then.
-        for (size_t s = 0; s < track.effectChain.size(); ++s)
-            engine_.setTrackEffectSlotParams(i, (int) s, engine::toSlotParams(track.effectChain[s]));
-    }
-    engine_.setActiveTrackCount(n);
-
-    // The arrangement just changed, so the loop it runs over has too. This is
-    // the one place every clip edit passes through, which is why it lives
-    // here rather than in each of them.
-    updateLoopRegion();
-}
-
-void MainComponent::refreshPianoRollForSelected()
-{
-    pianoRoll_.setPattern(currentPattern());
-    updateBarsControl();
-
-    // The same condition currentPattern() falls back to its shared empty
-    // Pattern for — the roll can't otherwise tell "nothing is open" apart
-    // from "a real clip that's genuinely empty."
-    const auto& song = history_.current();
-    const bool  noClipOpen = selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size()
-                          || selectedClipIndex_ < 0
-                          || selectedClipIndex_ >= (int) song.tracks[(size_t) selectedTrackIndex_].clips.size();
-    pianoRoll_.setNoClipSelected(noClipOpen);
-
-    if (! noClipOpen)
-    {
-        const auto& track = song.tracks[(size_t) selectedTrackIndex_];
-        pianoRoll_.setTrackInfo(track.name, track.colour);
-    }
-}
-
-/** The selected clip if it's an Audio clip that actually references a file,
-    or nullptr. Everything the audio editor does needs all three of those to
-    hold, so they're checked once here rather than at each call site. */
-const model::Clip* MainComponent::selectedAudioClip() const
-{
-    const auto& song = history_.current();
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
-        return nullptr;
-
-    const auto& clips = song.tracks[(size_t) selectedTrackIndex_].clips;
-    if (selectedClipIndex_ < 0 || selectedClipIndex_ >= (int) clips.size())
-        return nullptr;
-
-    const auto& clip = clips[(size_t) selectedClipIndex_];
-    if (clip.type != model::ClipType::Audio || clip.audioFile.empty())
-        return nullptr;
-
-    return &clip;
-}
-
-/** Hands the automation pane the selected track's lane for whichever
-    parameter it is showing. */
-void MainComponent::refreshAutomationPaneForSelected()
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-    {
-        automationPane_.setNoTrackSelected();
-        return;
-    }
-
-    const auto& track = history_.current().tracks[(size_t) selectedTrackIndex_];
-    const auto  param = automationPane_.param();
-
-    // A track with no lane for this parameter gets an empty one rather than
-    // nothing: an empty lane is a real state (no automation, sitting at the
-    // static value) and is the one you start drawing into.
-    const auto* lane = track.lane(param);
-
-    automationPane_.setLane(track.name.empty()
-                                ? ("Track " + juce::String(selectedTrackIndex_ + 1))
-                                : juce::String(track.name),
-                            track.type,
-                            lane != nullptr ? *lane : model::AutomationLane {},
-                            juce::jmax(16.0, songEndBeats()));
-}
-
-/** Commits a lane edited in the automation pane.
-
-    One undo step per gesture, not per breakpoint: the pane reports the whole
-    lane when a drag ends, which is the same "a drag is one edit" rule the
-    mixer faders follow. */
-void MainComponent::applyEditedAutomationLane(model::TrackParam param,
-                                              const model::AutomationLane& lane)
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const int index = selectedTrackIndex_;
-
-    history_.edit("Edit automation", [index, param, &lane](model::Song& s)
-    {
-        if (index < 0 || index >= (int) s.tracks.size())
-            return;
-
-        auto& track = s.tracks[(size_t) index];
-
-        // An emptied lane is erased rather than stored empty, so a track with
-        // no automation carries no lanes at all — the state every serialization
-        // and playback path already treats as "use the static value".
-        if (lane.empty())
-            track.automation.erase((int) param);
-        else
-            track.laneFor(param) = lane;
-    });
-
-    syncEngineTracks();
-    arrangementView_.setSong(history_.current());
-}
-
-void MainComponent::refreshAudioEditorForSelected()
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-    {
-        audioEditor_.setNoAudioClipSelected();
-        return;
-    }
-
-    const juce::File file(clip->audioFile);
-    const auto&      track = history_.current().tracks[(size_t) selectedTrackIndex_];
-
-    // The clip's audible window rather than the whole file: a split or
-    // trimmed clip shares its file with audio it doesn't play, and editing
-    // "this clip" has to mean the part that's heard. Positions in the editor
-    // are seconds from the clip's start — readClipWindow maps them back.
-    const double clipSeconds = clipAudibleSeconds(*clip, engine_.probeDurationSeconds(file),
-                                                  history_.current().bpm);
-    audioEditor_.setClip(file, clipSeconds, clip->gainDb, track.name, track.colour,
-                         clip->sourceOffsetSeconds);
-    audioEditor_.setNoisePrintCaptured(! noiseProfiles_.empty() && noiseProfileFile_ == file);
-
-    // Read once per window, not once per refresh. A destructive edit writes a
-    // new file and a trim moves the window, so a changed key is exactly the
-    // signal that the peaks are stale.
-    const auto peaksKey = file.getFullPathName() + "|" + juce::String(clip->sourceOffsetSeconds, 9)
-                        + "|" + juce::String(clipSeconds, 9);
-    if (peaksKey != waveformPeaksKey_)
-    {
-        double                          sampleRate = 0.0;
-        std::vector<std::vector<float>> fileChannels;
-        SampleWindow                    window;
-
-        waveformPeaks_.clear();
-        if (readClipWindow(*clip, fileChannels, sampleRate, window))
-        {
-            std::vector<std::vector<float>> channels;
-            for (const auto& channel : fileChannels)
-                channels.push_back(windowSamples(channel, window));
-            waveformPeaks_.build(channels);
-        }
-
-        waveformPeaksKey_        = peaksKey;
-        waveformPeaksSampleRate_ = sampleRate;
-    }
-
-    audioEditor_.setWaveform(waveformPeaks_, waveformPeaksSampleRate_);
-}
-
-/** Writes the selected clip's gain. Live during a slider drag — the
-    surrounding beginStructDrag/commitStructDrag pair is what makes the whole
-    drag one undo step, same as every other continuous control here. */
-void MainComponent::setSelectedClipGainDb(float gainDb)
-{
-    if (selectedAudioClip() == nullptr)
-        return;
-
-    const int trackIndex = selectedTrackIndex_;
-    const int clipIndex  = selectedClipIndex_;
-
-    auto& song = history_.mutableCurrent();
-    song.tracks[(size_t) trackIndex].clips[(size_t) clipIndex].gainDb = gainDb;
-
-    syncEngineTracks();
-}
-
-/** Sets the clip's gain so its loudest sample just reaches kNormaliseTargetPeak.
-
-    Reads the file rather than using the thumbnail's summary: a thumbnail is a
-    downsampled peak envelope, so it can under-report the true peak by enough
-    to leave a "normalised" clip clipping. Reading is exact and happens once,
-    on a button press, which is the one place it's affordable. */
-void MainComponent::normaliseSelectedClip()
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return;
-
-    const juce::File file(clip->audioFile);
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-
-    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-    if (reader == nullptr)
-    {
-        showError("Could not read " + file.getFileName());
-        return;
-    }
-
-    // Both extremes per channel, then the largest magnitude across them: a
-    // waveform is rarely symmetric, so taking only the maximum would
-    // under-read a signal whose biggest excursion is negative.
-    //
-    // Only over the samples the clip plays: a trimmed clip's hidden audio may
-    // be louder than anything heard, and normalising to it would leave the
-    // clip quieter than it should be.
-    const auto window = clipSampleWindow(*clip,
-                                         (int) juce::jmin<juce::int64>(reader->lengthInSamples,
-                                                                       std::numeric_limits<int>::max()),
-                                         reader->sampleRate, history_.current().bpm);
-
-    const int numChannels = juce::jmax(1, (int) reader->numChannels);
-    std::vector<juce::Range<float>> levels((size_t) numChannels);
-    if (! window.isEmpty())
-        reader->readMaxLevels(window.start, window.length(), levels.data(), numChannels);
-
-    float peak = 0.0f;
-    for (const auto& range : levels)
-        peak = juce::jmax(peak, std::abs(range.getStart()), std::abs(range.getEnd()));
-
-    if (peak <= 0.0f)
-    {
-        // Silence has no peak to normalise to, and the alternative is
-        // dividing by zero and handing the clip an infinite gain.
-        showError("That clip is silent");
-        return;
-    }
-
-    const float gainDb = juce::Decibels::gainToDecibels(kNormaliseTargetPeak / peak);
-
-    const int trackIndex = selectedTrackIndex_;
-    const int clipIndex  = selectedClipIndex_;
-    history_.edit("Normalize clip", [trackIndex, clipIndex, gainDb](model::Song& s)
-    {
-        s.tracks[(size_t) trackIndex].clips[(size_t) clipIndex].gainDb = gainDb;
-    });
-
-    syncEngineTracks();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    showStatus("Normalized: " + juce::String(gainDb, 1) + " dB");
-}
-
-/** Pushes the document's mastering rack into the pane and the engine. The
-    one place both are refreshed from the model, so undo, load and a preset
-    click all land the same way. */
-void MainComponent::updateMasteringControls()
-{
-    const auto& mastering = history_.current().mastering;
-    masteringPane_.setSettings(mastering);
-    engine_.setMastering(mastering);
-}
-
-/** Live tweak from the mastering pane — document in place, then the engine,
-    same path as the master EQ sliders. The undo step is bracketed by the
-    drag pair below rather than taken per move. */
-void MainComponent::setMasteringSettings(const model::MasteringSettings& settings)
-{
-    history_.mutableCurrent().mastering = settings;
-    engine_.setMastering(settings);
-}
-
-void MainComponent::beginMasteringDrag()
-{
-    masteringDragging_ = true;
-    masteringDragFrom_ = history_.current().mastering;
-}
-
-void MainComponent::endMasteringDrag()
-{
-    if (! masteringDragging_)
-        return;
-
-    masteringDragging_ = false;
-
-    commitStructDrag(history_, "Set mastering", masteringDragFrom_,
-                     history_.current().mastering,
-                     [](model::Song& s, const model::MasteringSettings& value)
-    {
-        s.mastering = value;
-    });
-}
-
-/** One-click mastering starting points — see model::presetForMastering,
-    which is what knows the values. One undo step, same shape as every other
-    preset application here. */
-void MainComponent::applyMasteringPreset(engine::MasteringPreset preset)
-{
-    const auto settings = model::presetForMastering(preset);
-    history_.edit(std::string(engine::masteringPresetName(preset)) + " mastering",
-                  [settings](model::Song& s) { s.mastering = settings; });
-
-    updateMasteringControls();
-    showStatus("Mastering: " + juce::String(engine::masteringPresetName(preset)));
-}
-
-/** Reads @p file fully into per-channel float vectors.
-
-    Deliberately its own read rather than reaching into AudioEngine's decode
-    cache: that cache is keyed by *path* and shared by every clip pointing at
-    the same file, so processing a buffer borrowed from it would silently
-    alter every other clip using that recording. Offline editing here always
-    reads fresh and writes somewhere new. */
-std::vector<std::vector<float>> MainComponent::readAudioFileChannels(const juce::File& file,
-                                                                     double& sampleRateOut) const
-{
-    std::vector<std::vector<float>> channels;
-    sampleRateOut = 0.0;
-
-    juce::AudioFormatManager formats;
-    formats.registerBasicFormats();
-
-    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-    if (reader == nullptr || reader->lengthInSamples <= 0)
-        return channels;
-
-    const int numChannels = juce::jmax(1, (int) reader->numChannels);
-    const int length      = (int) juce::jmin<juce::int64>(reader->lengthInSamples,
-                                                          (juce::int64) std::numeric_limits<int>::max());
-
-    juce::AudioBuffer<float> buffer(numChannels, length);
-    reader->read(&buffer, 0, length, 0, true, true);
-    sampleRateOut = reader->sampleRate;
-
-    channels.resize((size_t) numChannels);
-    for (int ch = 0; ch < numChannels; ++ch)
-        channels[(size_t) ch].assign(buffer.getReadPointer(ch), buffer.getReadPointer(ch) + length);
-
-    return channels;
-}
-
-/** Reads @p clip's file whole and works out which of its samples the clip
-    plays. False if the file can't be read or the clip's window holds no
-    audio. */
-bool MainComponent::readClipWindow(const model::Clip& clip, std::vector<std::vector<float>>& channelsOut,
-                                   double& sampleRateOut, SampleWindow& windowOut) const
-{
-    channelsOut = readAudioFileChannels(juce::File(clip.audioFile), sampleRateOut);
-    windowOut   = {};
-    if (channelsOut.empty() || sampleRateOut <= 0.0)
-        return false;
-
-    windowOut = clipSampleWindow(clip, (int) channelsOut[0].size(), sampleRateOut, history_.current().bpm);
-    return ! windowOut.isEmpty();
-}
-
-/** Moves each of @p clipSeconds (seconds from the clip's start) to the
-    nearest zero crossing in the clip's audio, so a clip edge placed there
-    doesn't click. Left as given if the clip can't be read. */
-std::vector<double> MainComponent::zeroCrossingsNear(const model::Clip& clip,
-                                                     std::vector<double> clipSeconds) const
-{
-    double                          sampleRate = 0.0;
-    std::vector<std::vector<float>> channels;
-    SampleWindow                    window;
-    if (! readClipWindow(clip, channels, sampleRate, window))
-        return clipSeconds;
-
-    // Decided from the first channel and applied to all: snapping each
-    // channel to its own crossing would shear a stereo file apart.
-    const auto first = windowSamples(channels[0], window);
-    for (auto& seconds : clipSeconds)
-    {
-        const int at = juce::jlimit(0, window.length(), (int) std::llround(seconds * sampleRate));
-        seconds = (double) engine::audioedits::nearestZeroCrossing(first, at) / sampleRate;
-    }
-
-    return clipSeconds;
-}
-
-/** Copies the selection into the audio clipboard. Non-destructive, so it
-    doesn't go through applyDestructiveEdit. */
-void MainComponent::copyAudioSelection()
-{
-    int    from = 0, to = 0, length = 0;
-    double sampleRate = 0.0;
-    std::vector<std::vector<float>> channels;
-
-    if (! selectedSampleRange(from, to, length, sampleRate, channels, false))
-    {
-        showError("Select part of the clip first");
-        return;
-    }
-
-    audioClipboard_.clear();
-    for (const auto& channel : channels)
-        audioClipboard_.push_back(engine::audioedits::extractRange(channel, from, to));
-
-    audioClipboardSampleRate_ = sampleRate;
-    showStatus("Copied " + juce::String((double) (to - from) / sampleRate, 2) + "s");
-}
-
-/** Runs @p transform over the selected range of the clip's audio.
-
-    The range is resolved *inside* the transform, where the samples and the
-    file's sample rate are already in hand. That's what makes this read the
-    file once: resolving it beforehand meant decoding to find the boundaries
-    and then decoding again to edit, which on a long take is two full passes
-    over the whole recording for every button press. */
-bool MainComponent::editSelection(
-    const juce::String& label, bool snapToZeroCrossings,
-    const std::function<void(std::vector<std::vector<float>>&, int from, int to, double sampleRate)>& transform)
-{
-    const auto range = audioEditor_.selection();
-    if (range.isEmpty())
-    {
-        // For a destructive edit "no selection" must refuse rather than mean
-        // "the whole clip" — a stray click before Cut would otherwise destroy
-        // the take.
-        showError("Select part of the clip first");
-        return false;
-    }
-
-    return applyDestructiveEditToAllChannels(label,
-        [range, snapToZeroCrossings, &transform](std::vector<std::vector<float>>& channels, double sampleRate)
-    {
-        const int length = (int) channels[0].size();
-        int       from   = juce::jlimit(0, length, (int) std::llround(range.startSeconds * sampleRate));
-        int       to     = juce::jlimit(0, length, (int) std::llround(range.endSeconds * sampleRate));
-
-        if (snapToZeroCrossings)
-        {
-            // Decided once from the first channel and applied to all: snapping
-            // each channel to its own crossing would shear a stereo file apart
-            // at the edit point.
-            from = engine::audioedits::nearestZeroCrossing(channels[0], from);
-            to   = engine::audioedits::nearestZeroCrossing(channels[0], to);
-            if (to < from)
-                std::swap(from, to);
-        }
-
-        transform(channels, from, to, sampleRate);
-    });
-}
-
-void MainComponent::cutAudioSelection()
-{
-    const auto range = audioEditor_.selection();
-
-    if (editSelection("Cut audio", true, [this](std::vector<std::vector<float>>& channels,
-                                                int from, int to, double sampleRate)
-        {
-            // Lifted before the removal, from the same samples that are about
-            // to be cut.
-            audioClipboard_.clear();
-            for (const auto& channel : channels)
-                audioClipboard_.push_back(engine::audioedits::extractRange(channel, from, to));
-            audioClipboardSampleRate_ = sampleRate;
-
-            for (auto& channel : channels)
-                channel = engine::audioedits::removeRange(channel, from, to);
-        }))
-        showStatus("Cut " + juce::String(range.lengthSeconds(), 2) + "s");
-}
-
-void MainComponent::deleteAudioSelection()
-{
-    const auto range = audioEditor_.selection();
-
-    if (editSelection("Delete audio", true, [](std::vector<std::vector<float>>& channels,
-                                               int from, int to, double)
-        {
-            for (auto& channel : channels)
-                channel = engine::audioedits::removeRange(channel, from, to);
-        }))
-        showStatus("Deleted " + juce::String(range.lengthSeconds(), 2) + "s");
-}
-
-/** Pastes the clipboard at the selection's start, replacing the selection if
-    there is one. Resamples when the clipboard came from a file at another
-    rate — otherwise pasting 44.1k into 48k would play back too fast. */
-void MainComponent::pasteAudioAtSelection()
-{
-    if (audioClipboard_.empty())
-    {
-        showError("Nothing to paste");
-        return;
-    }
-
-    const auto range = audioEditor_.selection();
-
-    // With no selection, paste lands at the cursor — not at the start. It
-    // used to read startSeconds off an *empty* range, which is always zero,
-    // so every paste without a selection went to the beginning of the clip
-    // however far along the cursor had been placed.
-    const double atSeconds = range.isEmpty() ? audioEditor_.cursorSeconds() : range.startSeconds;
-
-    const bool applied = applyDestructiveEditToAllChannels("Paste audio",
-        [this, range, atSeconds](std::vector<std::vector<float>>& channels, double sampleRate)
-    {
-        const int wanted = juce::jmax(0, (int) std::llround(atSeconds * sampleRate));
-
-        // A cursor past the end of the file is a request to paste *after* the
-        // recording, so the gap is filled with silence rather than the paste
-        // being dragged back to the last sample.
-        for (auto& channel : channels)
-            if (wanted > (int) channel.size())
-                channel.resize((size_t) wanted, 0.0f);
-
-        const int length = (int) channels[0].size();
-        const int at     = juce::jlimit(0, length, wanted);
-        const int until  = range.isEmpty()
-                             ? at
-                             : juce::jlimit(at, length, (int) std::llround(range.endSeconds * sampleRate));
-
-        const double ratio = audioClipboardSampleRate_ > 0.0 ? audioClipboardSampleRate_ / sampleRate : 1.0;
-
-        for (int ch = 0; ch < (int) channels.size(); ++ch)
-        {
-            // A mono clipboard into a stereo clip (or the reverse) reuses the
-            // last available channel rather than refusing — the same rule the
-            // players follow for channel-count mismatches.
-            const auto& source = audioClipboard_[(size_t) juce::jmin(ch, (int) audioClipboard_.size() - 1)];
-            const auto  fitted = std::abs(ratio - 1.0) < 1.0e-9
-                                     ? source
-                                     : engine::audioedits::resample(source, ratio);
-
-            const auto cleared = until > at
-                                     ? engine::audioedits::removeRange(channels[(size_t) ch], at, until)
-                                     : channels[(size_t) ch];
-            channels[(size_t) ch] = engine::audioedits::insertAt(cleared, fitted, at);
-        }
-    });
-
-    if (applied)
-        showStatus("Pasted");
-}
-
-/** Trims the clip to the selection without touching its file: the clip's
-    window moves onto the selection, so the audio either side is still there
-    to drag back out from the timeline. The kept audio stays where it was on
-    the timeline rather than jumping back to the clip's old start. */
-void MainComponent::trimToAudioSelection()
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return;
-
-    const auto range = audioEditor_.selection();
-    if (range.isEmpty())
-    {
-        showError("Select part of the clip first");
-        return;
-    }
-
-    // Snapped, as the destructive trim was: a clip edge that lands mid-cycle
-    // clicks.
-    auto edges = zeroCrossingsNear(*clip, { range.startSeconds, range.endSeconds });
-    if (edges[1] < edges[0])
-        std::swap(edges[0], edges[1]);
-
-    const double from = edges[0];
-    const double to   = edges[1];
-    if (to - from <= 0.0)
-    {
-        showError("That would leave the clip empty");
-        return;
-    }
-
-    const int    trackIndex = selectedTrackIndex_;
-    const int    clipIndex  = selectedClipIndex_;
-    const double bpm        = history_.current().bpm;
-
-    history_.edit("Trim audio", [trackIndex, clipIndex, from, to, bpm](model::Song& s)
-    {
-        auto& target = s.tracks[(size_t) trackIndex].clips[(size_t) clipIndex];
-        target = trimClipToRange(target, from, to, bpm);
-    });
-
-    syncEngineTracks();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    arrangementView_.setSong(history_.current());
-    showStatus("Trimmed to " + juce::String(to - from, 2) + "s");
-}
-
-void MainComponent::silenceAudioSelection()
-{
-    // No zero-crossing snap: nothing moves, so there is no join to click.
-    if (editSelection("Silence audio", false, [](std::vector<std::vector<float>>& channels,
-                                                 int from, int to, double)
-        {
-            for (auto& channel : channels)
-                channel = engine::audioedits::silenceRange(channel, from, to);
-        }))
-        showStatus("Silenced");
-}
-
-void MainComponent::fadeInAudioSelection()
-{
-    if (editSelection("Fade in", false, [](std::vector<std::vector<float>>& channels,
-                                           int from, int to, double)
-        {
-            for (auto& channel : channels)
-                channel = engine::audioedits::fadeIn(channel, from, to);
-        }))
-        showStatus("Faded in");
-}
-
-void MainComponent::fadeOutAudioSelection()
-{
-    if (editSelection("Fade out", false, [](std::vector<std::vector<float>>& channels,
-                                            int from, int to, double)
-        {
-            for (auto& channel : channels)
-                channel = engine::audioedits::fadeOut(channel, from, to);
-        }))
-        showStatus("Faded out");
-}
-
-void MainComponent::reverseAudioSelection()
-{
-    if (editSelection("Reverse audio", true, [](std::vector<std::vector<float>>& channels,
-                                                int from, int to, double)
-        {
-            for (auto& channel : channels)
-                channel = engine::audioedits::reverseRange(channel, from, to);
-        }))
-        showStatus("Reversed");
-}
-
-/** Splits the clip in two at the selection's start without touching its
-    file: both halves play the same recording, the second from further in.
-    It used to write each half out as a file of its own, which doubled the
-    disk use of every split and made rejoining them impossible. */
-void MainComponent::splitClipAtSelection()
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return;
-
-    const auto range = audioEditor_.selection();
-    if (range.isEmpty())
-    {
-        showError("Select where to split first");
-        return;
-    }
-
-    const double bpm         = history_.current().bpm;
-    const double clipSeconds = clipAudibleSeconds(*clip, engine_.probeDurationSeconds(juce::File(clip->audioFile)),
-                                                  bpm);
-    const double at          = zeroCrossingsNear(*clip, { range.startSeconds })[0];
-
-    if (at <= 0.0 || at >= clipSeconds)
-    {
-        showError("That split point is at the very edge of the clip");
-        return;
-    }
-
-    const int trackIndex = selectedTrackIndex_;
-    const int clipIndex  = selectedClipIndex_;
-
-    history_.edit("Split audio", [trackIndex, clipIndex, at, bpm](model::Song& s)
-    {
-        auto&      track  = s.tracks[(size_t) trackIndex];
-        const auto halves = splitClipAt(track.clips[(size_t) clipIndex], at, bpm);
-
-        track.clips[(size_t) clipIndex] = halves.first;
-        model::addClip(s, track.id, halves.second); // reissues the id
-    });
-
-    syncEngineTracks();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    arrangementView_.setSong(history_.current());
-    showStatus("Split at " + juce::String(at, 2) + "s");
-}
-
-/** Offers a scratch effect chain to render into the selection. */
-void MainComponent::showApplyEffectsDialog()
-{
-    if (selectedAudioClip() == nullptr)
-        return;
-
-    if (audioEditor_.selection().isEmpty())
-    {
-        showError("Select part of the clip first");
-        return;
-    }
-
-    auto dialog = std::make_unique<ApplyEffectsDialog>();
-    dialog->setSize(520, 460);
-
-    auto* raw = dialog.get();
-    raw->onApply = [this, raw](const std::vector<model::EffectSlot>& chain)
-    {
-        applyEffectsToSelection(chain);
-        if (auto* window = raw->findParentComponentOfClass<juce::DialogWindow>())
-            window->exitModalState(0);
-    };
-    raw->onCancel = [raw]
-    {
-        if (auto* window = raw->findParentComponentOfClass<juce::DialogWindow>())
-            window->exitModalState(0);
-    };
-
-    juce::DialogWindow::LaunchOptions options;
-    options.content.setOwned(dialog.release());
-    options.dialogTitle                  = "Apply Effects to Selection";
-    options.dialogBackgroundColour       = getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId);
-    options.escapeKeyTriggersCloseButton = true;
-    options.useNativeTitleBar            = true;
-    options.resizable                    = true;
-    options.launchAsync();
-}
-
-/** Renders @p chain into the selected range.
-
-    The range is processed as its own buffer and written back over the
-    original, with a short crossfade at each boundary. Without the crossfade
-    an effect that changes level — any compressor, or a reverb's wet mix —
-    produces a step at the edges of the selection, heard as a click exactly
-    where the edit begins and ends. A few milliseconds of blend removes it
-    and is far too short to be heard as a fade.
-
-    Plugin slots are skipped: instantiating one needs the plugin host, which
-    lives in the engine, and a half-rendered chain would be worse than an
-    honest refusal. */
-void MainComponent::applyEffectsToSelection(const std::vector<model::EffectSlot>& chain)
-{
-    const auto range = audioEditor_.selection();
-    if (range.isEmpty())
-        return;
-
-    int builtIns = 0, plugins = 0;
-    for (const auto& slot : chain)
-    {
-        if (! slot.enabled)
-            continue;
-        (slot.kind == model::EffectKind::Plugin ? plugins : builtIns) += 1;
-    }
-
-    if (builtIns == 0)
-    {
-        showError(plugins > 0 ? "Plugins can't be rendered into a selection yet"
-                              : "Add an effect first");
-        return;
-    }
-
-    const double bpm = history_.current().bpm;
-
-    const bool applied = applyDestructiveEditToAllChannels("Apply effects",
-        [&chain, range, bpm](std::vector<std::vector<float>>& channels, double sampleRate)
-    {
-        const int total = (int) channels[0].size();
-        const int from  = juce::jlimit(0, total, (int) std::llround(range.startSeconds * sampleRate));
-        const int to    = juce::jlimit(from, total, (int) std::llround(range.endSeconds * sampleRate));
-        const int count = to - from;
-        if (count <= 0)
-            return;
-
-        const int numChannels = (int) channels.size();
-
-        juce::AudioBuffer<float> block(numChannels, count);
-        for (int ch = 0; ch < numChannels; ++ch)
-            std::copy(channels[(size_t) ch].begin() + from,
-                      channels[(size_t) ch].begin() + to,
-                      block.getWritePointer(ch));
-
-        engine::EffectChain built;
-        for (const auto& slot : chain)
-        {
-            if (! slot.enabled || slot.kind == model::EffectKind::Plugin)
-                continue;
-
-            if (auto node = engine::makeConfiguredNode(slot))
-                built.add(std::move(node));
-        }
-
-        built.prepare(sampleRate, count);
-        built.setBpm(bpm); // the wobble pedal is tempo-locked
-        built.process(block);
-
-        // Blend back over the original at both edges.
-        const int fade = juce::jmin(count / 2, (int) std::llround(sampleRate * kEffectEdgeFadeSeconds));
-        for (int ch = 0; ch < numChannels; ++ch)
-        {
-            auto*       destination = channels[(size_t) ch].data() + from;
-            const auto* processed   = block.getReadPointer(ch);
-
-            for (int i = 0; i < count; ++i)
-            {
-                float wet = 1.0f;
-                if (fade > 0)
-                {
-                    if (i < fade)                 wet = (float) i / (float) fade;
-                    else if (i >= count - fade)   wet = (float) (count - 1 - i) / (float) fade;
-                }
-                destination[i] = destination[i] * (1.0f - wet) + processed[i] * wet;
-            }
-        }
-    });
-
-    if (applied)
-        showStatus(plugins > 0 ? "Applied effects (plugins skipped)" : "Applied effects");
-}
-
-/** Measures the frequency content of the audio editor's selection.
-
-    Falls back to the whole clip when nothing is selected: unlike the
-    destructive actions, analysing everything is harmless — the same rule the
-    audition transport follows. */
-void MainComponent::analyseSelection()
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-    {
-        showError("Select an audio clip first");
-        return;
-    }
-
-    double                          sampleRate = 0.0;
-    std::vector<std::vector<float>> file;
-    SampleWindow                    window;
-    if (! readClipWindow(*clip, file, sampleRate, window))
-    {
-        showError("Could not read that clip");
-        return;
-    }
-
-    const auto channel = windowSamples(file[0], window);
-    const auto range   = audioEditor_.selection();
-    const int  length  = (int) channel.size();
-    const int  from   = range.isEmpty() ? 0
-                          : juce::jlimit(0, length, (int) std::llround(range.startSeconds * sampleRate));
-    const int  to     = range.isEmpty() ? length
-                          : juce::jlimit(from, length, (int) std::llround(range.endSeconds * sampleRate));
-
-    // Channel 0 rather than a sum: summing a stereo pair cancels whatever is
-    // out of phase between them, which would hide exactly the kind of problem
-    // someone opens an analyser to find.
-    const std::vector<float> passage(channel.begin() + from, channel.begin() + to);
-
-    const auto measured = engine::spectrum::analyse(passage, sampleRate);
-    if (measured.isEmpty())
-    {
-        showError("That selection is too short to analyse - select at least ~50ms");
-        return;
-    }
-
-    analyserPane_.setSpectrum(measured);
-    showStatus("Analysed " + juce::String((double) (to - from) / sampleRate, 2) + "s");
-}
-
-/** Speed and pitch, on the whole clip.
-
-    Whole clip rather than a selection on purpose: both change the audio's
-    duration, and splicing a re-timed section back into the middle of a clip
-    would either leave a gap or overlap what follows. Audacity's own
-    Change Speed works this way for the same reason. */
-void MainComponent::showSpeedPitchDialog()
-{
-    if (selectedAudioClip() == nullptr)
-        return;
-
-    auto* window = new juce::AlertWindow("Speed and Pitch", {}, juce::MessageBoxIconType::NoIcon, this);
-
-    window->addComboBox("speed", { "0.5x (half)", "0.75x", "1x (unchanged)", "1.5x", "2x (double)" },
-                        "Speed (moves pitch with it):");
-    window->getComboBoxComponent("speed")->setSelectedItemIndex(2);
-
-    juce::StringArray semitones;
-    for (int i = -12; i <= 12; ++i)
-        semitones.add(i == 0 ? juce::String("0 (unchanged)") : juce::String(i > 0 ? "+" : "") + juce::String(i));
-    window->addComboBox("pitch", semitones, "Pitch, keeping the length:");
-    window->getComboBoxComponent("pitch")->setSelectedItemIndex(12); // 0
-
-    window->addButton("Apply", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-
-    window->enterModalState(true, juce::ModalCallbackFunction::create(
-        [self = juce::Component::SafePointer<MainComponent>(this), window](int result)
-        {
-            std::unique_ptr<juce::AlertWindow> owned(window);
-            if (self == nullptr || result != 1)
-                return;
-
-            static const double kSpeeds[] = { 0.5, 0.75, 1.0, 1.5, 2.0 };
-            const int speedIndex = window->getComboBoxComponent("speed")->getSelectedItemIndex();
-            const int pitchIndex = window->getComboBoxComponent("pitch")->getSelectedItemIndex();
-
-            self->applySpeedAndPitch(kSpeeds[(size_t) juce::jlimit(0, 4, speedIndex)],
-                                     (double) (juce::jlimit(0, 24, pitchIndex) - 12));
-        }));
-}
-
-/** Applies a speed change and a pitch shift to the whole clip.
-
-    Speed first, then pitch: the pitch shift preserves length, so doing it
-    second means it operates on the already-retimed audio and the two
-    settings compose the way the dialog implies. */
-void MainComponent::applySpeedAndPitch(double speedFactor, double semitones)
-{
-    const bool changesSpeed = std::abs(speedFactor - 1.0) > 1.0e-9;
-    const bool changesPitch = std::abs(semitones) > 1.0e-9;
-
-    if (! changesSpeed && ! changesPitch)
-        return;
-
-    showBusy("Processing...");
-
-    const bool applied = applyDestructiveEditToAllChannels("Speed and pitch",
-        [speedFactor, semitones, changesSpeed, changesPitch](std::vector<std::vector<float>>& channels, double)
-    {
-        for (auto& channel : channels)
-        {
-            if (changesSpeed)
-                channel = engine::timestretch::changeSpeed(channel, speedFactor);
-            if (changesPitch)
-                channel = engine::timestretch::pitchShift(channel, semitones);
-        }
-    });
-
-    if (applied)
-    {
-        juce::String what;
-        if (changesSpeed) what += juce::String(speedFactor, 2) + "x speed";
-        if (changesSpeed && changesPitch) what += ", ";
-        if (changesPitch) what += juce::String(semitones > 0 ? "+" : "") + juce::String((int) semitones) + " semitones";
-        showStatus("Applied " + what);
-    }
-}
-
-/** The song beat a point in the selected clip's file corresponds to.
-
-    The audio editor works in seconds into a file; the transport works in
-    song beats. This is the one place that conversion lives, so the click
-    gesture and the playhead drawing can't disagree about it. */
-double MainComponent::songBeatForClipSeconds(double secondsIntoFile) const
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return 0.0;
-
-    return clip->startBeats + engine::beatsForSeconds(secondsIntoFile, history_.current().bpm);
-}
-
-/** The inverse: where the song's playhead falls inside the selected clip's
-    file. Negative before the clip starts, past its end after — the editor
-    simply draws the playhead off the edge of the view in both cases. */
-double MainComponent::clipSecondsForSongBeat(double beat) const
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return 0.0;
-
-    const double bpm = history_.current().bpm;
-    if (bpm <= 0.0)
-        return 0.0;
-
-    return (beat - clip->startBeats) * 60.0 / bpm;
-}
-
-/** Measures the noise in the selected range, per channel.
-
-    Per channel rather than from a mono sum: a stereo recording's two sides
-    routinely have different noise floors (different preamps, or one side
-    nearer a fan), and subtracting an average from both would under-clean one
-    and over-clean the other. */
-void MainComponent::captureNoisePrint()
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return;
-
-    const auto range = audioEditor_.selection();
-    if (range.isEmpty())
-    {
-        showError("Select a passage of noise first");
-        return;
-    }
-
-    const juce::File                file(clip->audioFile);
-    double                          sampleRate = 0.0;
-    std::vector<std::vector<float>> fileChannels;
-    SampleWindow                    window;
-
-    if (! readClipWindow(*clip, fileChannels, sampleRate, window))
-    {
-        showError("Could not read " + file.getFileName());
-        return;
-    }
-
-    std::vector<std::vector<float>> channels;
-    for (const auto& channel : fileChannels)
-        channels.push_back(windowSamples(channel, window));
-
-    const int total = (int) channels[0].size();
-    const int from  = juce::jlimit(0, total, (int) std::llround(range.startSeconds * sampleRate));
-    const int to    = juce::jlimit(from, total, (int) std::llround(range.endSeconds * sampleRate));
-
-    std::vector<engine::NoiseProfile> profiles;
-    for (const auto& channel : channels)
-    {
-        const std::vector<float> passage(channel.begin() + from, channel.begin() + to);
-        profiles.push_back(engine::noisereduction::captureNoiseProfile(passage));
-    }
-
-    // captureNoiseProfile refuses a passage shorter than one analysis frame,
-    // which is the honest answer rather than a profile built from padding —
-    // so that refusal has to be reported, not silently stored.
-    if (profiles.empty() || profiles[0].isEmpty())
-    {
-        showError("That selection is too short to measure - select at least ~50ms");
-        return;
-    }
-
-    noiseProfiles_    = std::move(profiles);
-    noiseProfileFile_ = file;
-    audioEditor_.setNoisePrintCaptured(true);
-    showStatus("Noise print captured from "
-               + juce::String(range.lengthSeconds(), 2) + "s");
-}
-
-/** Subtracts the captured print from the whole clip, writing the result to a
-    new file and repointing the clip at it in one undo step.
-
-    Writing a new file rather than editing in place is what keeps this
-    undoable and keeps it from leaking: undo just points the clip back at the
-    original, which is still on disk and untouched. It also sidesteps the
-    decode cache's path-keyed sharing entirely — a new path is a new entry. */
-void MainComponent::reduceNoiseOnSelectedClip(float amountDb, float floorDb)
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return;
-
-    if (noiseProfiles_.empty() || noiseProfileFile_ != juce::File(clip->audioFile))
-    {
-        showError("Capture a noise print from this clip first");
-        return;
-    }
-
-    showBusy("Reducing noise...");
-
-    // Through the shared destructive path rather than its own copy of it.
-    // This predated that helper and had drifted: it wrote into the
-    // Recordings folder alongside real takes instead of the Edits folder
-    // every other edit uses, and it repeated the repoint-and-invalidate
-    // sequence that only has to be right once.
-    const bool applied = applyDestructiveEditToAllChannels("Reduce noise",
-        [this, amountDb, floorDb](std::vector<std::vector<float>>& channels, double)
-    {
-        for (int ch = 0; ch < (int) channels.size(); ++ch)
-        {
-            // A mono print on a stereo file (or the reverse) is possible if
-            // the file changed underneath; reusing the last profile is better
-            // than refusing, and clamping is how.
-            const auto& profile = noiseProfiles_[(size_t) juce::jmin(ch, (int) noiseProfiles_.size() - 1)];
-            channels[(size_t) ch] = engine::noisereduction::reduceNoise(channels[(size_t) ch], profile,
-                                                                        amountDb, floorDb);
-        }
-    });
-
-    if (applied)
-        showStatus("Noise reduced");
-}
-
-juce::File MainComponent::editsDirectory() const
-{
-    // Separate from Recordings: these are derived files, and mixing them in
-    // with takes makes it impossible to tell which is which when clearing
-    // out space later.
-    auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                  .getChildFile("SoundSplice Edits");
-    dir.createDirectory();
-    return dir;
-}
-
-/** Reads the selected clip and resolves the editor's selection to sample
-    indices. Returns false — having reported why — when there's no selection,
-    which for a destructive edit must refuse rather than quietly mean "the
-    whole clip": a stray click before Cut would otherwise destroy the take. */
-bool MainComponent::selectedSampleRange(int& fromOut, int& toOut, int& lengthOut,
-                                        double& sampleRateOut,
-                                        std::vector<std::vector<float>>& channelsOut,
-                                        bool snapToZeroCrossings) const
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return false;
-
-    const auto range = audioEditor_.selection();
-    if (range.isEmpty())
-        return false;
-
-    std::vector<std::vector<float>> file;
-    SampleWindow                    window;
-    if (! readClipWindow(*clip, file, sampleRateOut, window))
-        return false;
-
-    channelsOut.clear();
-    for (const auto& channel : file)
-        channelsOut.push_back(windowSamples(channel, window));
-
-    lengthOut = (int) channelsOut[0].size();
-    fromOut   = juce::jlimit(0, lengthOut, (int) std::llround(range.startSeconds * sampleRateOut));
-    toOut     = juce::jlimit(0, lengthOut, (int) std::llround(range.endSeconds * sampleRateOut));
-
-    if (snapToZeroCrossings)
-    {
-        // Decided once, from the first channel, and applied to all of them:
-        // snapping each channel to its own crossing would shear a stereo
-        // file apart at the edit point.
-        fromOut = engine::audioedits::nearestZeroCrossing(channelsOut[0], fromOut);
-        toOut   = engine::audioedits::nearestZeroCrossing(channelsOut[0], toOut);
-        if (toOut < fromOut)
-            std::swap(fromOut, toOut);
-    }
-
-    return true;
-}
-
-/** The one path every destructive edit takes.
-
-    Centralised because each step is easy to forget individually and each
-    failure is quiet: a clip whose lengthBeats isn't updated plays the old
-    duration, and a stale waveform-peaks cache draws the old audio over the
-    new. */
-bool MainComponent::applyDestructiveEdit(
-    const juce::String& label,
-    const std::function<std::vector<float>(const std::vector<float>&, int channel)>& transform)
-{
-    return applyDestructiveEditToAllChannels(label,
-        [&transform](std::vector<std::vector<float>>& channels, double)
-        {
-            for (int ch = 0; ch < (int) channels.size(); ++ch)
-                channels[(size_t) ch] = transform(channels[(size_t) ch], ch);
-        });
-}
-
-bool MainComponent::applyDestructiveEditToAllChannels(
-    const juce::String& label,
-    const std::function<void(std::vector<std::vector<float>>&, double sampleRate)>& transform)
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return false;
-
-    const juce::File                source(clip->audioFile);
-    double                          sampleRate = 0.0;
-    std::vector<std::vector<float>> file;
-    SampleWindow                    window;
-    if (! readClipWindow(*clip, file, sampleRate, window))
-    {
-        showError("Could not read " + source.getFileName());
-        return false;
-    }
-
-    // The transform sees only the samples the clip plays, indexed from the
-    // clip's own start — the same coordinates the editor's selection is in.
-    std::vector<std::vector<float>> channels;
-    for (const auto& channel : file)
-        channels.push_back(windowSamples(channel, window));
-
-    transform(channels, sampleRate);
-
-    const int newLength = channels.empty() ? 0 : (int) channels[0].size();
-    if (newLength <= 0)
-    {
-        // Editing a clip down to nothing would leave a clip referencing an
-        // unreadable file, which plays as silence with no explanation.
-        showError("That would leave the clip empty");
-        return false;
-    }
-
-    // Spliced back between the audio either side of the window, so a trimmed
-    // or split clip keeps the audio it hides and its offset still points at
-    // the same place: only the window's length changes.
-    std::vector<std::vector<float>> spliced;
-    for (int ch = 0; ch < (int) channels.size(); ++ch)
-    {
-        // Channels can differ in length only if a transform is inconsistent,
-        // which is a bug — but writing past the buffer would be a crash, so
-        // each is padded or cut to the first channel's length.
-        auto part = channels[(size_t) ch];
-        part.resize((size_t) newLength, 0.0f);
-        spliced.push_back(spliceWindow(file[(size_t) juce::jmin(ch, (int) file.size() - 1)], window, part));
-    }
-
-    const int totalLength = (int) spliced[0].size();
-    juce::AudioBuffer<float> buffer((int) spliced.size(), totalLength);
-    for (int ch = 0; ch < (int) spliced.size(); ++ch)
-        std::copy(spliced[(size_t) ch].begin(), spliced[(size_t) ch].end(), buffer.getWritePointer(ch));
-
-    const auto destination = editsDirectory()
-                                 .getNonexistentChildFile(source.getFileNameWithoutExtension(), ".wav");
-    if (! engine::OfflineRenderer::writeWav(destination, buffer, sampleRate))
-    {
-        showError("Could not write " + destination.getFileName());
-        return false;
-    }
-
-    // The clip's window takes the edited audio's new duration. Its offset
-    // doesn't move, because nothing before the window changed.
-    const double newSeconds     = (double) newLength / sampleRate;
-    const int    trackIndex     = selectedTrackIndex_;
-    const int    clipIndex      = selectedClipIndex_;
-    const auto   newPath        = destination.getFullPathName().toStdString();
-    const double newLengthBeats = engine::beatsForSeconds(newSeconds, history_.current().bpm);
-
-    history_.edit(label.toStdString(), [trackIndex, clipIndex, newPath, newLengthBeats](model::Song& s)
-    {
-        auto& target       = s.tracks[(size_t) trackIndex].clips[(size_t) clipIndex];
-        target.audioFile   = newPath;
-        target.lengthBeats = juce::jmax(0.25, newLengthBeats);
-    });
-
-    // A noise print described the old file, and the peaks cache is keyed by
-    // path — without clearing it the editor keeps drawing the old audio.
-    noiseProfiles_.clear();
-    noiseProfileFile_  = juce::File{};
-    waveformPeaksKey_  = {};
-
-    syncEngineTracks();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    arrangementView_.setSong(history_.current());
-    return true;
-}
-
-/** Briefly sounds @p noteNumber through whichever track is currently armed —
-    the same live-MIDI path the on-screen keyboard already uses (see
-    InstrumentTrack::render's receivesLiveMidi routing), so it plays through
-    that track's synth. Fired when clicking to add a note in the piano roll,
-    so pitches can be found by ear. */
-void MainComponent::previewNote(int noteNumber)
-{
-    engine_.keyboardState().noteOn(1, noteNumber, 0.8f);
-
-    // Guarded by a SafePointer rather than capturing `this` directly: the
-    // note-off fires 150ms later, and quitting the app within that window
-    // would otherwise run this lambda against a destroyed MainComponent (and
-    // a destroyed engine). A dangling preview is easy to trigger — click a
-    // note, close the window — and would crash on the way out.
-    juce::Component::SafePointer<MainComponent> safeThis(this);
-    juce::Timer::callAfterDelay(150, [safeThis, noteNumber]
-    {
-        if (auto* self = safeThis.getComponent())
-            self->engine_.keyboardState().noteOff(1, noteNumber, 0.8f);
-    });
-}
-
-/** Changes the bar length. Structural document state, so it goes through the
-    history like a track's colour rather than being a live tweak like tempo —
-    a bar length is part of the piece, not a knob you ride while listening.
-
-    Everything that measures bars has to follow: the engine's metronome and
-    count-in, the loop region, and the grids in the tracks and keys panes. */
-void MainComponent::setTimeSignature(int numerator, int denominator)
-{
-    if (numerator <= 0 || denominator <= 0)
-        return;
-
-    const auto& song = history_.current();
-    if (song.timeSigNumerator == numerator && song.timeSigDenominator == denominator)
-        return;
-
-    history_.edit("Change time signature", [numerator, denominator](model::Song& s)
-    {
-        s.timeSigNumerator   = numerator;
-        s.timeSigDenominator = denominator;
-    });
-
-    uiTempoMap_.setTimeSignature(numerator, denominator);
-    post(Cmd::SetTimeSignature, (double) numerator, (double) denominator);
-
-    updateTimeSignatureControls();
-    updateLoopRegion();               // bars just changed length, so the loop did too
-    pianoRoll_.setBeatsPerBar(beatsPerBar());
-    arrangementView_.setSong(history_.current());
-
-    showStatus("Time signature: " + juce::String(numerator) + "/" + juce::String(denominator));
-}
-
-/** Points the control at whatever the document says, without reporting it
-    straight back as a user edit. */
-void MainComponent::updateTimeSignatureControls()
-{
-    const auto& song = history_.current();
-
-    for (int i = 0; i < kNumTimeSignatures; ++i)
-    {
-        if (kTimeSignatures[i].numerator == song.timeSigNumerator
-            && kTimeSignatures[i].denominator == song.timeSigDenominator)
-        {
-            timeSigBox_.setSelectedId(i + 1, juce::dontSendNotification);
-            return;
-        }
-    }
-
-    // A signature loaded from a project that isn't in the list — show nothing
-    // rather than a wrong one.
-    timeSigBox_.setSelectedId(0, juce::dontSendNotification);
-}
-
-void MainComponent::updateEditingLabel()
-{
-    const auto& song = history_.current();
-
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
-    {
-        editingLabel_.setText("No track selected", juce::dontSendNotification);
-        return;
-    }
-
-    const auto& track = song.tracks[(size_t) selectedTrackIndex_];
-    const auto  name  = track.name.empty() ? ("Track " + juce::String(selectedTrackIndex_ + 1))
-                                           : juce::String(track.name);
-
-    juce::String text = "Editing: " + name;
-    if (! track.clips.empty())
-    {
-        text << "   |   Clip " << (selectedClipIndex_ + 1) << " of " << (int) track.clips.size();
-
-        if (selectedClipIndex_ >= 0 && selectedClipIndex_ < (int) track.clips.size()
-            && track.clips[(size_t) selectedClipIndex_].type == model::ClipType::Audio)
-            text << "  (audio clip — not MIDI-editable)";
-    }
-    editingLabel_.setText(text, juce::dontSendNotification);
-}
-
-void MainComponent::updateMixerStrips()
-{
-    const auto& song = history_.current();
-
-    for (int i = 0; i < engine_.maxTracks(); ++i)
-    {
-        auto* strip  = trackStrips_[i];
-        const bool active = i < (int) song.tracks.size();
-        strip->setVisible(active);
-
-        if (active)
-        {
-            const auto& track = song.tracks[(size_t) i];
-            strip->setTrackName(track.name.empty() ? ("Track " + juce::String(i + 1)) : juce::String(track.name));
-            strip->setGainDb(track.gainDb);
-            strip->setMuted(track.muted);
-            strip->setSoloed(track.solo);
-            strip->setPan(track.pan);
-        }
-        strip->setSelected(i == selectedTrackIndex_);
-    }
-
-    layoutMixerView();
-}
-
-void MainComponent::updateDelayControls()
-{
-    const auto& d = history_.current().delay;
-    delayButton.setToggleState(d.enabled, juce::dontSendNotification);
-    delayTimeSlider.setValue(d.timeMs, juce::dontSendNotification);
-    delayFbSlider.setValue(d.feedback * 100.0, juce::dontSendNotification);
-    delayMixSlider.setValue(d.mix * 100.0, juce::dontSendNotification);
-
-    engine_.setMasterDelayEnabled(d.enabled);
-    engine_.setMasterDelayTimeMs(d.timeMs);
-    engine_.setMasterDelayFeedback(d.feedback);
-    engine_.setMasterDelayMix(d.mix);
-}
-
-void MainComponent::updateFilterControls()
-{
-    const auto& f = history_.current().filter;
-    filterButton.setToggleState(f.enabled, juce::dontSendNotification);
-    filterModeBox_.setSelectedId(f.mode + 1, juce::dontSendNotification);
-    filterCutoffSlider.setValue(f.cutoff, juce::dontSendNotification);
-    filterResoSlider.setValue(f.resonance, juce::dontSendNotification);
-
-    engine_.setMasterFilterEnabled(f.enabled);
-    engine_.setMasterFilterMode(f.mode);
-    engine_.setMasterFilterCutoff(f.cutoff);
-    engine_.setMasterFilterResonance(f.resonance);
-}
-
-void MainComponent::updateReverbControls()
-{
-    const auto& rv = history_.current().reverb;
-    reverbButton.setToggleState(rv.enabled, juce::dontSendNotification);
-    reverbRoomSlider.setValue(rv.roomSize * 100.0, juce::dontSendNotification);
-    reverbDampSlider.setValue(rv.damping * 100.0, juce::dontSendNotification);
-    reverbMixSlider.setValue(rv.mix * 100.0, juce::dontSendNotification);
-
-    engine_.setMasterReverbEnabled(rv.enabled);
-    engine_.setMasterReverbRoomSize(rv.roomSize);
-    engine_.setMasterReverbDamping(rv.damping);
-    engine_.setMasterReverbMix(rv.mix);
-}
-
-void MainComponent::updateEqControls()
-{
-    const auto& eq = history_.current().eq;
-    eqButton.setToggleState(eq.enabled, juce::dontSendNotification);
-    eqBassSlider.setValue(eq.bassDb, juce::dontSendNotification);
-    eqMidSlider.setValue(eq.midDb, juce::dontSendNotification);
-    eqTrebleSlider.setValue(eq.trebleDb, juce::dontSendNotification);
-
-    engine_.setMasterEqEnabled(eq.enabled);
-    engine_.setMasterEqBassDb(eq.bassDb);
-    engine_.setMasterEqMidDb(eq.midDb);
-    engine_.setMasterEqTrebleDb(eq.trebleDb);
-
-    eqCurveView_.setSettings(eq);
-}
-
-void MainComponent::setTrackGain(int index, float gainDb)
-{
-    // Live tweak: update the current document in place (not a separate undo step).
-    auto& song = history_.mutableCurrent();
-    if (index >= 0 && index < (int) song.tracks.size())
-    {
-        auto& track = song.tracks[(size_t) index];
-        track.gainDb = gainDb;
-
-        // The same global "Rec Auto" toggle arms every automatable per-track
-        // parameter — touch whichever control you want to automate while it's
-        // on (see also setTrackPan).
-        if (recordAutomation_ && engine_.isPlaying())
-            track.laneFor(model::TrackParam::Gain)
-                 .addPoint(uiTempoMap_.ppqFromSamples(engine_.playheadSamples()), gainDb);
-    }
-    engine_.setTrackGainDb(index, gainDb);
-}
-
-/** Reads the value a fader controls, straight from the document. */
-static float readFader(const model::Song& song, int index, MixerStrip::Fader fader)
-{
-    if (index < 0 || index >= (int) song.tracks.size())
-        return 0.0f;
-
-    const auto& track = song.tracks[(size_t) index];
-    switch (fader)
-    {
-        case MixerStrip::Fader::Gain: return track.gainDb;
-        case MixerStrip::Fader::Pan:  return track.pan;
-    }
-    return 0.0f;
-}
-
-static void writeFader(model::Song& song, int index, MixerStrip::Fader fader, float value)
-{
-    if (index < 0 || index >= (int) song.tracks.size())
-        return;
-
-    auto& track = song.tracks[(size_t) index];
-    switch (fader)
-    {
-        case MixerStrip::Fader::Gain: track.gainDb    = value; break;
-        case MixerStrip::Fader::Pan:  track.pan       = value; break;
-    }
-}
-
-static const char* faderName(MixerStrip::Fader fader)
-{
-    switch (fader)
-    {
-        case MixerStrip::Fader::Gain: return "Set track gain";
-        case MixerStrip::Fader::Pan:  return "Set track pan";
-    }
-    return "Set track level";
-}
-
-/** Remembers where a fader was when it was grabbed. */
-void MainComponent::beginFaderDrag(int trackIndex, MixerStrip::Fader fader)
-{
-    faderDragTrack_ = trackIndex;
-    faderDragWhich_ = fader;
-    faderDragFrom_  = readFader(history_.current(), trackIndex, fader);
-    faderDragging_  = true;
-}
-
-/** Turns a whole fader drag into one undo step.
-
-    The live changes during the drag go through mutableCurrent, so the audio
-    follows the fader without hundreds of snapshots. On release the document is
-    rewound to where the drag started and the final value committed as a single
-    edit — which is what leaves exactly one step on the stack for the whole
-    gesture.
-
-    Mute and solo don't need this: a click is already one edit. A fader is
-    hundreds of values, and one step each would bury the last real edit under a
-    drag. */
-void MainComponent::endFaderDrag(int trackIndex, MixerStrip::Fader fader)
-{
-    if (! faderDragging_ || faderDragTrack_ != trackIndex || faderDragWhich_ != fader)
-        return;
-
-    faderDragging_ = false;
-
-    const float landedOn = readFader(history_.current(), trackIndex, fader);
-    commitDrag(history_, faderName(fader), faderDragFrom_, landedOn,
-               [trackIndex, fader](model::Song& s, float v) { writeFader(s, trackIndex, fader, v); });
-}
-
-/** Remembers an effect slot's parameters before a drag on one of its controls
-    started — see EffectChainPanel::onSlotParamsDragStart. */
-void MainComponent::beginEffectSlotParamsDrag(int slotIndex)
-{
-    if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= trackCount())
-        return;
-
-    const auto& chain = history_.current().tracks[(size_t) selectedTrackIndex_].effectChain;
-    if (slotIndex < 0 || slotIndex >= (int) chain.size())
-        return;
-
-    effectSlotDragging_  = true;
-    effectSlotDragTrack_ = selectedTrackIndex_;
-    effectSlotDragIndex_ = slotIndex;
-    effectSlotDragFrom_  = chain[(size_t) slotIndex];
-}
-
-/** Commits a whole effect-slot-parameters drag as one undo step, the
-    commitStructDrag equivalent of endFaderDrag above — a slot's parameters
-    are a struct of several fields changed together, not one number, so
-    there's no meaningful tolerance to check against: any real change
-    commits, equality is the whole test. */
-void MainComponent::endEffectSlotParamsDrag(int slotIndex)
-{
-    if (! effectSlotDragging_ || effectSlotDragTrack_ != selectedTrackIndex_ || effectSlotDragIndex_ != slotIndex)
-        return;
-
-    effectSlotDragging_ = false;
-
-    const auto& chain = history_.current().tracks[(size_t) selectedTrackIndex_].effectChain;
-    if (slotIndex < 0 || slotIndex >= (int) chain.size())
-        return;
-
-    const auto landedOn   = chain[(size_t) slotIndex];
-    const int  trackIndex = selectedTrackIndex_;
-
-    commitStructDrag(history_, "Set effect parameters", effectSlotDragFrom_, landedOn,
-                     [trackIndex, slotIndex](model::Song& s, const model::EffectSlot& value)
-    {
-        auto& c = s.tracks[(size_t) trackIndex].effectChain;
-        if (slotIndex >= 0 && slotIndex < (int) c.size())
-            c[(size_t) slotIndex] = value;
-    });
-}
-
-/** Remembers the selected clip's gain before a drag on the audio editor's
-    gain slider started, so the whole drag lands as one undo step rather than
-    one per mouse-move — the same pair, for the same reason, as the fader
-    drags. */
-void MainComponent::beginClipGainDrag()
-{
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return;
-
-    clipGainDragging_   = true;
-    clipGainDragTrack_  = selectedTrackIndex_;
-    clipGainDragClip_   = selectedClipIndex_;
-    clipGainDragFrom_   = clip->gainDb;
-}
-
-void MainComponent::endClipGainDrag()
-{
-    if (! clipGainDragging_
-        || clipGainDragTrack_ != selectedTrackIndex_
-        || clipGainDragClip_ != selectedClipIndex_)
-        return;
-
-    clipGainDragging_ = false;
-
-    const auto* clip = selectedAudioClip();
-    if (clip == nullptr)
-        return;
-
-    const int   trackIndex = clipGainDragTrack_;
-    const int   clipIndex  = clipGainDragClip_;
-    const float landedOn   = clip->gainDb;
-
-    commitStructDrag(history_, "Set clip gain", clipGainDragFrom_, landedOn,
-                     [trackIndex, clipIndex](model::Song& s, const float& value)
-    {
-        s.tracks[(size_t) trackIndex].clips[(size_t) clipIndex].gainDb = value;
-    });
-}
-
-/** Mutes or unmutes a track, as an undoable edit.
-
-    Mute and solo go through the history where gain, pan and send level do
-    not, and the difference is that these two are discrete. A click is one
-    edit, so it makes one undo step. A fader is a drag of hundreds of values,
-    and putting each on the stack would bury the last real edit under a
-    hundred nudges — those stay live tweaks until there is somewhere to
-    coalesce a whole drag into a single step.
-
-    Undo reaches the audio as well as the document: refreshFromModel runs
-    syncEngineTracks, which pushes every track's mute and solo back to the
-    engine. Without that an undone mute would restore the checkbox and leave
-    the track silent. */
-void MainComponent::setTrackMuted(int index, bool muted)
-{
-    const auto& song = history_.current();
-    if (index < 0 || index >= (int) song.tracks.size())
-        return;
-
-    if (song.tracks[(size_t) index].muted == muted)
-        return; // nothing changed, so nothing worth an undo step
-
-    history_.edit(muted ? "Mute track" : "Unmute track", [index, muted](model::Song& s)
-    {
-        s.tracks[(size_t) index].muted = muted;
-    });
-
-    engine_.setTrackMuted(index, muted);
-
-    // Both views show mute, and either can set it, so both are refreshed from
-    // the document here rather than by whichever one happened to be clicked.
-    // Without this the tracks pane muted the audio and left its own icon
-    // unchanged — indistinguishable from a button that does nothing.
-    // MixerStrip::setMuted uses dontSendNotification, so this can't echo back.
-    arrangementView_.setSong(history_.current());
-    updateMixerStrips();
-}
-
-/** Solos or unsolos a track. Undoable for the same reason as mute — see
-    setTrackMuted, which explains why the continuous controls are not. */
-void MainComponent::setTrackSolo(int index, bool solo)
-{
-    const auto& song = history_.current();
-    if (index < 0 || index >= (int) song.tracks.size())
-        return;
-
-    if (song.tracks[(size_t) index].solo == solo)
-        return;
-
-    history_.edit(solo ? "Solo track" : "Unsolo track", [index, solo](model::Song& s)
-    {
-        s.tracks[(size_t) index].solo = solo;
-    });
-
-    engine_.setTrackSolo(index, solo);
-    updateMixerStrips();
-}
-
-void MainComponent::setTrackPan(int index, float pan)
-{
-    auto& song = history_.mutableCurrent();
-    if (index >= 0 && index < (int) song.tracks.size())
-    {
-        auto& track = song.tracks[(size_t) index];
-        track.pan = pan;
-        if (recordAutomation_ && engine_.isPlaying())
-            track.laneFor(model::TrackParam::Pan)
-                 .addPoint(uiTempoMap_.ppqFromSamples(engine_.playheadSamples()), pan);
-    }
-    engine_.setTrackPan(index, pan);
-}
-
-void MainComponent::selectTrack(int index)
-{
-    // A mixer-strip click doesn't know about specific clips, so it defaults to
-    // the track's first one.
-    selectTrackAndClip(index, 0);
-}
-
-void MainComponent::selectTrackAndClip(int trackIndex, int clipIndex)
-{
-    if (trackIndex < 0 || trackIndex >= trackCount())
-        return;
-
-    selectedTrackIndex_ = trackIndex;
-    selectedClipIndex_  = clipIndex;
-    engine_.setArmedTrack(selectedTrackIndex_);
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    updateMixerStrips(); // refreshes the selection highlight
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateEditingLabel();
-}
-
 void MainComponent::refreshFromModel()
 {
-    // The song's metre drives both tempo maps: the UI's (bar/beat readout,
-    // bars-to-beats for pattern lengths) and the engine's (which decides
+    // The song's metre drives both tempo maps: the UI's (bar/beat readout)
+    // and the engine's (which decides
     // where the metronome's downbeat accent falls). Neither was ever told,
     // so both sat at 4/4 no matter what the document said.
     const auto& song = history_.current();
     uiTempoMap_.setTimeSignature(song.timeSigNumerator, song.timeSigDenominator);
+
+    // And the tempo map, which an undo or redo may have changed.
+    pushTempoMap();
     post(Cmd::SetTimeSignature, (double) song.timeSigNumerator, (double) song.timeSigDenominator);
     updateTimeSignatureControls();
-    pianoRoll_.setBeatsPerBar(beatsPerBar());
 
     if (selectedTrackIndex_ >= trackCount())
         selectedTrackIndex_ = juce::jmax(0, trackCount() - 1);
@@ -4214,874 +1056,16 @@ void MainComponent::refreshFromModel()
         selectedClipIndex_ = juce::jmax(0, clipCount - 1);
 
     syncEngineTracks();
-    engine_.setArmedTrack(selectedTrackIndex_);
-    refreshPianoRollForSelected();
     refreshEffectChainForSelected();
     refreshAudioEditorForSelected();
     refreshAutomationPaneForSelected();
-    refreshSessionView();
     arrangementView_.setSong(history_.current());
     arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
     updateMixerStrips();
-    updateDelayControls();
-    updateFilterControls();
-    updateReverbControls();
-    updateEqControls();
     updateMasteringControls();
     fileBrowser_.setProjectRootFolder(history_.current().projectRootFolder.empty()
                                           ? juce::File{}
                                           : juce::File(history_.current().projectRootFolder));
-    updateEditingLabel();
-}
-
-bool MainComponent::keyPressed(const juce::KeyPress& key)
-{
-    // Undo and redo refresh the whole UI from the model afterwards, so they
-    // are handled apart from the commands that don't.
-    if (key == keys::undo || key == keys::redo || key == keys::redoAlt)
-    {
-        const bool undoing = (key == keys::undo);
-        const auto action  = undoing ? history_.undoLabel() : history_.redoLabel();
-        const bool did     = undoing ? history_.canUndo() : history_.canRedo();
-
-        if (undoing)
-            history_.undo();
-        else
-            history_.redo();
-
-        refreshFromModel();
-
-        // The menu would have named the action; a keystroke has to say it
-        // some other way, or undo is a silent jump the user has to diff.
-        if (did)
-            showStatus(withAction(undoing ? "Undo" : "Redo", true, action));
-
-        return true;
-    }
-
-    // Transport shortcuts trigger the buttons rather than repeating what they
-    // do: the button stays the single definition of the action, and it
-    // visibly reacts — pressing space and seeing nothing move on screen reads
-    // as a dropped keystroke.
-    if (key == keys::playPause)  { playPauseButton.triggerClick();     return true; }
-    if (key == keys::toStart)    { firstFrameButton.triggerClick();    return true; }
-    if (key == keys::toEnd)      { lastFrameButton.triggerClick();     return true; }
-    if (key == keys::backOneBar) { previousFrameButton.triggerClick(); return true; }
-    if (key == keys::onOneBar)   { nextFrameButton.triggerClick();     return true; }
-    if (key == keys::record)     { recordButton.triggerClick();        return true; }
-    if (key == keys::loop)       { loopButton.triggerClick();          return true; }
-
-    if (key == keys::newProject) { newProject();       return true; }
-    if (key == keys::open)       { openProject();      return true; }
-    if (key == keys::save)       { saveProject();      return true; }
-    if (key == keys::saveAs)     { saveProjectAs();    return true; }
-    if (key == keys::exportAudio) { exportAudioDialog(); return true; }
-
-    // While the Audio pane is in front, the standard shortcuts act on the
-    // waveform. Everywhere else they keep their existing note meaning — see
-    // the note in Shortcuts.h on why this one command is context-sensitive
-    // when none of the others are.
-    if (workspace_.isPanelActive("Audio") && selectedAudioClip() != nullptr)
-    {
-        if (key == keys::cutAudio)   { cutAudioSelection();     return true; }
-        if (key == keys::copyNotes)  { copyAudioSelection();    return true; }
-        if (key == keys::pasteNotes) { pasteAudioAtSelection(); return true; }
-    }
-
-    if (key == keys::copyNotes)  { copyNotes();        return true; }
-    if (key == keys::pasteNotes) { pasteNotes();       return true; }
-    if (key == keys::copyClip)   { copyClip();         return true; }
-    if (key == keys::pasteClip)  { pasteClip();        return true; }
-    if (key == keys::duplicate)  { duplicateClip();    return true; }
-    if (key == keys::quantize)   { quantizeNotes(0.0); return true; }
-    if (key == keys::deleteClip) { deleteSelectedClip(); return true; }
-
-    if (key == keys::copyTrack)      { copyTrack();  return true; }
-    if (key == keys::pasteTrack)     { pasteTrack(); return true; }
-    if (key == keys::duplicateTrack) { duplicateTrackAt(selectedTrackIndex_); return true; }
-
-    // Unmodified, so a focused text field consumes it first and this can't
-    // interrupt typing. Bound to "delete track" (see Shortcuts.h), but a
-    // selected clip is the more specific target: every other DAW's bare
-    // delete key acts on the clip first, and firing track deletion out from
-    // under a clip the user was just editing is destructive and surprising.
-    // keys::deleteClip (cmd+backspace) still works as an explicit,
-    // clip-only alternative.
-    if (key == keys::deleteTrack || key == keys::deleteTrackAlt)
-    {
-        if (hasSelectedClip())
-            deleteSelectedClip();
-        else
-            deleteSelectedTrack();
-        return true;
-    }
-
-    if (key == keys::zoomIn)  { setTimelineZoom(arrangementView_.zoom() * 1.25f); return true; }
-    if (key == keys::zoomOut) { setTimelineZoom(arrangementView_.zoom() / 1.25f); return true; }
-
-    return false;
-}
-
-void MainComponent::chooseFile()
-{
-    chooser_ = std::make_unique<juce::FileChooser>("Load an audio file", juce::File{},
-                                                   audiofiles::wildcards());
-
-    const auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
-
-    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc)
-    {
-        const auto file = fc.getResult();
-        if (file != juce::File{})
-            previewAudioFile(file);
-    });
-}
-
-/** Loads a file into the global preview player (not tied to any track) — used
-    by the "Preview Audio File..." menu item and by double-clicking a file in
-    the file-browser pane.
-
-    Named "Preview" rather than "Import" because that is what it does: the
-    file plays once and never becomes a clip. While both menu items said
-    "Import Audio", picking this one looked like importing and produced a
-    project with nothing in it. */
-void MainComponent::previewAudioFile(const juce::File& file)
-{
-    if (engine_.loadAudioFile(file))
-        clipLabel.setText(engine_.loadedClipName()
-                              + juce::String::formatted("   (%.2f s)", engine_.loadedClipSeconds()),
-                          juce::dontSendNotification);
-    else
-        showError("Could not load: " + file.getFileName());
-}
-
-void MainComponent::importMidiFileDialog()
-{
-    chooser_ = std::make_unique<juce::FileChooser>("Import MIDI file", juce::File{}, "*.mid;*.midi");
-    const auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
-
-    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc)
-    {
-        const auto file = fc.getResult();
-        if (file == juce::File{})
-            return;
-
-        engine::MidiImportResult result;
-        history_.edit("Import MIDI", [&file, &result](model::Song& s)
-        {
-            result = engine::importMidiFile(file, s);
-        });
-
-        if (! result.ok)
-        {
-            showError("Could not import: " + file.getFileName());
-            return;
-        }
-
-        syncEngineTracks();
-        arrangementView_.setSong(history_.current());
-        updateMixerStrips();
-        updateEditingLabel();
-
-        auto msg = "Imported " + juce::String(result.tracksImported) + " track(s) at "
-                 + juce::String(history_.current().bpm, 1) + " BPM";
-        if (result.extraTempoEventsIgnored > 0)
-            msg += " (" + juce::String(result.extraTempoEventsIgnored) + " further tempo change(s) not imported)";
-        showStatus(msg);
-    });
-}
-
-void MainComponent::exportMidiFileDialog()
-{
-    chooser_ = std::make_unique<juce::FileChooser>("Export MIDI file", juce::File{}, "*.mid");
-    const auto flags = juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
-                      | juce::FileBrowserComponent::warnAboutOverwriting;
-
-    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc)
-    {
-        auto file = fc.getResult();
-        if (file == juce::File{})
-            return;
-        file = file.withFileExtension("mid");
-
-        const bool ok = engine::exportMidiFile(file, history_.current());
-        if (ok)
-            showStatus("Exported: " + file.getFileName());
-        else
-            showError("MIDI export failed (no instrument track has any notes)");
-    });
-}
-
-void MainComponent::setProjectRootFolderDialog()
-{
-    chooser_ = std::make_unique<juce::FileChooser>("Set project root folder", juce::File{});
-    const auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
-
-    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc)
-    {
-        const auto dir = fc.getResult();
-        if (dir == juce::File{} || ! dir.isDirectory())
-            return;
-
-        const auto path = dir.getFullPathName().toStdString();
-        history_.edit("Set project root folder", [path](model::Song& s) { s.projectRootFolder = path; });
-
-        fileBrowser_.setProjectRootFolder(dir);
-        showStatus("Project root folder set to: " + dir.getFullPathName());
-    });
-}
-
-/** Imports an audio file onto a brand-new Audio track (as its one clip, at
-    beat 0), so it actually plays back as part of the mix — unlike "Import
-    Audio..." above, which only feeds the disconnected global preview player. */
-void MainComponent::importAudioToNewTrack()
-{
-    if (trackCount() >= engine_.maxTracks())
-    {
-        showError("Track limit reached");
-        return;
-    }
-
-    chooser_ = std::make_unique<juce::FileChooser>("Import audio to a new track", juce::File{},
-                                                   audiofiles::wildcards());
-    const auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
-
-    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc)
-    {
-        const auto file = fc.getResult();
-        if (file != juce::File{})
-            importAudioFileAtBeat(file, 0.0);
-    });
-}
-
-/** Imports a file as an audio clip starting at @p startBeats — the shared
-    machinery behind "Import Audio to Track..." (always beat 0, always a new
-    track), and dragging a file from the file-browser pane onto the
-    arrangement (beat = wherever it was dropped; @p targetTrackIndex = the
-    track lane it landed on, or -1 for empty space below the tracks).
-
-    Dropping onto an existing Audio-type track adds a clip there instead of
-    creating a new track — the track keeps its single-clip unbounded window
-    if it still only has one clip, or gets real per-clip length gating (see
-    AudioFilePlayerNode) the moment it has more than one, exactly like
-    instrument clips. Any other drop target (empty space, or a non-Audio
-    track) creates a brand-new Audio track instead, as it always has. */
-void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBeats,
-                                          int targetTrackIndex)
-{
-    const auto& song = history_.current();
-    const bool  addToExistingTrack = targetTrackIndex >= 0 && targetTrackIndex < (int) song.tracks.size()
-                                   && song.tracks[(size_t) targetTrackIndex].type == model::TrackType::Audio;
-
-    // Size the clip to the file's real duration rather than a fixed guess —
-    // display-only for a track's sole clip (unbounded window regardless), but
-    // functionally gates playback the moment a track has more than one clip,
-    // so guessing wrong there would audibly truncate the clip.
-    const double durationSeconds = engine_.probeDurationSeconds(file);
-    if (durationSeconds <= 0.0)
-    {
-        // The file couldn't be decoded at all — corrupt, truncated, or an
-        // unsupported format. Falling through to a fabricated 4-beat clip
-        // pointing at a file the engine can't play would create a track (or
-        // clip) that just sits there silent with nothing to say why.
-        showError("Could not import: " + file.getFileName());
-        return;
-    }
-    const double measured        = engine::beatsForSeconds(durationSeconds, song.bpm);
-    const double lengthBeats     = measured > 0.0 ? measured : 4.0;
-    const auto   path            = file.getFullPathName().toStdString();
-
-    if (addToExistingTrack)
-    {
-        int newClipIndex = -1;
-        history_.edit("Add audio clip", [targetTrackIndex, &path, startBeats, lengthBeats,
-                                         &newClipIndex](model::Song& s)
-        {
-            auto& track = s.tracks[(size_t) targetTrackIndex];
-
-            model::Clip clip;
-            clip.id          = model::allocateId(s);
-            clip.type        = model::ClipType::Audio;
-            clip.startBeats  = juce::jmax(0.0, startBeats);
-            clip.lengthBeats = lengthBeats;
-            clip.audioFile   = path;
-            track.clips.push_back(clip);
-
-            newClipIndex = (int) track.clips.size() - 1;
-        });
-
-        syncEngineTracks();
-        selectTrackAndClip(targetTrackIndex, newClipIndex);
-        arrangementView_.setSong(history_.current());
-        showStatus("Imported: " + file.getFileName() + "  (added clip)");
-        return;
-    }
-
-    if (trackCount() >= engine_.maxTracks())
-    {
-        showError("Track limit reached");
-        return;
-    }
-
-    int newTrackIndex = -1;
-    history_.edit("Import audio track", [&path, &newTrackIndex, startBeats, lengthBeats](model::Song& s)
-    {
-        const auto name = "Audio " + juce::String((int) s.tracks.size() + 1);
-        model::addTrack(s, model::TrackType::Audio, name.toStdString());
-
-        model::Clip clip;
-        clip.id          = model::allocateId(s);
-        clip.type        = model::ClipType::Audio;
-        clip.startBeats  = juce::jmax(0.0, startBeats);
-        clip.lengthBeats = lengthBeats;
-        clip.audioFile   = path;
-        s.tracks.back().clips.push_back(clip);
-
-        newTrackIndex = (int) s.tracks.size() - 1;
-    });
-
-    selectTrackAndRefreshAll(newTrackIndex);
-    showStatus("Imported: " + file.getFileName() + "  (new track)");
-}
-
-/** Points the whole UI at a track: every pane that shows per-track state is
-    refreshed from it. Used after adding a track and after deleting one, which
-    is why it isn't named for either. */
-void MainComponent::selectTrackAndRefreshAll(int newTrackIndex)
-{
-    if (newTrackIndex < 0)
-        return;
-
-    selectedTrackIndex_ = newTrackIndex;
-    selectedClipIndex_  = 0;
-    syncEngineTracks();
-    engine_.setArmedTrack(selectedTrackIndex_);
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateMixerStrips();
-    updateEditingLabel();
-}
-
-/** Toggles between arming/starting a take and stopping it.
-
-    The take streams straight to its file as it is played, so the destination
-    and the track it will land on are both decided *here*, at arm time. They
-    used to be decided when the take ended — which meant every recording became
-    a new track at bar 1, however the project was set up when you hit record. */
-app::RecordSource MainComponent::chooseRecordSource(int trackIndex, juce::String& explanation) const
-{
-    const auto& song = history_.current();
-
-    // An Instrument track is driven by MIDI clips, so it can hold a recorded
-    // pattern; an Audio track cannot.
-    const bool trackHoldsMidi = trackIndex >= 0 && trackIndex < (int) song.tracks.size()
-                             && song.tracks[(size_t) trackIndex].type != model::TrackType::Audio;
-
-    // The decision itself lives in app/RecordSourceChoice.h, where the whole
-    // table is enumerated and tested — this function only gathers the inputs
-    // and turns the reason into something worth reading.
-    const auto decision = app::chooseRecordSource(trackHoldsMidi,
-                                                  engine_.hasMidiInput(),
-                                                  engine_.hasAudioInput(),
-                                                  engine_.inputOpenError().isNotEmpty());
-
-    switch (decision.reason)
-    {
-        case app::RecordSourceReason::Ok:
-            break;
-
-        case app::RecordSourceReason::FallbackToAudioNoMidi:
-            explanation = "No MIDI input connected - recording audio to a new track instead";
-            break;
-
-        case app::RecordSourceReason::NoAudioInput:
-            explanation = "No audio input device to record from";
-            break;
-
-        case app::RecordSourceReason::NoAudioInputPermission:
-            explanation = "No audio input - check microphone permission "
-                          "(System Settings > Privacy & Security > Microphone), then restart";
-            break;
-
-        case app::RecordSourceReason::NothingConnected:
-            explanation = "Nothing to record from - connect a MIDI controller, or an audio "
-                          "input (and check microphone permission)";
-            break;
-    }
-
-    return decision.source;
-}
-
-bool MainComponent::ensureMicrophoneAccess()
-{
-    const auto status = app::microphonePermission();
-
-    if (status == app::MicPermission::NotRequired)
-        return true; // no permission model here; a missing device is a different report
-
-    if (status == app::MicPermission::Granted)
-    {
-        // Granted, but possibly *after* the input was opened at startup — in
-        // which case the engine is still running output-only and would report
-        // "no audio input" with the microphone switched on. Re-ask once here
-        // rather than telling anyone to restart the app.
-        if (engine_.hasAudioInput())
-            return true;
-
-        if (engine_.reopenAudioInput())
-            return true;
-
-        showError("Microphone access is on, but no audio input device could be opened - "
-                  "check the input device in Audio Settings");
-        return false;
-    }
-
-    if (status == app::MicPermission::NotDetermined)
-    {
-        // The OS has never asked — usually because its one prompt appeared at
-        // launch, before anyone had a reason to care, and was dismissed. This
-        // is the moment it actually means something, so ask now.
-        showStatus("Waiting for microphone permission...");
-
-        app::requestMicrophonePermission(
-            [self = juce::Component::SafePointer<MainComponent>(this)](bool granted)
-        {
-            if (self == nullptr)
-                return; // the window went away while the prompt was up
-
-            if (! granted)
-            {
-                self->showError("Microphone access denied - recording audio is not possible "
-                                "until it is enabled in System Settings");
-                return;
-            }
-
-            // Granted: the device was opened without input at startup, so it
-            // has to be re-opened before anything can be captured.
-            self->engine_.reopenAudioInput();
-
-            // Pick up exactly where the user left off — they pressed Record,
-            // and answering a permission prompt should not mean pressing it
-            // again. Guarded so a grant that still yields no input reports
-            // that rather than looping back here.
-            if (self->retryingAfterMicPermission_)
-                return;
-
-            self->retryingAfterMicPermission_ = true;
-            self->toggleRecording();
-            self->retryingAfterMicPermission_ = false;
-        });
-
-        return false; // the prompt owns this press now
-    }
-
-    // Denied, or restricted by policy. The OS will not prompt again no matter
-    // what this app does, so the only useful thing left is to take the user
-    // straight to the setting instead of describing where it lives.
-    juce::NativeMessageBox::showOkCancelBox(
-        juce::MessageBoxIconType::WarningIcon,
-        "Microphone access is off",
-        "SoundSplice needs microphone access to record audio.\n\n"
-        "macOS will not ask again, so it has to be switched on in System Settings > "
-        "Privacy & Security > Microphone. Recording will work as soon as it is on - "
-        "no need to restart.",
-        this,
-        juce::ModalCallbackFunction::create([](int result)
-        {
-            if (result == 1) // Open Settings
-                app::openMicrophonePrivacySettings();
-        }));
-
-    return false;
-}
-
-void MainComponent::toggleRecording()
-{
-    // Stopping always goes back to whichever take is actually running — the
-    // sources are re-examined only when starting one.
-    if (awaitingMidiTake_)
-    {
-        toggleMidiRecording();
-        return;
-    }
-
-    if (! awaitingRecordedTake_)
-    {
-        // Devices are re-scanned here rather than trusted from startup: a
-        // controller plugged in after launch is extremely common, and before
-        // this it was invisible to the app for the whole session.
-        engine_.refreshMidiInputs();
-
-        juce::String explanation;
-        auto         source = chooseRecordSource(selectedTrackIndex_, explanation);
-
-        // A MIDI take needs no microphone, so it is decided before any
-        // permission question — prompting a controller user for microphone
-        // access would be a non-sequitur.
-        if (source == app::RecordSource::Midi)
-        {
-            toggleMidiRecording();
-            return;
-        }
-
-        // Everything else wants audio — *including* the "nothing connected"
-        // answer, which is exactly what a blocked microphone looks like from
-        // here, since a denied permission shows up as a device with no input
-        // channels. So permission is settled before that answer is treated as
-        // final; otherwise a one-click fix gets reported as missing hardware.
-        if (! ensureMicrophoneAccess())
-            return; // prompting, or already explained
-
-        // Asked again, because granting access can have just opened an input
-        // and turned None into Audio (and because a controller may have been
-        // plugged in while a prompt was up).
-        explanation.clear();
-        source = chooseRecordSource(selectedTrackIndex_, explanation);
-
-        if (source == app::RecordSource::None)
-        {
-            showError(explanation);
-            return;
-        }
-
-        if (source == app::RecordSource::Midi)
-        {
-            toggleMidiRecording();
-            return;
-        }
-
-        if (explanation.isNotEmpty())
-            showStatus(explanation); // audio, but not from the armed track
-    }
-
-    if (! awaitingRecordedTake_)
-    {
-        const auto file = recordingsDirectory().getNonexistentChildFile("Recording", ".wav");
-
-        if (! engine_.beginRecording(file))
-        {
-            // Names microphone permission first when that is what actually
-            // happened, rather than making the user guess between three
-            // possible causes. No longer says "then restart": the input is
-            // re-opened on the next Record press (see ensureMicrophoneAccess),
-            // so a restart has stopped being part of the fix.
-            if (engine_.inputOpenError().isNotEmpty())
-                showError("No audio input - check microphone permission "
-                          "(System Settings > Privacy & Security > Microphone)");
-            else
-                showError("Could not start recording (no audio input device, "
-                          "or the file could not be created)");
-            return;
-        }
-
-        recordingFile_ = file;
-
-        // Onto the selected track if it can hold audio, otherwise a new one.
-        // A Synth track can't take an audio clip, so recording while
-        // one is selected has to mean "somewhere else" rather than fail.
-        const auto& song = history_.current();
-        const bool  canHoldAudio = selectedTrackIndex_ >= 0
-                                && selectedTrackIndex_ < (int) song.tracks.size()
-                                && song.tracks[(size_t) selectedTrackIndex_].type == model::TrackType::Audio;
-        recordingTargetTrack_ = canHoldAudio ? selectedTrackIndex_ : -1;
-
-        awaitingRecordedTake_ = true;
-        recordButton.setToggleState(true, juce::dontSendNotification); // swaps to the stop square
-        recordButton.setTooltip(withShortcut("Stop recording", keys::record));
-
-        // The transport runs free for the length of a take. Looping would wrap
-        // it at the end of what is already arranged, which is precisely where
-        // a recording needs to keep going — you are recording the part that
-        // isn't there yet. The button's own state is left alone and restored
-        // when the take ends, so the user's setting survives.
-        post(Cmd::SetLooping, 0.0);
-        post(Cmd::SetPlaying, 1.0);
-    }
-    else
-    {
-        engine_.stopRecording();
-        post(Cmd::SetPlaying, 0.0);
-        post(Cmd::SetLooping, loopButton.getToggleState() ? 1.0 : 0.0); // whatever it was before
-        recordButton.setToggleState(false, juce::dontSendNotification); // back to the record disc
-        recordButton.setTooltip(withShortcut("Record", keys::record));
-    }
-}
-
-void MainComponent::finishRecordingIfReady()
-{
-    if (! awaitingRecordedTake_ || ! engine_.isRecordingFinished())
-        return;
-    awaitingRecordedTake_ = false;
-
-    // Every ending passes through here — the stop button, play/pause during a
-    // take, or the engine finishing on its own — so this is where looping is
-    // put back. Restoring it only in the stop button's handler would leave
-    // loop silently off after any other route out, including an empty take
-    // that returns just below.
-    post(Cmd::SetLooping, loopButton.getToggleState() ? 1.0 : 0.0);
-
-    const int64_t dropped   = engine_.recordedDroppedSamples();
-    const int64_t startedAt = engine_.recordedTakeStartSample();
-
-    // Closes the file and hands it over; empty means nothing was captured.
-    const auto file = engine_.finishRecordedTake();
-    if (file == juce::File{})
-    {
-        showError("Recording was empty (no input captured)");
-        return;
-    }
-
-    // Where the take goes on the timeline: where the transport actually was
-    // when capture began, which is after any count-in. Falls back to the start
-    // only if the engine never reported a position.
-    const double startBeats = startedAt >= 0
-                                ? juce::jmax(0.0, uiTempoMap_.ppqFromSamples(startedAt))
-                                : 0.0;
-
-    // The clip's length, undo, and selection all come from the existing import
-    // path — which measures the file's real duration rather than guessing, and
-    // appends to the target track rather than always making a new one. This
-    // used to be a second, hand-written copy of that logic here.
-    importAudioFileAtBeat(file, startBeats, recordingTargetTrack_);
-
-    recordingFile_        = juce::File{};
-    recordingTargetTrack_ = -1;
-
-    // Reported after the import, so the take is on the timeline either way —
-    // a recording with a gap is still worth keeping, it just must not be
-    // presented as a clean one.
-    if (dropped > 0)
-    {
-        showError("Recorded with gaps — the disk could not keep up ("
-                  + juce::String((int) dropped) + " samples lost)");
-        return;
-    }
-
-    // A take of pure digital silence means the input device handed us zeros
-    // for its whole length, which is a different failure from "no input
-    // device" and used to be reported as a success: the track appeared, the
-    // status bar said "Recorded:", and only playing it back revealed nothing
-    // was there. On macOS the usual cause is microphone permission — the OS
-    // grants none and CoreAudio delivers zeros rather than an error — so the
-    // message names that first.
-    if (isSilentAudioFile(file))
-    {
-        showError("Recorded silence — check microphone permission "
-                  "(System Settings > Privacy & Security > Microphone) and the input device");
-        return;
-    }
-
-    showStatus("Recorded: " + file.getFileName());
-}
-
-/** Starts or stops a MIDI take. The mirror of toggleRecording's audio path,
-    and deliberately the same shape — the transport handling, the button state
-    and the looping-off rule are identical, because they are the same
-    behaviours for the same reasons. What differs is only which recorder is
-    armed and that there is no file to open, so this cannot fail: a controller
-    that is absent simply sends nothing, which is an empty take rather than an
-    error. */
-void MainComponent::toggleMidiRecording()
-{
-    if (! awaitingMidiTake_)
-    {
-        midiTakeEvents_.clear();
-        midiRecordingTargetTrack_ = selectedTrackIndex_;
-
-        engine_.beginMidiRecording();
-        awaitingMidiTake_ = true;
-
-        recordButton.setToggleState(true, juce::dontSendNotification);
-        recordButton.setTooltip(withShortcut("Stop recording", keys::record));
-
-        // Looping off for the length of a take, restored when it ends — the
-        // same reasoning as the audio path: looping would wrap the transport
-        // at the end of what is already arranged, which is precisely where a
-        // recording needs to keep going.
-        post(Cmd::SetLooping, 0.0);
-        post(Cmd::SetPlaying, 1.0);
-    }
-    else
-    {
-        engine_.stopMidiRecording();
-        post(Cmd::SetPlaying, 0.0);
-        post(Cmd::SetLooping, loopButton.getToggleState() ? 1.0 : 0.0);
-        recordButton.setToggleState(false, juce::dontSendNotification);
-        recordButton.setTooltip(withShortcut("Record", keys::record));
-    }
-}
-
-void MainComponent::finishMidiRecordingIfReady()
-{
-    if (! awaitingMidiTake_)
-        return;
-
-    // Drained every tick, take finished or not: this is what keeps the
-    // engine's ring from having to hold a whole take (see engine::MidiRecorder
-    // for why that matters — a fixed ring sized for a take is a silent cap).
-    engine_.drainMidiTake(midiTakeEvents_);
-
-    if (! engine_.isMidiRecordingFinished())
-        return;
-    awaitingMidiTake_ = false;
-
-    // Every ending passes through here, so this is where looping is put back
-    // — restoring it only in the stop handler would leave it silently off
-    // after any other route out, including the empty take that returns below.
-    post(Cmd::SetLooping, loopButton.getToggleState() ? 1.0 : 0.0);
-
-    const int64_t dropped   = engine_.midiRecordedDroppedEvents();
-    const int64_t startedAt = engine_.midiTakeStartSample();
-    const int64_t endedAt   = engine_.midiTakeEndSample();
-    const int     target    = midiRecordingTargetTrack_;
-
-    midiRecordingTargetTrack_ = -1;
-
-    if (midiTakeEvents_.empty() || startedAt < 0)
-    {
-        midiTakeEvents_.clear();
-        showError("Recording was empty (no MIDI input captured)");
-        return;
-    }
-
-    commitMidiTake(target, startedAt, endedAt);
-    midiTakeEvents_.clear();
-
-    // Reported after the commit, so the take is on the timeline either way —
-    // a take missing a note is still worth keeping, it just must not be
-    // presented as a clean one.
-    if (dropped > 0)
-        showError("Recorded with gaps — " + juce::String((int) dropped)
-                  + " MIDI event(s) were lost");
-}
-
-void MainComponent::commitMidiTake(int targetTrack, int64_t startSample, int64_t endSample)
-{
-    if (targetTrack < 0 || targetTrack >= trackCount())
-        return;
-
-    // Samples to beats happens here, on the message thread, through the same
-    // tempo map the UI already reads — which is why engine::MidiCapture takes
-    // beats and knows nothing about tempo: with a tempo map, a take spanning a
-    // tempo change cannot be converted by one scalar, and this is the only
-    // place that has the map.
-    const double takeStartBeats = juce::jmax(0.0, uiTempoMap_.ppqFromSamples(startSample));
-    const double takeEndBeats   = endSample > startSample
-                                    ? juce::jmax(takeStartBeats, uiTempoMap_.ppqFromSamples(endSample))
-                                    : takeStartBeats;
-
-    std::vector<engine::TimedMidiEvent> timed;
-    timed.reserve(midiTakeEvents_.size());
-    for (const auto& event : midiTakeEvents_)
-    {
-        engine::TimedMidiEvent converted;
-        // Relative to the take's own start: a clip's notes are positioned from
-        // the clip start, and the clip is placed at takeStartBeats below.
-        converted.beats      = uiTempoMap_.ppqFromSamples(event.timeSamples) - takeStartBeats;
-        converted.noteNumber = event.noteNumber;
-        converted.velocity   = event.velocity;
-        converted.noteOn     = event.noteOn;
-        timed.push_back(converted);
-    }
-
-    auto notes = engine::MidiCapture::notesFromEvents(std::move(timed),
-                                                      takeEndBeats - takeStartBeats);
-    if (notes.empty())
-    {
-        // Every captured event was an unmatched note-off — keys that were
-        // already down when capture began. Nothing was actually played.
-        showError("Recording was empty (no MIDI input captured)");
-        return;
-    }
-
-    // The clip is as long as the take, rounded up to a whole bar: a take is a
-    // musical phrase, and ending the clip on the last note's release would
-    // make a loop of it jarringly short.
-    double contentEnd = takeEndBeats - takeStartBeats;
-    for (const auto& note : notes)
-        contentEnd = juce::jmax(contentEnd, note.startBeats + note.lengthBeats);
-
-    const double lengthBeats = engine::MidiCapture::clipLengthForTake(
-        contentEnd, juce::jmax(1.0, uiTempoMap_.quartersPerBar()));
-
-    const int noteCount = (int) notes.size();
-    int       newClipIndex = -1;
-
-    history_.edit("Record MIDI", [&](model::Song& s)
-    {
-        if (targetTrack < 0 || targetTrack >= (int) s.tracks.size())
-            return;
-        auto& track = s.tracks[(size_t) targetTrack];
-
-        model::Clip clip;
-        clip.id                  = model::allocateId(s);
-        clip.type                = model::ClipType::Instrument;
-        clip.startBeats          = takeStartBeats;
-        clip.lengthBeats         = lengthBeats;
-        clip.pattern.lengthBeats = lengthBeats;
-        clip.pattern.notes       = std::move(notes);
-
-        track.clips.push_back(clip);
-        newClipIndex = (int) track.clips.size() - 1;
-    });
-
-    if (newClipIndex < 0)
-        return;
-
-    // Open the take in the piano roll, the way Add Clip opens the clip it
-    // made: the first thing anyone does with a recorded part is look at it.
-    selectedTrackIndex_ = targetTrack;
-    selectedClipIndex_  = newClipIndex;
-
-    syncEngineTracks();
-    refreshPianoRollForSelected();
-    refreshEffectChainForSelected();
-    refreshAudioEditorForSelected();
-    refreshAutomationPaneForSelected();
-    refreshSessionView();
-    arrangementView_.setSong(history_.current());
-    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
-    updateEditingLabel();
-
-    showStatus("Recorded " + juce::String(noteCount) + " note(s)");
-}
-
-/** True if every sample in @p file is exactly zero.
-
-    Reads the written file rather than a buffer held in memory, because with
-    recording streamed to disk there is no such buffer any more — and reading
-    back what was actually written is the stronger check anyway. */
-bool MainComponent::isSilentAudioFile(const juce::File& file)
-{
-    juce::AudioFormatManager manager;
-    manager.registerBasicFormats();
-
-    std::unique_ptr<juce::AudioFormatReader> reader(manager.createReaderFor(file));
-    if (reader == nullptr || reader->lengthInSamples <= 0)
-        return false; // unreadable is a different problem, and not this one to report
-
-    const int numChannels = juce::jmax(1, (int) reader->numChannels);
-    std::vector<juce::Range<float>> levels((size_t) numChannels);
-    reader->readMaxLevels(0, reader->lengthInSamples, levels.data(), numChannels);
-
-    for (const auto& range : levels)
-        if (range.getStart() != 0.0f || range.getEnd() != 0.0f)
-            return false;
-
-    return true;
-}
-
-juce::File MainComponent::recordingsDirectory() const
-{
-    auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                  .getChildFile("SoundSplice Recordings");
-    dir.createDirectory();
-    return dir;
 }
 
 /** Puts a passing message on screen. Deliberately not routed through any
@@ -5090,6 +1074,7 @@ juce::File MainComponent::recordingsDirectory() const
 void MainComponent::showStatus(const juce::String& message)
 {
     status_.show(message, false);
+    announce(message); // the banner, said, for whoever can't see it
 }
 
 /** As showStatus, for the messages that report something didn't work. Held
@@ -5097,6 +1082,7 @@ void MainComponent::showStatus(const juce::String& message)
 void MainComponent::showError(const juce::String& message)
 {
     status_.show(message, true);
+    announce(message, true);
     juce::Logger::writeToLog("Status: " + message);
 }
 
@@ -5130,554 +1116,6 @@ void MainComponent::wireUndoableSlider(juce::Slider& slider, juce::String label,
     };
 }
 
-/** True while the document differs from what's on disk. Asks the history for
-    the identity of the state it's holding rather than tracking a modified
-    flag, so undoing back to the saved state reads as saved again — see
-    History::stateId. */
-bool MainComponent::hasUnsavedChanges() const
-{
-    return history_.stateId() != savedStateId_;
-}
-
-/** Puts the project's name and an unsaved marker in the title bar, which is
-    the only place either is visible. Called every timer tick, so it compares
-    before setting: DocumentWindow::setName repaints the frame. */
-void MainComponent::updateWindowTitle()
-{
-    const juce::String name = (projectFile_ == juce::File{})
-                                  ? juce::String("Untitled")
-                                  : projectFile_.getFileNameWithoutExtension();
-
-    const juce::String title = name + (hasUnsavedChanges() ? " *" : "") + " - SoundSplice";
-    if (title == windowTitle_)
-        return;
-
-    windowTitle_ = title;
-    if (auto* window = findParentComponentOfClass<juce::DocumentWindow>())
-        window->setName(title);
-}
-
-/** The actual write, shared by Save and Save As. Marks the document clean
-    against the state that was written — not whatever it becomes later — so an
-    edit made while the file chooser was up still counts as unsaved. */
-bool MainComponent::writeProjectTo(const juce::File& file)
-{
-    const auto stateWritten = history_.stateId();
-    const std::string text  = model::serialize(history_.current());
-
-    if (! file.replaceWithText(juce::String::fromUTF8(text.c_str())))
-    {
-        showError("Could not save " + file.getFileName());
-        return false;
-    }
-
-    projectFile_   = file;
-    savedStateId_  = stateWritten;
-    updateWindowTitle();
-    return true;
-}
-
-/** Saves over the project's own file, falling back to Save As the first time.
-    @p onDone reports whether the document actually reached disk — the
-    discard prompt needs to know, since a cancelled save must cancel whatever
-    it was clearing the way for. */
-void MainComponent::saveProject(std::function<void(bool)> onDone)
-{
-    if (projectFile_ == juce::File{})
-    {
-        saveProjectAs(std::move(onDone));
-        return;
-    }
-
-    const bool saved = writeProjectTo(projectFile_);
-    if (onDone)
-        onDone(saved);
-}
-
-void MainComponent::saveProjectAs(std::function<void(bool)> onDone)
-{
-    chooser_ = std::make_unique<juce::FileChooser>("Save project", projectFile_, "*.soundsplice");
-    const auto flags = juce::FileBrowserComponent::saveMode
-                     | juce::FileBrowserComponent::canSelectFiles
-                     | juce::FileBrowserComponent::warnAboutOverwriting;
-
-    chooser_->launchAsync(flags, [this, onDone](const juce::FileChooser& fc)
-    {
-        auto file = fc.getResult();
-        if (file == juce::File{})
-        {
-            if (onDone)
-                onDone(false); // dismissed the chooser: nothing was saved
-            return;
-        }
-
-        const bool saved = writeProjectTo(file.withFileExtension("soundsplice"));
-        if (onDone)
-            onDone(saved);
-    });
-}
-
-/** Runs @p onProceed once it's safe to throw the current document away,
-    asking first if there's anything to lose. Everything that discards the
-    document goes through here — New, Open, and quitting — so there is one
-    place the question is asked and one place it can be got wrong.
-
-    Cancel, and a Save the user backs out of, both simply drop @p onProceed:
-    the destructive action doesn't happen. */
-void MainComponent::confirmDiscardChanges(std::function<void()> onProceed)
-{
-    if (! hasUnsavedChanges())
-    {
-        if (onProceed)
-            onProceed();
-        return;
-    }
-
-    const juce::String name = (projectFile_ == juce::File{})
-                                  ? juce::String("this project")
-                                  : projectFile_.getFileName();
-
-    juce::NativeMessageBox::showYesNoCancelBox(
-        juce::MessageBoxIconType::WarningIcon,
-        "Unsaved changes",
-        "Save changes to " + name + " before closing it?",
-        this,
-        juce::ModalCallbackFunction::create([self = juce::Component::SafePointer<MainComponent>(this),
-                                             onProceed](int result)
-        {
-            if (self == nullptr)
-                return; // the window went away while the box was up
-
-            if (result == 1) // Yes: save first, and only then go ahead
-            {
-                self->saveProject([onProceed](bool saved) { if (saved && onProceed) onProceed(); });
-            }
-            else if (result == 2) // No: discard
-            {
-                if (onProceed)
-                    onProceed();
-            }
-            // Cancel (0): stay exactly where we are.
-        }));
-}
-
-void MainComponent::openProject()
-{
-    confirmDiscardChanges([this] { chooseProjectToOpen(); });
-}
-
-void MainComponent::chooseProjectToOpen()
-{
-    chooser_ = std::make_unique<juce::FileChooser>("Open project", projectFile_, "*.soundsplice");
-    const auto flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
-
-    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc)
-    {
-        const auto file = fc.getResult();
-        if (file == juce::File{})
-            return;
-
-        model::Song song;
-        std::string error;
-        if (! model::deserialize(file.loadFileAsString().toStdString(), song, &error))
-        {
-            showError("Could not open " + file.getFileName() + ": " + error);
-            return;
-        }
-
-        history_.reset(song);
-        selectedTrackIndex_ = 0;
-
-        tempoSlider.setValue(song.bpm, juce::dontSendNotification);
-        uiTempoMap_.setTempo(song.bpm);
-        post(Cmd::SetTempo, song.bpm);
-        refreshFromModel();
-
-        projectFile_  = file;
-        savedStateId_ = history_.stateId(); // what's on screen is what's on disk
-        updateWindowTitle();
-    });
-}
-
-/** Asks what kind of file to write, then where to put it, then writes it.
-
-    Two dialogs in sequence rather than one: the format decides the file
-    extension, so the save dialog can't filter correctly until the format is
-    known. Asking for the location first would mean either an unfiltered
-    chooser or one that lies about what it is about to write.
-
-    This replaced a WAV-only "Bounce" that hardcoded both the extension and
-    24-bit depth. */
-void MainComponent::exportAudioDialog()
-{
-    const double deviceRate = engine_.sampleRate() > 0.0 ? engine_.sampleRate() : 48000.0;
-
-    app::ExportAudioDialog::show(this, deviceRate,
-        [self = juce::Component::SafePointer<MainComponent>(this)](engine::ExportOptions options)
-        {
-            if (self != nullptr)
-                self->exportProject(options);
-        });
-}
-
-/** One file an export will write: what to render, and how to write it. */
-struct MainComponent::ExportTask
-{
-    juce::File                                   file;
-    engine::AudioEngine::OfflineRenderOptions    render;
-    engine::ExportOptions                        write;
-    juce::String                                 label; // shown in the progress window
-};
-
-void MainComponent::exportProject(const engine::ExportOptions& options)
-{
-    if (renderJob_ != nullptr)
-    {
-        showError("An export is already running");
-        return;
-    }
-
-    const auto extension = engine::extensionFor(options.format);
-
-    chooser_ = std::make_unique<juce::FileChooser>("Export " + extension.toUpperCase(),
-                                                   juce::File{}, "*." + extension);
-    const auto flags = juce::FileBrowserComponent::saveMode
-                     | juce::FileBrowserComponent::canSelectFiles
-                     | juce::FileBrowserComponent::warnAboutOverwriting;
-
-    chooser_->launchAsync(flags, [this, options, extension](const juce::FileChooser& fc)
-    {
-        auto file = fc.getResult();
-        if (file == juce::File{})
-            return;
-
-        file = file.withFileExtension(extension);
-
-        bool       folderFailed = false;
-        const auto tasks        = buildExportTasks(file, options, folderFailed);
-
-        if (folderFailed)
-        {
-            showError("Export failed (could not create the stems folder)");
-            return;
-        }
-
-        if (tasks.empty())
-        {
-            showError("Nothing to export — every track is muted or silenced by a solo");
-            return;
-        }
-
-        startExport(tasks, file);
-    });
-}
-
-/**
-    Every file the export will write, decided up front on the message thread.
-
-    Built as a list rather than worked out as it goes because the rendering
-    happens on a background thread, and that thread must not reach into the
-    document or the UI. Everything it needs — files, render options, track
-    names — is captured by value here.
-*/
-std::vector<MainComponent::ExportTask>
-MainComponent::buildExportTasks(const juce::File& masterFile,
-                                const engine::ExportOptions& options,
-                                bool& folderFailed)
-{
-    std::vector<ExportTask> tasks;
-
-    // A tail past the last clip so reverb and delay decay into the file rather
-    // than being cut off mid-ring at the final beat. Shared by the mix and
-    // every stem, so they all come out the same length and line up when
-    // dropped into another session.
-    const double lengthBeats = songEndBeats() + kBounceTailBeats;
-
-    if (engine::writesMasterMix(options.contents))
-    {
-        ExportTask task;
-        task.file  = masterFile;
-        task.write = options;
-        task.label = "master mix";
-        // Everything the mix contains, rendered by the mixer itself — see
-        // AudioEngine::renderOffline, and the comment there for why an export
-        // calling the mixer rather than copying it is the whole design.
-        task.render.lengthBeats = lengthBeats;
-        task.render.sampleRate  = options.sampleRate;
-        tasks.push_back(std::move(task));
-    }
-
-    if (! engine::writesStems(options.contents))
-        return tasks;
-
-    const auto folder = app::stemFolderFor(masterFile);
-    if (! folder.createDirectory())
-    {
-        folderFailed = true;
-        return {};
-    }
-
-    const auto& song      = history_.current();
-    const auto  extension = engine::extensionFor(options.format);
-    const int   trackCount = juce::jmin((int) song.tracks.size(), engine_.maxTracks());
-
-    for (int i = 0; i < trackCount; ++i)
-    {
-        // Which tracks get a stem is the engine's rule, not a second copy of
-        // it here — see AudioEngine::trackContributesToMix.
-        if (! engine_.trackContributesToMix(i))
-            continue;
-
-        ExportTask task;
-        // Numbered by the track's position in the song, not by how many stems
-        // have been written — so the file names line up with the tracks on
-        // screen even when a muted track in the middle has been skipped.
-        task.file  = folder.getChildFile(
-            app::stemFileName(i + 1, song.tracks[(size_t) i].name, extension));
-        task.write = options;
-        task.label = juce::String(song.tracks[(size_t) i].name);
-
-        task.render.lengthBeats    = lengthBeats;
-        task.render.sampleRate     = options.sampleRate;
-        task.render.soloTrack      = i;
-        task.render.applyMasterBus = false; // stems are pre-master — see OfflineRenderOptions
-
-        tasks.push_back(std::move(task));
-    }
-
-    return tasks;
-}
-
-/** Runs @p tasks on a background thread behind a progress window. */
-void MainComponent::startExport(const std::vector<ExportTask>& tasks, const juce::File& masterFile)
-{
-    struct Result
-    {
-        int  written  = 0;
-        int  stems    = 0;
-        bool anyFailure = false;
-    };
-
-    auto result = std::make_shared<Result>();
-
-    // The engine belongs to the render thread for the duration — see the guard
-    // in timerCallback, and note that pump() frees retired audio objects.
-    offlineRenderInProgress_ = true;
-
-    auto work = [this, tasks, result](app::OfflineRenderJob& job)
-    {
-        const int count = (int) tasks.size();
-
-        for (int i = 0; i < count; ++i)
-        {
-            if (job.shouldAbort())
-                return;
-
-            auto task = tasks[(size_t) i];
-            const auto label = task.label;
-
-            task.render.onProgress = [&job, i, count, label](double fraction)
-            {
-                job.report(app::overallProgress(i, count, fraction),
-                           "Rendering " + label + "  (" + juce::String(i + 1)
-                               + " of " + juce::String(count) + ")");
-                return ! job.shouldAbort();
-            };
-
-            const auto buffer = engine_.renderOffline(task.render);
-
-            // Empty means cancelled, or nothing to render. Either way there is
-            // no file worth writing — see OfflineRenderOptions::onProgress for
-            // why a cancelled render deliberately returns nothing rather than
-            // a partial buffer.
-            if (buffer.getNumSamples() == 0)
-                continue;
-
-            if (engine::writeAudioFile(task.file, buffer, task.write))
-            {
-                ++result->written;
-                if (task.render.soloTrack >= 0)
-                    ++result->stems;
-            }
-            else
-            {
-                result->anyFailure = true;
-            }
-        }
-    };
-
-    auto onFinished = [self = juce::Component::SafePointer<MainComponent>(this),
-                       result, masterFile](bool cancelled)
-    {
-        if (self == nullptr)
-            return;
-
-        self->offlineRenderInProgress_ = false;
-        self->renderJob_.reset();
-
-        // Device changes were ignored while the render owned the engine, so
-        // this catches up on any that happened — headphones plugged in
-        // mid-export are still plugged in now.
-        self->followSystemOutputIfEnabled();
-
-        // Cancelling keeps whatever was already written rather than deleting
-        // it: those files are complete, and throwing away finished work
-        // because the *next* one was interrupted would be its own surprise.
-        if (cancelled)
-        {
-            self->showError("Export cancelled — " + juce::String(result->written)
-                            + " file(s) written");
-            return;
-        }
-
-        if (result->anyFailure)
-        {
-            self->showError("Exported with errors — " + juce::String(result->written)
-                            + " file(s) written, some failed");
-            return;
-        }
-
-        if (result->written == 0)
-        {
-            self->showError("Nothing was exported");
-            return;
-        }
-
-        // The stem count is said plainly because it is the only place the
-        // mute/solo rule becomes visible: stems are the tracks that sound in
-        // the mix, so exporting with solo left on legitimately writes one.
-        if (result->stems > 0)
-            self->showStatus("Exported: " + masterFile.getFileName() + " + "
-                             + juce::String(result->stems) + " stem(s)");
-        else
-            self->showStatus("Exported: " + masterFile.getFileName());
-    };
-
-    renderJob_ = app::OfflineRenderJob::launch("Exporting audio", std::move(work),
-                                               std::move(onFinished));
-}
-
-/** The beat the playhead is on, for the tempo controls. */
-double MainComponent::playheadBeat() const
-{
-    return juce::jmax(0.0, uiTempoMap_.ppqFromSamples(engine_.playheadSamples()));
-}
-
-/** Sets the project tempo as one undoable edit. */
-void MainComponent::setProjectTempo(double bpm)
-{
-    if (std::abs(history_.current().bpm - bpm) < 1.0e-9)
-        return;
-
-    history_.edit("Tempo", [bpm](model::Song& s) { s.bpm = bpm; });
-    pushTempoMap();
-}
-
-/** Hands the project tempo to the engine and the UI's own map, and refreshes
-    everything that depends on where beats fall. */
-void MainComponent::pushTempoMap()
-{
-    const auto& song = history_.current();
-
-    uiTempoMap_.setTempo(song.bpm);
-    post(Cmd::SetTempo, song.bpm);
-
-    // The loop region is a musical position, so where it lands in samples
-    // changed with the tempo.
-    updateLoopRegion();
-
-    arrangementView_.setSong(song);
-    updateEditingLabel();
-}
-
-/** Moves the playhead to @p beat, clamped at zero. */
-void MainComponent::seekToBeat(double beat)
-{
-    const double sampleRate = engine_.sampleRate() > 0.0 ? engine_.sampleRate() : 48000.0;
-    uiTempoMap_.setSampleRate(sampleRate);
-    post(Cmd::Seek, (double) uiTempoMap_.samplesFromPpq(juce::jmax(0.0, beat)));
-}
-
-/** Steps the playhead by whole bars — what "previous/next frame" means in a
-    DAW, where the musical unit is a bar rather than a video frame. */
-void MainComponent::stepByBars(int bars)
-{
-    const double sampleRate = engine_.sampleRate() > 0.0 ? engine_.sampleRate() : 48000.0;
-    uiTempoMap_.setSampleRate(sampleRate);
-
-    const double current = uiTempoMap_.ppqFromSamples(engine_.playheadSamples());
-    const double perBar  = juce::jmax(1.0, uiTempoMap_.quartersPerBar());
-
-    // Snap to the bar line first, so stepping from mid-bar lands on a bar
-    // rather than carrying the offset along.
-    const double currentBar = std::floor(current / perBar + 1.0e-9);
-    seekToBeat((currentBar + bars) * perBar);
-}
-
-/** The end of the song's content — the furthest point any clip reaches. Zero
-    for an empty project, so "go to end" is simply "go to start" there. */
-/** Stops the transport once it has played everything that was arranged.
-
-    Without this the playhead runs on for ever past the last clip, playing
-    silence — the arrangement has an end, so the transport should have one
-    too. Looping is left alone: that is the case where running past the last
-    clip is the whole point, and the engine wraps it in the audio thread.
-
-    Checked on the UI timer rather than in the engine: 30Hz is a thirtieth of
-    a second of overshoot on a transport that is playing silence by then, and
-    it costs the audio thread nothing. */
-void MainComponent::stopAtEndOfArrangement()
-{
-    if (! engine_.isPlaying() || loopButton.getToggleState() || awaitingRecordedTake_)
-        return;
-
-    const double end = songEndBeats();
-    if (end <= 0.0)
-        return; // nothing arranged: there is no end to stop at
-
-    const double playhead = uiTempoMap_.ppqFromSamples(engine_.playheadSamples());
-    if (playhead < end)
-        return;
-
-    post(Cmd::SetPlaying, 0.0);
-    showStatus("Reached the end of the arrangement");
-}
-
-double MainComponent::songEndBeats() const
-{
-    double end = 0.0;
-    for (const auto& track : history_.current().tracks)
-        for (const auto& clip : track.clips)
-            end = juce::jmax(end, clip.startBeats + clip.lengthBeats);
-    return end;
-}
-
-/** The loop runs over what has actually been arranged, rounded up to a bar.
-
-    It used to be a hardcoded four bars whatever the song contained, so
-    arranging anything longer than that silently looped only its opening —
-    and arranging less looped several bars of nothing. */
-void MainComponent::updateLoopRegion()
-{
-    const double sampleRate = engine_.sampleRate();
-    if (sampleRate <= 0.0)
-        return;
-
-    uiTempoMap_.setSampleRate(sampleRate);
-
-    // Through the map, not a multiplication: the loop end is a musical
-    // position, and where it falls in samples depends on every tempo before it.
-    const auto endSamples = uiTempoMap_.samplesFromPpq(loopEndBeats());
-    post(Cmd::SetLoopRegion, 0.0, (double) endSamples);
-}
-
-/** Where the arrangement ends, rounded up to a whole bar — an empty song
-    still gets one bar, so the loop is never zero-length. */
-double MainComponent::loopEndBeats() const
-{
-    return engine::loopEndForContent(songEndBeats(), juce::jmax(1.0, uiTempoMap_.quartersPerBar()));
-}
-
 void MainComponent::timerCallback()
 {
     // A background render owns the engine right now. pump() frees the objects
@@ -5690,24 +1128,21 @@ void MainComponent::timerCallback()
         return;
 
     engine_.pump();
+    feedLiveTake();
     finishRecordingIfReady();
-    finishMidiRecordingIfReady();
-
-    // Hot-plugged MIDI, on a slow cadence: enumerating devices is a system
-    // call and this timer runs at 30Hz, so once every two seconds rather than
-    // every tick. Arming a take re-scans immediately anyway (see
-    // toggleRecording) — this is what makes a controller plugged in mid-session
-    // *play* without having to press Record first.
-    if (++midiRescanTicks_ >= 60)
-    {
-        midiRescanTicks_ = 0;
-        engine_.refreshMidiInputs();
-    }
+    refreshHistoryPane();
+    refreshTranscriptPane();
+    videoPane_.show(juce::File(juce::String::fromUTF8(history_.current().videoFile.c_str())), history_.current().videoOffsetSeconds);
+    videoPane_.sync(model::clockFor(history_.current()).secondsAt(playheadBeat()), engine_.isPlaying(), engine_.playSpeed());
+    if (engine_.isPlaying())
+        transcriptPane_.setPlayhead(model::clockFor(history_.current()).secondsAt(playheadBeat()));
     updateWindowTitle();
+    updateShell();
+    autosaveIfDue();
     stopAtEndOfArrangement();
 
     addTrackButton.setEnabled(trackCount() < engine_.maxTracks());
-    addClipButton_.setEnabled(selectedTrackIndex_ >= 0 && selectedTrackIndex_ < trackCount());
+    addBusButton.setEnabled(trackCount() < engine_.maxTracks());
 
     const double sampleRate = engine_.sampleRate();
     uiTempoMap_.setSampleRate(sampleRate > 0.0 ? sampleRate : 48000.0);
@@ -5719,37 +1154,88 @@ void MainComponent::timerCallback()
     // "COUNT-IN" rather than "PLAYING" while the click is counting you in —
     // the transport is rolling but nothing is being captured yet, and that
     // distinction is the whole point of the feature.
-    const char* transportState = engine_.isCountingIn() ? "COUNT-IN"
-                               : engine_.isPlaying()    ? "PLAYING"
-                                                        : "STOPPED";
+    tickTimerRecord();
+    finishLatencyMeasurementIfReady();
+
+    const char* transportState = engine_.isCountingIn()      ? "COUNT-IN"
+                               : engine_.isWaitingForSound() ? "WAITING FOR SOUND"
+                               : engine_.isPlaying()         ? "PLAYING"
+                                                             : "STOPPED";
     // The transport also starts and stops from elsewhere (clip launches, the
     // menu), so the glyph follows the engine rather than the last click.
     playPauseButton.setToggleState(engine_.isPlaying(), juce::dontSendNotification);
 
-    positionLabel.setText(juce::String::formatted("Bar %d  Beat %d   |   %.2f s   |   %s",
-                                                  bb.bar, bb.beat, seconds, transportState),
+    // A sample grid counts at the device's rate, which can change under it.
+    if (sampleRate > 0.0 && std::abs(timeDisplay_.sampleRate - sampleRate) > 1.0e-6)
+    {
+        timeDisplay_.sampleRate = sampleRate;
+        arrangementView_.setTimeDisplay(timeDisplay_);
+    }
+
+    // The format chosen in the View menu leads and bars and beats follow (or
+    // the clock does, when bars and beats are the choice): an editor wants the
+    // time and a musician the bar, and both fit.
+    const juce::String barBeat = juce::String::formatted("Bar %d  Beat %d", bb.bar, bb.beat);
+    const juce::String time (app::formatPosition(timeDisplay_, seconds));
+    const bool         byBar = timeDisplay_.format == app::TimeFormat::BarsBeats;
+
+    positionLabel.setText((byBar ? barBeat : time) + "   |   " + (byBar ? time : barBeat)
+                              + "   |   " + transportState,
                           juce::dontSendNotification);
 
     // The slider follows the document (undo, load), skipped while it is being
     // dragged, or it would fight the hand that is moving it.
     if (! tempoSlider.isMouseButtonDown())
     {
-        const double bpm = history_.current().bpm;
+        const double bpm = tempoAtPlayhead();
         if (std::abs(tempoSlider.getValue() - bpm) > 1.0e-6)
             tempoSlider.setValue(bpm, juce::dontSendNotification);
     }
 
     meter_.setLevel(0, engine_.masterPeak(0));
     meter_.setLevel(1, engine_.masterPeak(1));
+    loudnessReadout_.setReading(engine_.masterLoudness());
+    if (stereoScope_.isShowing())
+    {
+        engine_.masterScope(scopePairs_);
+        stereoScope_.setReading(scopePairs_, engine_.masterCorrelation());
+    }
     masteringPane_.setReductionDb(engine_.masteringReductionDb());
-    audioEditor_.setPlaybackState(engine_.isPlaying(),
-                                  clipSecondsForSongBeat(uiTempoMap_.ppqFromSamples(playhead)));
+    if (filePlayback_.active)
+        followFilePlayback();
+    else
+        audioEditor_.setPlaybackState(engine_.isPlaying(),
+                                      clipSecondsForSongBeat(uiTempoMap_.ppqFromSamples(playhead)));
 
+    // An armed track's meter shows its input - what a take would record,
+    // which is the level to check before one - and any other its output.
     const int n = trackCount();
     for (int i = 0; i < n; ++i)
     {
-        trackStrips_[i]->setLevel(0, engine_.trackPeak(i, 0));
-        trackStrips_[i]->setLevel(1, engine_.trackPeak(i, 1));
+        const auto& track = history_.current().tracks[(size_t) i];
+        if (armedTrackIds_.count(track.id) == 0)
+        {
+            trackStrips_[i]->setLevel(0, engine_.trackPeak(i, 0));
+            trackStrips_[i]->setLevel(1, engine_.trackPeak(i, 1));
+            continue;
+        }
+
+        const auto format = recordFormatFor(i);
+        for (int side = 0; side < 2; ++side)
+        {
+            const int input = format.firstInput + (format.channels == 2 ? side : 0);
+            trackStrips_[i]->setLevel(side, engine_.inputChannelPeak(input));
+            if (engine_.inputChannelClipped(input))
+                trackStrips_[i]->setClipped(side);
+        }
+    }
+    engine_.resetInputChannelPeaks();
+
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        inputMeter_.setLevel(ch, engine_.takeInputPeak(ch));
+        if (engine_.takeInputClipped(ch))
+            inputMeter_.setClipped(ch);
     }
 
     arrangementView_.setPlayheadBeats(uiTempoMap_.ppqFromSamples(playhead));
@@ -5757,49 +1243,24 @@ void MainComponent::timerCallback()
     // watched doing what it does while the song runs.
     automationPane_.setPlayheadBeat(uiTempoMap_.ppqFromSamples(playhead));
 
-    // Which session cells are actually sounding comes from the engine, not the
-    // document: a launch is pending until the next bar line, so the grid would
-    // light the wrong cell if it guessed.
-    {
-        std::vector<int> playingSlots((size_t) n);
-        for (int i = 0; i < n; ++i)
-            playingSlots[(size_t) i] = engine_.sessionSlotPlaying(i);
-        sessionView_.setPlayingSlots(playingSlots);
-    }
-
-    // The piano roll's playhead walks the pattern's own loop, so it needs the
-    // position relative to the open clip's start rather than the song's.
-    {
-        const auto&  song      = history_.current();
-        double       clipStart = 0.0;
-        if (selectedTrackIndex_ >= 0 && selectedTrackIndex_ < (int) song.tracks.size())
-        {
-            const auto& clips = song.tracks[(size_t) selectedTrackIndex_].clips;
-            if (selectedClipIndex_ >= 0 && selectedClipIndex_ < (int) clips.size())
-                clipStart = clips[(size_t) selectedClipIndex_].startBeats;
-        }
-        const double intoClip = uiTempoMap_.ppqFromSamples(playhead) - clipStart;
-
-        // Wrapped into the pattern, because a clip loops: the engine wraps
-        // playback within the pattern length, so an unwrapped position would
-        // walk off the right of the grid on the first repeat and never
-        // return. Only shown while the clip is actually under the playhead.
-        const double patternBeats = currentPattern().lengthBeats;
-        const bool   inClip       = intoClip >= 0.0 && engine_.isPlaying();
-        pianoRoll_.setPlayheadBeats(patternBeats > 0.0 ? engine::wrapPositive(intoClip, patternBeats)
-                                                       : 0.0,
-                                    inClip);
-        followKeysPlayhead();
-    }
-
     // Gain automation playback (coarse, message-thread; sample-accurate on
     // export — see bounceProject()). Master and per-track lanes both apply.
-    if (! recordAutomation_ && engine_.isPlaying())
+    tickAutomationWrites();
+
+    // About once a second, what open plugin editors have changed goes into
+    // the document (see syncOpenPluginStates).
+    if (! pluginWindows_.isEmpty() && ++pluginStateSyncTicks_ >= 30)
+    {
+        pluginStateSyncTicks_ = 0;
+        syncOpenPluginStates();
+    }
+
+    if (engine_.isPlaying())
     {
         const double beat = uiTempoMap_.ppqFromSamples(playhead);
         const auto&  song = history_.current();
 
-        if (! song.masterGainDb.empty())
+        if (! song.masterGainDb.empty() && ! isWritingAutomation(LaneKey::master()))
         {
             const float db = song.masterGainDb.valueAt(beat, (float) masterSlider.getValue());
             post(Cmd::SetMasterGainDb, db);
@@ -5807,7 +1268,7 @@ void MainComponent::timerCallback()
         }
 
         // Per-track automation is *applied* by the engine now (each track
-        // ramps its own curves across every block, see InstrumentTrack), so
+        // ramps its own curves across every block, see MixerTrack), so
         // this only moves the controls to follow along. Pushing values from
         // here as well would fight the engine and re-introduce the 30Hz
         // stepping this replaced.
@@ -5815,10 +1276,12 @@ void MainComponent::timerCallback()
         {
             const auto& track = song.tracks[(size_t) i];
 
-            if (const auto* lane = track.lane(model::TrackParam::Gain))
-                trackStrips_[i]->setGainDb(lane->valueAt(beat, track.gainDb));
-            if (const auto* lane = track.lane(model::TrackParam::Pan))
-                trackStrips_[i]->setPan(lane->valueAt(beat, track.pan));
+            const auto* gain = track.lane(model::TrackParam::Gain);
+            const auto* pan  = track.lane(model::TrackParam::Pan);
+            if (gain != nullptr && ! isWritingAutomation(LaneKey::trackParam(i, model::TrackParam::Gain)))
+                trackStrips_[i]->setGainDb(gain->valueAt(beat, track.gainDb));
+            if (pan != nullptr && ! isWritingAutomation(LaneKey::trackParam(i, model::TrackParam::Pan)))
+                trackStrips_[i]->setPan(pan->valueAt(beat, track.pan));
         }
     }
 }
@@ -5874,476 +1337,41 @@ void MainComponent::paint(juce::Graphics& g)
 void MainComponent::resized()
 {
     auto full = getLocalBounds();
-    menuBar_.setBounds(full.removeFromTop(24));
+    layoutShell(full);          // the chrome takes its strips off the edges
     workspace_.setBounds(full); // the workspace lays its own tree out from here
 
-    // Sits over the workspace, against the bottom of the window.
+    // The palette drops from the top, centred, as VS Code's does.
+    const int paletteWidth = juce::jmin(640, getWidth() - 32);
+    palette_.setBounds((getWidth() - paletteWidth) / 2, 40, paletteWidth, juce::jmin(420, getHeight() - 80));
+
+    // Sits over the workspace, against the bottom of it.
+    status_.setBottomInset(shell::kTransportHeight + shell::kStatusHeight);
     status_.updateBounds();
 }
 
-void MainComponent::layoutLeftPane()
+/** The History pane, when the history has changed since it last looked:
+    a new edit, an undo, a jump - each moves the state id - or a branch set
+    aside. Cheap to ask every tick; rebuilt only when something moved. */
+void MainComponent::refreshHistoryPane(bool force)
 {
-    auto area = leftPane_.getLocalBounds().reduced(12);
-
-    auto row = area.removeFromTop(30);
-
-    // Taken off the right first, so it stays pinned to the far edge whatever
-    // width the pane has.
-    collapseTransportButton_.setBounds(row.removeFromRight(28).reduced(2));
-    row.removeFromRight(8);
-
-    // The controls wrap onto another row when they don't fit — see
-    // app::wrapRow for what went wrong when they didn't.
-    //
-    // First / previous / play-pause / next / last, in that order. The
-    // frame-step glyphs are wider than tall, play/pause is taller than wide,
-    // so they get different widths to keep the drawn glyphs a similar size.
-    const std::vector<app::RowItem> items {
-        { 32,  0, { 2, 2 } }, // first frame
-        { 26,  0, { 2, 2 } }, // previous frame
-        { 30,  0, { 3, 1 } }, // play/pause
-        { 26,  0, { 2, 2 } }, // next frame
-        { 32,  0, { 2, 2 } }, // last frame
-        { 60, 12, { 0, 0 } }, // loop
-        { 30, 12, { 1, 1 } }, // record — square: the icon is 25x25
-        { 64, 12, { 0, 0 } }, // click
-        { 78,  6, { 0, 0 } }, // monitor
-        { 110, 6, { 0, 2 } }, // count-in
-    };
-
-    juce::Component* const controls[] {
-        &firstFrameButton, &previousFrameButton, &playPauseButton,
-        &nextFrameButton, &lastFrameButton, &loopButton, &recordButton,
-        &metronomeButton, &monitorButton, &countInBox_
-    };
-
-    // The rows the buttons need, taken off the top before anything below is
-    // placed — so a wrapped row pushes the tempo and position readouts down
-    // rather than drawing over them.
-    const int buttonsHeight = app::wrappedRowHeight(row.getWidth(), 30, 4, items);
-    auto      buttonsArea   = row.withHeight(buttonsHeight);
-    area.removeFromTop(buttonsHeight - row.getHeight());
-
-    const auto bounds = app::wrapRow(buttonsArea, 30, 4, items);
-    for (size_t i = 0; i < bounds.size() && i < std::size(controls); ++i)
-        controls[i]->setBounds(bounds[i]);
-
-    area.removeFromTop(8);
-
-    if (transportCollapsed_)
-        return; // nothing below the button row is showing
-
-    positionLabel.setBounds(area.removeFromTop(28));
-    clipLabel.setBounds(area.removeFromTop(22));
-    area.removeFromTop(6);
-
-    tempoSlider.setBounds(area.removeFromTop(26).withTrimmedLeft(64));
-    area.removeFromTop(6);
-
-    // Below tempo, sharing its label gutter: they are the two things that
-    // decide what a bar is.
-    timeSigBox_.setBounds(area.removeFromTop(24).withTrimmedLeft(64).removeFromLeft(90));
-}
-
-/** Shows or hides everything below the transport's button row. The arrow
-    points the way the content will go, so it reads the same whichever state
-    it's in. */
-void MainComponent::applyTransportCollapse()
-{
-    juce::Component* belowFirstRow[] = { &positionLabel, &clipLabel, &tempoSlider,
-                                        &timeSigBox_, &timeSigLabel_ };
-    for (auto* c : belowFirstRow)
-        c->setVisible(! transportCollapsed_);
-
-    collapseTransportButton_.setButtonText(transportCollapsed_ ? "v" : "^");
-    collapseTransportButton_.setTooltip(transportCollapsed_ ? "Show tempo and position"
-                                                            : "Hide tempo and position");
-    layoutLeftPane();
-}
-
-/** Index of @p name in the workspace's panel list — the offset that turns a
-    View-menu id back into a panel. Both directions go through
-    registeredPanels(), so the mapping can't drift as panes are added. */
-int MainComponent::panelMenuIndex(const juce::String& name) const
-{
-    const auto names = workspace_.registeredPanels();
-    for (int i = 0; i < (int) names.size(); ++i)
-        if (names[(size_t) i] == name)
-            return i;
-    return 0;
-}
-
-/** Opens, reveals or closes the panel at @p index in the workspace's list. */
-void MainComponent::togglePanel(int index)
-{
-    const auto names = workspace_.registeredPanels();
-    if (index < 0 || index >= (int) names.size())
+    const auto signature = history_.stateId() * 1000003ull + (unsigned long long) history_.size() * 131ull
+                         + (unsigned long long) history_.branches().size();
+    if (! force && signature == historyShown_)
         return;
+    historyShown_ = signature;
 
-    const auto& name = names[(size_t) index];
-
-    if (! workspace_.isPanelOpen(name))
-        workspace_.openPanel(name);
-    else if (workspace_.isPanelActive(name))
-        workspace_.closePanel(name);   // already in front: the click means close
-    else
-        workspace_.revealPanel(name);  // open but buried: bring it forward first
-
-    saveDockLayout();
-}
-
-/** The arrangement a workspace with no saved layout gets.
-
-    Built from the same definition the Layout menu uses (see
-    layouts::buildWorkspaceLayout) rather than by a second sequence of splits
-    here — two descriptions of "the default" would drift, and the imperative
-    one couldn't be checked by a headless test. */
-void MainComponent::buildDefaultDockLayout()
-{
-    if (! workspace_.restoreLayout(layouts::workspaceLayoutText(activeWorkspace_)))
+    std::vector<HistoryPane::Step> steps;
+    for (int i = 0; i < history_.size(); ++i)
     {
-        // Only reachable if a built-in layout stopped parsing, which the
-        // layout tests exist to prevent. An empty single region is still a
-        // usable workspace: every pane is reachable from the View menu.
-        workspace_.resetToSingleRegion();
-        workspace_.addPanel(workspace_.rootRegion(), "Tracks");
+        const auto label = history_.labelAt(i);
+        steps.push_back({ i == 0 ? juce::String("Opened") : juce::String::fromUTF8(label.empty() ? "Edit" : label.c_str()),
+                          i == history_.position(), i > history_.position() });
     }
-}
-
-juce::String MainComponent::settingsKeyForWorkspace(layouts::Workspace workspace) const
-{
-    return juce::String("dockLayout.") + layouts::workspaceName(workspace);
-}
-
-void MainComponent::loadDockLayout()
-{
-    // Which layout was in use last. Absent on an existing install, where
-    // Music Creation is right: it is the arrangement the app already had.
-    const auto savedName = settings_.getValue("activeLayout");
-    for (int i = 0; i < layouts::kNumWorkspaces; ++i)
-    {
-        const auto workspace = (layouts::Workspace) i;
-        if (savedName == layouts::workspaceName(workspace))
-            activeWorkspace_ = workspace;
-    }
-
-    // That layout's own saved arrangement, then the flat "dockLayout" key an
-    // older build wrote (so an existing install keeps the workspace it had
-    // rather than being reset), then the built-in default.
-    //
-    // A saved layout that no longer parses — an older format, or one naming a
-    // panel this build doesn't have — falls through rather than leaving a
-    // half-built workspace.
-    if (workspace_.restoreLayout(settings_.getValue(settingsKeyForWorkspace(activeWorkspace_))))
-        return;
-    if (workspace_.restoreLayout(settings_.getValue("dockLayout")))
-        return;
-
-    buildDefaultDockLayout();
-}
-
-void MainComponent::saveDockLayout()
-{
-    // Both the active layout's own slot and the flat key: the flat one is
-    // what an older build reads, so writing it keeps a downgrade from
-    // landing on an empty workspace.
-    settings_.setValue("dockLayout", workspace_.saveLayout());
-    saveActiveWorkspaceLayout();
-}
-
-void MainComponent::saveActiveWorkspaceLayout()
-{
-    settings_.setValue(settingsKeyForWorkspace(activeWorkspace_), workspace_.saveLayout());
-    settings_.setValue("activeLayout", layouts::workspaceName(activeWorkspace_));
-    settings_.saveIfNeeded();
-}
-
-/** Switches workspace. The outgoing arrangement is saved into its own slot
-    first, so coming back finds it as it was left rather than reset to the
-    built-in default. */
-void MainComponent::applyWorkspaceLayout(layouts::Workspace workspace)
-{
-    saveActiveWorkspaceLayout();
-
-    activeWorkspace_ = workspace;
-
-    // The incoming layout's remembered arrangement, or its built-in default
-    // the first time it's used. restoreLayout deliberately doesn't broadcast
-    // a layout change, so neither of these can write back over the slot we
-    // just saved.
-    const auto remembered = settings_.getValue(settingsKeyForWorkspace(workspace));
-    if (! workspace_.restoreLayout(remembered))
-        workspace_.restoreLayout(layouts::workspaceLayoutText(workspace));
-
-    resized();
-    saveActiveWorkspaceLayout();
-    showStatus("Layout: " + juce::String(layouts::workspaceName(workspace)));
-}
-
-/** Builds one of the zoom controls: icon, slider and editable multiplier.
-
-    Shared by the tracks and keys panes. They zoom different axes — time in
-    one, pitch in the other — but the control is the same thing and reads the
-    same way, so it is built in one place. */
-void MainComponent::setUpZoomControls(juce::Component& parent, juce::DrawableButton& icon,
-                                      juce::Slider& slider, juce::Slider& box,
-                                      double minZoom, double maxZoom,
-                                      const juce::String& tooltip,
-                                      std::function<void(float)> onZoom)
-{
-    // A DrawableButton in ImageFitted mode, as every other SVG in this app
-    // uses. Clicks are switched off: this labels the slider, it isn't a
-    // control.
-    auto magnifier = icons::fromSvg(icons::kMagnifier);
-    icon.setImages(magnifier.get());
-    icon.setInterceptsMouseClicks(false, false);
-    icon.setColour(juce::DrawableButton::backgroundColourId, juce::Colours::transparentBlack);
-    parent.addAndMakeVisible(icon);
-
-    slider.setSliderStyle(juce::Slider::LinearHorizontal);
-    slider.setRange(minZoom, maxZoom, 0.0);
-    // Zoom is multiplicative, so a linear track would put x1 a fifth of the
-    // way along and give most of the travel to zooming in. Skewing about the
-    // midpoint puts x1 in the middle, where it belongs.
-    slider.setSkewFactorFromMidPoint(1.0);
-    slider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    slider.setTooltip(tooltip);
-    slider.onValueChange = [&slider, onZoom] { onZoom((float) slider.getValue()); };
-    parent.addAndMakeVisible(slider);
-
-    box.setSliderStyle(juce::Slider::LinearBar); // a text field with a drag, not a track
-    box.setRange(minZoom, maxZoom, 0.0);
-    box.setSkewFactorFromMidPoint(1.0);
-    box.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 52, 20);
-    // "x1.00" rather than "1.00 x": JUCE's suffix appends, and a multiplier
-    // reads as a multiplier only with the x in front.
-    box.textFromValueFunction = [](double value) { return "x" + juce::String(value, 2); };
-    box.valueFromTextFunction = [](const juce::String& text)
-    {
-        return text.retainCharacters("0123456789.").getDoubleValue();
-    };
-    box.setTooltip(tooltip + " - type a multiplier, or drag");
-    box.onValueChange = [&box, onZoom] { onZoom((float) box.getValue()); };
-    parent.addAndMakeVisible(box);
-}
-
-/** Applies a new pitch zoom to the keys pane and keeps its controls
-    describing it. The roll stores a row count, so the zoom lands on the
-    nearest achievable window and the controls are set from where it landed
-    rather than from what was asked for. */
-void MainComponent::setKeysZoom(float zoom)
-{
-    pianoRoll_.setPitchZoom(zoom);
-    updateKeysZoomControls();
-}
-
-void MainComponent::updateKeysZoomControls()
-{
-    const double zoom = pianoRoll_.pitchZoom();
-    keysZoomSlider_.setValue(zoom, juce::dontSendNotification);
-    keysZoomBox_.setValue(zoom, juce::dontSendNotification);
-}
-
-/** Keeps the playhead in view while the keys pane is scrolled.
-
-    Only while playing: scrolling the view out from under someone who is
-    editing a stopped pattern would be worse than the problem it solves. The
-    paging rule itself is scrollToFollow, which is JUCE-free and tested — it
-    pages rather than centring, so the grid stays still while the playhead
-    crosses it instead of sliding continuously under a fixed line. */
-void MainComponent::followKeysPlayhead()
-{
-    if (! keysFollowButton_.getToggleState() || ! engine_.isPlaying())
-        return;
-
-    const int viewportWidth = keysViewport_.getMaximumVisibleWidth();
-    const int contentWidth  = pianoRoll_.getWidth();
-    if (viewportWidth <= 0 || contentWidth <= viewportWidth)
-        return; // nothing to scroll
-
-    const int current = keysViewport_.getViewPositionX();
-    const int wanted  = scrollToFollow((int) pianoRoll_.playheadX(), current,
-                                       viewportWidth, contentWidth, kKeysFollowMargin);
-
-    if (wanted != current)
-        keysViewport_.setViewPosition(wanted, keysViewport_.getViewPositionY());
-}
-
-/** Widens the grid and lets the viewport scroll it. Unlike pitch zoom, which
-    the roll stores as a row count and snaps, this is continuous — the roll
-    simply draws to whatever width it's given. */
-void MainComponent::setKeysTimeZoom(float zoom)
-{
-    pianoRoll_.setTimeZoom(zoom);
-    updateKeysTimeZoomControls();
-    layoutEditTab();
-}
-
-void MainComponent::updateKeysTimeZoomControls()
-{
-    const double zoom = pianoRoll_.timeZoom();
-    keysTimeZoomSlider_.setValue(zoom, juce::dontSendNotification);
-    keysTimeZoomBox_.setValue(zoom, juce::dontSendNotification);
-}
-
-/** Applies a new timeline zoom and keeps the controls describing it. */
-void MainComponent::setTimelineZoom(float zoom)
-{
-    arrangementView_.setZoom(zoom);
-    // Kept in step so a breakpoint sits under the bar it belongs to, rather
-    // than under whichever bar this pane happened to be scaled for.
-    automationPane_.setZoom(zoom);
-    updateZoomControls();
-}
-
-/** Mirrors the current zoom into both controls without either of them
-    reporting it straight back as a user edit — they set each other, and the
-    keyboard shortcuts set both. */
-void MainComponent::updateZoomControls()
-{
-    const double zoom = arrangementView_.zoom();
-    zoomSlider_.setValue(zoom, juce::dontSendNotification);
-    zoomBox_.setValue(zoom, juce::dontSendNotification);
-}
-
-void MainComponent::layoutArrangeTab()
-{
-    auto area = arrangeTab_.getLocalBounds();
-
-    auto toolbar = area.removeFromTop(28).reduced(4, 2);
-
-    zoomIcon_.setBounds(toolbar.removeFromLeft(24));
-    toolbar.removeFromLeft(2);
-    zoomSlider_.setBounds(toolbar.removeFromLeft(120));
-    toolbar.removeFromLeft(6);
-    zoomBox_.setBounds(toolbar.removeFromLeft(56));
-    toolbar.removeFromLeft(12);
-    addClipButton_.setBounds(toolbar.removeFromLeft(90));
-
-    arrangementViewport_.setBounds(area);
-}
-
-void MainComponent::layoutEditTab()
-{
-    auto area   = editTab_.getLocalBounds();
-    auto header = area.removeFromTop(24);
-
-    barsBox_.setBounds(header.removeFromRight(56).reduced(2, 0));
-    barsLabel_.setBounds(header.removeFromRight(34));
-
-    header.removeFromRight(10);
-    keysZoomBox_.setBounds(header.removeFromRight(52).reduced(0, 2));
-    keysZoomSlider_.setBounds(header.removeFromRight(80).reduced(2, 1));
-    keysZoomIcon_.setBounds(header.removeFromRight(22).reduced(0, 1));
-
-    header.removeFromRight(10);
-    keysTimeZoomBox_.setBounds(header.removeFromRight(52).reduced(0, 2));
-    keysTimeZoomSlider_.setBounds(header.removeFromRight(80).reduced(2, 1));
-    keysTimeZoomIcon_.setBounds(header.removeFromRight(22).reduced(0, 1));
-
-    header.removeFromRight(8);
-    keysFollowButton_.setBounds(header.removeFromRight(72).reduced(0, 2));
-
-    editingLabel_.setBounds(header.reduced(6, 0));
-
-    keysViewport_.setBounds(area);
-
-    // The roll is as tall as the pane — rows fill it, and pitch zoom decides
-    // how many — and as wide as the time zoom asks for, which is what the
-    // viewport then scrolls.
-    const int visibleWidth = juce::jmax(1, keysViewport_.getMaximumVisibleWidth());
-    pianoRoll_.setSize(juce::jmax(visibleWidth, pianoRoll_.preferredWidth(visibleWidth)),
-                       juce::jmax(1, keysViewport_.getMaximumVisibleHeight()));
-}
-
-void MainComponent::layoutMixerView()
-{
-    auto area = mixerView_.getLocalBounds().reduced(10);
-    if (area.isEmpty())
-        return;
-
-    auto toolbar = area.removeFromTop(28);
-    addTrackButton.setBounds(toolbar.removeFromLeft(100));
-    area.removeFromTop(8);
-
-    // ---- per-track channel strips, filling the remaining width ----
-    const int stripWidth = 96;
-    const int gap        = 6;
-    int       x          = area.getX();
-    const int n           = trackCount();
-
-    for (int i = 0; i < engine_.maxTracks(); ++i)
-    {
-        auto* strip = trackStrips_[i];
-        if (i < n)
-        {
-            strip->setBounds(x, area.getY(), stripWidth, area.getHeight());
-            x += stripWidth + gap;
-        }
-    }
-}
-
-void MainComponent::layoutMasterPanel()
-{
-    auto masterArea = masterPanel_.getLocalBounds();
-
-    auto masterRow = masterArea.removeFromTop(26);
-    autoRecButton.setBounds(masterRow.removeFromRight(76));
-    masterRow.removeFromRight(6);
-    autoClearButton.setBounds(masterRow.removeFromRight(76));
-    masterRow.removeFromRight(10);
-    masterSlider.setBounds(masterRow.withTrimmedLeft(64));
-    masterArea.removeFromTop(6);
-
-    auto filterRow = masterArea.removeFromTop(26);
-    filterButton.setBounds(filterRow.removeFromLeft(64));
-    filterRow.removeFromLeft(6);
-    filterModeBox_.setBounds(filterRow.removeFromLeft(104));
-    filterRow.removeFromLeft(8);
-    const int fw = juce::jmax(60, (filterRow.getWidth() - 8) / 2);
-    filterCutoffSlider.setBounds(filterRow.removeFromLeft(fw));
-    filterRow.removeFromLeft(8);
-    filterResoSlider.setBounds(filterRow);
-    masterArea.removeFromTop(6);
-
-    auto delayRow = masterArea.removeFromTop(26);
-    delayButton.setBounds(delayRow.removeFromLeft(70));
-    delayRow.removeFromLeft(8);
-    const int dw = juce::jmax(50, (delayRow.getWidth() - 16) / 3);
-    delayTimeSlider.setBounds(delayRow.removeFromLeft(dw));
-    delayRow.removeFromLeft(8);
-    delayFbSlider.setBounds(delayRow.removeFromLeft(dw));
-    delayRow.removeFromLeft(8);
-    delayMixSlider.setBounds(delayRow);
-    masterArea.removeFromTop(6);
-
-    auto reverbRow = masterArea.removeFromTop(26);
-    reverbButton.setBounds(reverbRow.removeFromLeft(70));
-    reverbRow.removeFromLeft(8);
-    const int rw = juce::jmax(50, (reverbRow.getWidth() - 16) / 3);
-    reverbRoomSlider.setBounds(reverbRow.removeFromLeft(rw));
-    reverbRow.removeFromLeft(8);
-    reverbDampSlider.setBounds(reverbRow.removeFromLeft(rw));
-    reverbRow.removeFromLeft(8);
-    reverbMixSlider.setBounds(reverbRow);
-    masterArea.removeFromTop(6);
-
-    auto eqRow = masterArea.removeFromTop(26);
-    eqButton.setBounds(eqRow.removeFromLeft(70));
-    eqRow.removeFromLeft(8);
-    const int ew = juce::jmax(50, (eqRow.getWidth() - 16) / 3);
-    eqBassSlider.setBounds(eqRow.removeFromLeft(ew));
-    eqRow.removeFromLeft(8);
-    eqMidSlider.setBounds(eqRow.removeFromLeft(ew));
-    eqRow.removeFromLeft(8);
-    eqTrebleSlider.setBounds(eqRow);
-    masterArea.removeFromTop(4);
-    eqCurveView_.setBounds(masterArea.removeFromTop(48));
-    masterArea.removeFromTop(6);
-
-    masterArea.removeFromTop(8);
-
-    meter_.setBounds(masterArea.removeFromTop(44));
+    std::vector<HistoryPane::Branch> branches;
+    for (const auto& branch : history_.branches())
+        branches.push_back({ juce::String::fromUTF8(branch.firstLabel.empty() ? "Edit" : branch.firstLabel.c_str()),
+                             branch.steps, branch.fromIndex });
+    historyPane_.setSteps(std::move(steps), std::move(branches));
 }
 
 } // namespace soundsplice

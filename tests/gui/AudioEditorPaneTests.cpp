@@ -65,10 +65,13 @@ namespace
     /** A point inside the waveform area, at a fraction across it. The pane
         reserves a header and two tool rows, so the vertical middle is
         reliably inside the waveform at any usable size. */
+    /** A point @p fractionAcross the clip's plot - the waveform, the
+        spectrogram, or both - which has the level scale to its right and the
+        overview and ruler above it. */
     juce::Point<float> waveformPoint(const AudioEditorPane& pane, float fractionAcross)
     {
-        const auto bounds = pane.getLocalBounds();
-        return { (float) bounds.getWidth() * fractionAcross, (float) bounds.getCentreY() };
+        const auto bounds = pane.samplesArea().getUnion(pane.spectrogramArea());
+        return { (float) bounds.getX() + (float) bounds.getWidth() * fractionAcross, (float) bounds.getCentreY() };
     }
 }
 
@@ -511,4 +514,353 @@ TEST_CASE("The cursor starts at zero for a fresh clip", "[gui][audioeditor]")
 
     pane->setClip(juce::File("/nonexistent/other.wav"), 4.0, 0.0f, "Audio 2", 0xff30ff80);
     REQUIRE(pane->cursorSeconds() == 0.0);
+}
+
+TEST_CASE("Alt-dragging over the samples redraws them, once zoomed in to see them", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+    auto pane = makeReadyPane(800, 400, 60.0);
+
+    int                channel = -1;
+    long               first   = -1;
+    std::vector<float> drawn;
+    pane->onSamplesDrawn = [&](int c, long f, const std::vector<float>& values)
+    {
+        channel = c;
+        first   = f;
+        drawn   = values;
+    };
+
+    const auto alt = [&](juce::Point<float> position, juce::Point<float> down)
+    {
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now    = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, position, juce::ModifierKeys(juce::ModifierKeys::altModifier), 1.0f,
+                                0.0f, 0.0f, 0.0f, 0.0f, pane.get(), pane.get(), now, down, now, 1, false);
+    };
+
+    const auto from  = waveformPoint(*pane, 0.45f);
+    const auto to    = waveformPoint(*pane, 0.55f);
+    const auto top   = juce::Point<float>(to.x, from.y - 1000.0f); // far above: full scale
+
+    SECTION("zoomed out, an Alt-drag doesn't draw")
+    {
+        sendMouseDown(*pane, alt(from, from));
+        sendMouseDrag(*pane, alt(top, from));
+        sendMouseUp(*pane, alt(top, from));
+        REQUIRE(drawn.empty());
+    }
+
+    SECTION("zoomed in, it draws the line from where it started to where it ended")
+    {
+        auto* zoomIn = findButton(*pane, "+");
+        REQUIRE(zoomIn != nullptr);
+        for (int i = 0; i < 14; ++i)
+            zoomIn->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(50); // triggerClick is asynchronous
+
+        // Two seconds of silence at 48kHz around the middle of the view.
+        SampleDetail detail;
+        detail.sampleRate   = 48000.0;
+        detail.startSeconds = 30.0;
+        detail.channels     = { std::vector<float>(96000, 0.0f) };
+        pane->setSampleDetail(detail);
+        REQUIRE(pane->canDrawSamples());
+
+        sendMouseDown(*pane, alt(from, from));
+        sendMouseDrag(*pane, alt(top, from));
+        sendMouseUp(*pane, alt(top, from));
+
+        REQUIRE(channel == 0);
+        REQUIRE(first >= 30 * 48000);
+        REQUIRE(drawn.size() >= 2);
+        REQUIRE(std::abs(drawn.back() - 1.0f) < 1.0e-6f); // clamped to full scale
+        for (size_t i = 1; i < drawn.size(); ++i)
+            REQUIRE(drawn[i] >= drawn[i - 1]); // a rising line, not a comb
+
+    }
+}
+
+TEST_CASE("The dB scale draws a quiet waveform taller", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+
+    std::vector<float> channel((size_t) 48000 * 10);
+    for (size_t i = 0; i < channel.size(); ++i)
+        channel[i] = 0.01f * (float) std::sin(0.01 * (double) i); // -40 dB: a hair on the linear scale
+
+    WaveformPeaks peaks;
+    peaks.build({ channel });
+
+    AudioEditorPane pane;
+    pane.setVisible(true);
+    pane.setSize(600, 300);
+    pane.setClip(juce::File("/nonexistent/take.wav"), 10.0, 0.0f, "Audio 1", 0xff3080ff);
+    pane.setWaveform(std::move(peaks), 48000.0);
+    pane.resized();
+
+    const auto linear = renderPane(pane);
+    REQUIRE_FALSE(pane.showsDbScale());
+
+    pane.setDbScale(true);
+    REQUIRE(pane.showsDbScale());
+    const auto decibels = renderPane(pane);
+
+    INFO(differingPixels(linear, decibels) << " pixels changed");
+    REQUIRE(differingPixels(linear, decibels) > 1000);
+}
+
+TEST_CASE("On the spectrogram a diagonal drag selects a box of frequencies too", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+    auto        pane = makeReadyPane(800, 400, 10.0);
+
+    // Over the waveform, a diagonal drag is only ever a time range.
+    const auto centre = waveformPoint(*pane, 0.25f);
+    const auto from   = centre.translated(0.0f, -30.0f);
+    const auto to     = waveformPoint(*pane, 0.6f).translated(0.0f, 30.0f);
+
+    sendMouseDown(*pane, eventAt(*pane, from, from));
+    sendMouseDrag(*pane, eventAt(*pane, to, from));
+    sendMouseUp(*pane, eventAt(*pane, to, from));
+    REQUIRE_FALSE(pane->selection().isEmpty());
+    REQUIRE_FALSE(pane->frequencyBand().has_value());
+
+    // On the spectrogram the same drag also takes the frequencies it spans,
+    // higher up the pane being higher in frequency.
+    pane->setSpectrogramView(true);
+    sendMouseDown(*pane, eventAt(*pane, from, from));
+    sendMouseDrag(*pane, eventAt(*pane, to, from));
+    sendMouseUp(*pane, eventAt(*pane, to, from));
+
+    const auto band = pane->frequencyBand();
+    REQUIRE(band.has_value());
+    REQUIRE(band->first < band->second);
+    REQUIRE(band->first > 20.0);
+
+    // A drag that stays level selects every frequency, as on the waveform.
+    const auto level = waveformPoint(*pane, 0.7f);
+    sendMouseDown(*pane, eventAt(*pane, centre, centre));
+    sendMouseDrag(*pane, eventAt(*pane, level, centre));
+    sendMouseUp(*pane, eventAt(*pane, level, centre));
+    REQUIRE_FALSE(pane->selection().isEmpty());
+    REQUIRE_FALSE(pane->frequencyBand().has_value());
+
+    // And a click clears it.
+    sendMouseDown(*pane, eventAt(*pane, centre, centre));
+    sendMouseUp(*pane, eventAt(*pane, centre, centre));
+    REQUIRE_FALSE(pane->frequencyBand().has_value());
+}
+
+TEST_CASE("Ctrl-drag on the spectrogram paints with the healing brush", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+    auto        pane = makeReadyPane(800, 400, 10.0);
+    pane->setSpectrogramView(true);
+
+    const auto from = waveformPoint(*pane, 0.3f);
+    const auto to   = waveformPoint(*pane, 0.4f).translated(0.0f, -20.0f);
+    const auto ctrl = juce::ModifierKeys(juce::ModifierKeys::commandModifier);
+
+    const auto withMods = [&](juce::Point<float> position)
+    {
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now    = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, position, ctrl, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, pane.get(), pane.get(),
+                                now, from, now, 1, false);
+    };
+
+    sendMouseDown(*pane, withMods(from));
+    sendMouseDrag(*pane, withMods(to));
+    sendMouseUp(*pane, withMods(to));
+
+    const auto brush = pane->spectralBrush();
+    REQUIRE(brush.has_value());
+    REQUIRE(brush->dabs.size() > 2);          // a solid stroke, not just its ends
+    REQUIRE_FALSE(pane->frequencyBand().has_value());
+
+    // The selection spans the stroke's time, so the edit covers it.
+    REQUIRE_FALSE(pane->selection().isEmpty());
+    const auto [start, end] = brush->timeSpan();
+    REQUIRE(pane->selection().startSeconds <= start + 1e-9);
+    REQUIRE(pane->selection().endSeconds >= std::min(end, 10.0) - 1e-9);
+
+    // A plain click clears the painting.
+    sendMouseDown(*pane, eventAt(*pane, from, from));
+    sendMouseUp(*pane, eventAt(*pane, from, from));
+    REQUIRE_FALSE(pane->spectralBrush().has_value());
+}
+
+TEST_CASE("The split view keeps the waveform above the spectrogram, each with its own gestures", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+    auto        pane = makeReadyPane(800, 500, 10.0);
+
+    const auto whole = pane->samplesArea();
+    REQUIRE(pane->spectrogramArea().isEmpty());
+
+    pane->setSpectrogramView(true);
+    REQUIRE(pane->samplesArea().isEmpty());       // the spectrogram replaces it
+    REQUIRE(pane->spectrogramArea() == whole);
+
+    pane->setSplitView(true);
+    const auto samples     = pane->samplesArea();
+    const auto spectrogram = pane->spectrogramArea();
+    REQUIRE(samples.getY() == whole.getY());
+    REQUIRE(samples.getBottom() == spectrogram.getY());
+    REQUIRE(spectrogram.getBottom() == whole.getBottom());
+    REQUIRE(std::abs(samples.getHeight() - spectrogram.getHeight()) <= 1);
+
+    const auto at = [](juce::Rectangle<int> area, float across, float down)
+    {
+        return juce::Point<float>((float) area.getX() + (float) area.getWidth() * across,
+                                  (float) area.getY() + (float) area.getHeight() * down);
+    };
+    const auto drag = [&](juce::Point<float> from, juce::Point<float> to)
+    {
+        sendMouseDown(*pane, eventAt(*pane, from, from));
+        sendMouseDrag(*pane, eventAt(*pane, to, from));
+        sendMouseUp(*pane, eventAt(*pane, to, from));
+    };
+
+    // A diagonal drag on the waveform selects time only...
+    drag(at(samples, 0.2f, 0.2f), at(samples, 0.5f, 0.8f));
+    REQUIRE_FALSE(pane->selection().isEmpty());
+    REQUIRE_FALSE(pane->frequencyBand().has_value());
+
+    // ...and on the spectrogram a box, its frequencies from that half alone.
+    drag(at(spectrogram, 0.2f, 0.2f), at(spectrogram, 0.5f, 0.8f));
+    const auto band = pane->frequencyBand();
+    REQUIRE(band.has_value());
+    REQUIRE(band->second < 24000.0 * 0.95);
+    REQUIRE(band->first > 20.0);
+}
+
+TEST_CASE("Ctrl-Shift-drag on the spectrogram lassoes a shape", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+    auto        pane = makeReadyPane(800, 400, 10.0);
+    pane->setSpectrogramView(true);
+
+    const auto area = pane->spectrogramArea();
+    const auto at   = [&](float across, float down)
+    {
+        return juce::Point<float>((float) area.getX() + (float) area.getWidth() * across,
+                                  (float) area.getY() + (float) area.getHeight() * down);
+    };
+    const auto mods = juce::ModifierKeys(juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier);
+    const auto with = [&](juce::Point<float> position)
+    {
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now    = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, position, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, pane.get(), pane.get(),
+                                now, at(0.2f, 0.2f), now, 1, false);
+    };
+
+    sendMouseDown(*pane, with(at(0.2f, 0.2f)));
+    for (auto point : { at(0.4f, 0.2f), at(0.4f, 0.6f), at(0.2f, 0.6f), at(0.2f, 0.25f) })
+        sendMouseDrag(*pane, with(point));
+    sendMouseUp(*pane, with(at(0.2f, 0.25f)));
+
+    const auto lasso = pane->spectralBrush();
+    REQUIRE(lasso.has_value());
+    REQUIRE(lasso->isLasso());
+    REQUIRE(lasso->dabs.empty());
+
+    // The selection is the lasso's time: from a fifth of the way across the
+    // view to two fifths, so it ends twice as far in as it starts.
+    REQUIRE(pane->selection().startSeconds > 0.5);
+    REQUIRE(std::abs(pane->selection().endSeconds / pane->selection().startSeconds - 2.0) < 0.05);
+}
+
+namespace
+{
+    juce::MouseEvent eventWith(juce::Component& target, juce::Point<float> position,
+                               juce::Point<float> mouseDownPosition, juce::ModifierKeys mods)
+    {
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now    = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, position, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &target, &target,
+                                now, mouseDownPosition, now, 1, false);
+    }
+
+    juce::MouseWheelDetails wheelBy(float deltaY, float deltaX = 0.0f)
+    {
+        juce::MouseWheelDetails wheel;
+        wheel.deltaX     = deltaX;
+        wheel.deltaY     = deltaY;
+        wheel.isReversed = false;
+        wheel.isSmooth   = false;
+        wheel.isInertial = false;
+        return wheel;
+    }
+}
+
+TEST_CASE("There is no Play button on the Audio pane: the transport plays", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+    auto pane = makeReadyPane(800, 400, 60.0);
+    REQUIRE(findButton(*pane, "Play") == nullptr);
+    REQUIRE(findButton(*pane, "+") != nullptr);
+    REQUIRE(findButton(*pane, "-") != nullptr);
+    REQUIRE(findButton(*pane, "Fit") != nullptr);
+}
+
+TEST_CASE("Scrolling over the waveform zooms about the mouse", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+    auto pane = makeReadyPane(800, 400, 60.0);
+
+    const auto [fromBefore, toBefore] = pane->visibleSeconds();
+    const auto at      = waveformPoint(*pane, 0.25f);
+    const auto area    = pane->samplesArea();
+    const double under = fromBefore + (toBefore - fromBefore) * ((at.x - (float) area.getX()) / (float) area.getWidth());
+
+    static_cast<juce::Component&>(*pane).mouseWheelMove(eventAt(*pane, at, at), wheelBy(0.5f));
+
+    const auto [from, to] = pane->visibleSeconds();
+    REQUIRE(to - from < (toBefore - fromBefore) * 0.75); // in
+    // Still the same moment under the mouse, give or take a pixel.
+    const double nowUnder = from + (to - from) * ((at.x - (float) area.getX()) / (float) area.getWidth());
+    REQUIRE(std::abs(nowUnder - under) < (to - from) / (double) area.getWidth() * 2.0);
+
+    SECTION("and back out, no further than the whole clip")
+    {
+        for (int i = 0; i < 10; ++i)
+            static_cast<juce::Component&>(*pane).mouseWheelMove(eventAt(*pane, at, at), wheelBy(-0.5f));
+        const auto [outFrom, outTo] = pane->visibleSeconds();
+        REQUIRE(std::abs((outTo - outFrom) - (toBefore - fromBefore)) < 1.0e-6);
+    }
+}
+
+TEST_CASE("The middle button drags the view along without selecting", "[gui][audioeditor]")
+{
+    JuceFixture fixture;
+    auto pane = makeReadyPane(800, 400, 60.0);
+
+    // Zoomed in, so there's somewhere to pan to.
+    const auto centre = waveformPoint(*pane, 0.5f);
+    for (int i = 0; i < 3; ++i)
+        static_cast<juce::Component&>(*pane).mouseWheelMove(eventAt(*pane, centre, centre), wheelBy(0.5f));
+
+    bool selectionReported = false;
+    bool seeked            = false;
+    pane->onSelectionChanged = [&](AudioRange) { selectionReported = true; };
+    pane->onSeekRequested    = [&](double) { seeked = true; };
+
+    const auto [fromBefore, toBefore] = pane->visibleSeconds();
+    const juce::ModifierKeys middle(juce::ModifierKeys::middleButtonModifier);
+    const auto start = waveformPoint(*pane, 0.6f);
+    const auto end   = waveformPoint(*pane, 0.4f); // dragged left: the view moves on, later
+
+    sendMouseDown(*pane, eventWith(*pane, start, start, middle));
+    sendMouseDrag(*pane, eventWith(*pane, end, start, middle));
+    sendMouseUp(*pane, eventWith(*pane, end, start, juce::ModifierKeys()));
+
+    const auto [from, to] = pane->visibleSeconds();
+    REQUIRE(from > fromBefore);
+    REQUIRE(std::abs((to - from) - (toBefore - fromBefore)) < 1.0e-6); // same zoom
+    REQUIRE(pane->selection().isEmpty());
+    REQUIRE_FALSE(selectionReported);
+    REQUIRE_FALSE(seeked);
 }

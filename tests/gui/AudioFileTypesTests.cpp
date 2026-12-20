@@ -9,7 +9,8 @@ using namespace soundsplice;
 TEST_CASE("Every importable extension is recognised", "[app][audiofiles]")
 {
     for (const char* name : { "take.wav", "take.aiff", "take.aif",
-                              "take.flac", "take.ogg", "take.mp3" })
+                              "take.flac", "take.ogg", "take.mp3",
+                              "take.opus", "take.wv", "take.w64", "take.rf64", "take.bw64", "take.caf" })
     {
         INFO(name);
         REQUIRE(audiofiles::isImportableAudioFile(juce::String(name)));
@@ -29,7 +30,7 @@ TEST_CASE("Extensions are matched case-insensitively", "[app][audiofiles]")
 
 TEST_CASE("Non-audio files are refused", "[app][audiofiles]")
 {
-    for (const char* name : { "song.soundsplice", "notes.txt", "cover.png", "take", "take.wav.txt" })
+    for (const char* name : { "song.splice", "notes.txt", "cover.png", "take", "take.wav.txt" })
     {
         INFO(name);
         REQUIRE_FALSE(audiofiles::isImportableAudioFile(juce::String(name)));
@@ -117,7 +118,7 @@ namespace
     model::Song songWithOneTrack()
     {
         model::Song song;
-        model::addTrack(song, model::TrackType::Instrument, "Synth");
+        model::addTrack(song, model::TrackType::Audio, "Vocals");
         return song;
     }
 }

@@ -7,7 +7,6 @@
 #include "model/AutomationLane.h"
 #include "model/Clip.h"
 #include "model/Effects.h"
-#include "model/SynthSettings.h"
 
 namespace soundsplice::model
 {
@@ -15,8 +14,22 @@ namespace soundsplice::model
     the format: append, never renumber. */
 enum class TrackType
 {
-    Instrument = 0, // MIDI clips driving a synth
-    Audio      = 1  // audio-file clips
+    // 0 was a MIDI instrument track, 2 and 3 Looper-Audio's drum and guitar
+    // tracks: not reused.
+    Audio      = 1, // audio-file clips
+    Bus        = 4  // no clips: mixes what other tracks send it (model/Routing.h)
+};
+
+/** A send from a track to a bus: a copy of the track at its own level,
+    tapped after the fader and pan, or before them (pre-fader), as a
+    reverb return or a headphone mix wants. */
+struct TrackSend
+{
+    int   busId    = 0;     // the bus track, by id
+    float levelDb  = 0.0f;
+    bool  preFader = false;
+
+    bool operator==(const TrackSend&) const = default;
 };
 
 /** Which of a track's parameters an automation lane drives (see
@@ -29,29 +42,16 @@ enum class TrackType
     the format: append, never renumber. */
 enum class TrackParam
 {
-    Gain      = 0, // dB
-    Pan       = 1  // -1..+1
-};
-
-/** One cell of the session grid: a clip, or nothing. A vector of these on a
-    track is indexed by scene, so an empty slot has to be representable rather
-    than simply absent — the index *is* the scene.
-
-    The clip's startBeats is meaningless here and ignored: a session clip has
-    no timeline position, only a slot and a length to loop on. */
-struct SessionSlot
-{
-    bool hasClip = false;
-    Clip clip;
-
-    bool operator==(const SessionSlot&) const = default;
+    Gain          = 0, // dB
+    Pan           = 1, // -1..+1
+    SurroundAngle = 2  // degrees, -180..180: a surround-panned track's place (Track::surroundAngle)
 };
 
 struct Track
 {
     int               id     = 0;
     std::string       name;
-    TrackType         type   = TrackType::Instrument;
+    TrackType         type   = TrackType::Audio;
     float             gainDb     = 0.0f;
     float             pan        = 0.0f; // -1 = hard left, 0 = centre, +1 = hard right
     bool              muted      = false;
@@ -62,21 +62,72 @@ struct Track
     // can't silently recolour existing projects.
     unsigned int      colour     = 0;
 
-    std::vector<Clip> clips;
+    // Which of the audio device's inputs this track records from (the first
+    // of a stereo pair), or -1 for the one File > Recording Format chooses.
+    // So several tracks can each take their own input in one take.
+    int               recordInput = -1;
 
-    // The session grid's column for this track, indexed by scene. Kept the
-    // same length as Song::scenes (see model::addScene). Deliberately a
-    // separate container from `clips` rather than a flag on them: the
-    // arrangement is a sequence of placements, the session is a grid of
-    // alternatives, and merging the two would put a meaningless startBeats on
-    // every session clip. A track plays from one or the other, never both.
-    std::vector<SessionSlot> sessionSlots;
+    // Mono (1) or stereo (2) for this track's takes, or 0 for what
+    // File > Recording Format chooses: a vocal mic and a stereo synth can
+    // be recorded in one take, each as it should be.
+    int               recordChannels = 0;
+
+    // How moving this track's controls records automation, as a
+    // model::AutomationMode, or -1 to follow the mix's mode (the master
+    // panel's picker): REAPER's per-track mode, so one track can be written
+    // while the rest only play. See model::effectiveAutomationMode.
+    int               automationMode = -1;
+
+    // The edit group this track belongs to, 1..model::kEditGroupCount, or 0
+    // for none: tracks in one group are selected, muted, soloed, faded and
+    // have their lined-up clips moved together (see model/TrackGroups.h).
+    int               editGroup = 0;
+
+    // The folder track this one is in, by id, or 0 for none; and, on a
+    // folder, whether its tracks are hidden. Organization only: see
+    // model/Folders.h for when a track counts as in a folder.
+    int               folderParentId  = 0;
+    bool              folderCollapsed = false;
+
+    // A file open in the Waveform editor rather than part of the arrangement:
+    // the editor works on it as a track with one clip, so every audio edit
+    // applies to it as to any clip, but Multitrack doesn't show, play, mix
+    // or export it. Add to Multitrack puts a copy of its clip on the timeline.
+    bool              waveformOnly = false;
+
+    // On a Waveform-only track, the file it was opened from: where Save
+    // writes it. Empty for one with nowhere to save to yet (Save As asks).
+    std::string       waveformSource;
+
+    // Where this track's output goes: a bus track by id, or 0 for the
+    // master; and its sends to buses. See model/Routing.h for which
+    // routings are allowed (no loops) and what an id that's gone means.
+    int                    outputBusId = 0;
+    std::vector<TrackSend> sends;
+
+    // In a mix wider than stereo (Song::mixChannels), the speakers this
+    // track's mono and stereo clips play on: an engine::TrackSpeakers, 0
+    // for the front pair. Pan moves the track between that pair.
+    int                    speakers = 0;
+
+    // Panned around a surround mix (speakers 5, engine::TrackSpeakers::Panned):
+    // where it is, in degrees around the listener (0 ahead, negative to the
+    // left, 180 behind), how far apart a stereo source's two channels are,
+    // and how much of it goes to the LFE as well (0-1).
+    float                  surroundAngle = 0.0f;
+    float                  surroundWidth = 60.0f;
+    float                  surroundLfe   = 0.0f;
+
+    // And in an ambisonic mix (Song::mixAmbisonicOrder), how far up it is,
+    // in degrees: 90 overhead, -90 below.
+    float                  surroundElevation = 0.0f;
+
+    std::vector<Clip> clips;
 
     // Automation lanes, keyed by TrackParam. A parameter with no lane (or an
     // empty one) simply uses its static value, which is why an unautomated
     // track carries no lanes at all rather than a set of empty ones.
     std::map<int, AutomationLane> automation;
-    SynthSettings     synthSettings; // only meaningful when type == Instrument
 
     // This track's insert effects, in order, applied to its output before the
     // fader (and so before its send too). A slot is a built-in or a hosted
@@ -90,17 +141,6 @@ struct Track
     // projects migrate into three slots in the original order (see
     // model::deserialize), so they keep sounding the same.
     std::vector<EffectSlot> effectChain;
-
-    /** The first slot of @p kind, or nullptr. The engine still applies one
-        built-in of each kind (a variable-length chain is stage 2 of §20), so
-        this is how it finds them. */
-    const EffectSlot* firstEffect(EffectKind kind) const
-    {
-        for (const auto& slot : effectChain)
-            if (slot.kind == kind)
-                return &slot;
-        return nullptr;
-    }
 
     bool operator==(const Track&) const = default;
 

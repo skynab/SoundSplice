@@ -4,8 +4,10 @@
 #include <vector>
 
 #include "engine/AudioClipSlot.h"
+#include "engine/ClipStream.h"
 #include "engine/Interpolation.h"
 #include "engine/Node.h"
+#include "engine/TempoMap.h"
 #include "rt/SpscRingBuffer.h"
 
 namespace soundsplice::engine
@@ -13,10 +15,9 @@ namespace soundsplice::engine
 /**
     Plays a track's audio clips, slaved to the transport: each clip plays only
     within its own [startBeats, startBeats + lengthBeats) window (silence
-    outside every clip's window), the same clip-list scheduling Sequencer
-    applies to MIDI clips. Unlike a MIDI pattern, a clip never loops within
-    its window — once the file's samples run out it stays silent for the
-    rest of that window. File/device sample-rate differences are corrected
+    outside every clip's window). A clip never loops within its window —
+    once the file's samples run out it stays silent for the rest of that
+    window. File/device sample-rate differences are corrected
     with linear interpolation.
 
     Clip-list hand-off is lock-free and allocation-free on the audio thread:
@@ -45,7 +46,20 @@ public:
             delete straggler;
     }
 
-    void prepare(double sampleRate, int /*maxBlockSize*/) override { deviceSampleRate_ = sampleRate; }
+    void prepare(double sampleRate, int maxBlockSize) override
+    {
+        deviceSampleRate_ = sampleRate;
+
+        // Where a clip with effects is rendered before its chain runs, so the
+        // chain sees that clip alone. Sized here, never on the audio thread,
+        // and for the widest mix there is.
+        clipScratch_.setSize(speakers::kMaxMixChannels, juce::jmax(1, maxBlockSize));
+    }
+
+    /** Which of a stream's reader slots this player reports its position in
+        (ClipStream::noteReading): distinct per player, so two tracks playing
+        the same long file in different places both get read ahead of. */
+    void setReaderIndex(int index) noexcept { readerIndex_ = index; }
 
     // ---- message thread ----
     /** Hands ownership of @p clips (a whole new clip list for this track) to the audio thread. */
@@ -57,11 +71,14 @@ public:
 
     /** Convenience for the common single-clip case (e.g. the global preview
         player, which never needs more than one clip): plays once from
-        @p clipStartBeats with no other window gating. */
-    void submitSingleClip(ClipData* clip, double clipStartBeats = 0.0)
+        @p clipStartBeats with no other window gating, into the mix by
+        @p routes (by default onto the first two channels, see
+        AudioClipSlot::routes). */
+    void submitSingleClip(ClipData* clip, double clipStartBeats = 0.0, const ClipRoutes& routes = {})
     {
         auto* clips = new ClipList();
         clips->push_back({ std::shared_ptr<ClipData>(clip), clipStartBeats, 1.0e9 });
+        clips->back().routes = routes;
         submitClips(clips);
     }
 
@@ -74,7 +91,7 @@ public:
     }
 
     // ---- audio thread ----
-    void process(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& /*midi*/, const ProcessContext& context) override
+    void process(juce::AudioBuffer<float>& buffer, const ProcessContext& context) override
     {
         ClipList* incoming = nullptr;
         while (inbox_.pop(incoming))
@@ -102,36 +119,78 @@ public:
         // change from stretching the audio.
         const double samplesPerBeat = (double) numSamples / (blockEndBeats - blockStartBeats);
 
-        // Find the clip whose window overlaps this block — same
-        // block-granularity selection rule as Sequencer::renderBlock (clips
-        // are expected not to overlap; the first match wins).
-        int    foundIndex = -1;
-        double localStart = 0.0;
-
-        for (int i = 0; i < (int) current_->size(); ++i)
+        // Every clip whose window overlaps this block plays, mixed: clips that
+        // overlap on a track are how a crossfade sounds, each fading as the
+        // other comes in.
+        for (const auto& slot : *current_)
         {
-            const auto&  slot  = (*current_)[(size_t) i];
-            const double startedBeatsAgo = blockStartBeats - slot.startBeats;
+            if (slot.clipData == nullptr)
+                continue;
 
-            // Window tested in beats, where the clip is actually placed; the
-            // offset into the file is then a real-time distance in samples.
-            const double local = startedBeatsAgo * samplesPerBeat;
-
-            if (blockEndBeats > slot.startBeats && startedBeatsAgo < slot.lengthBeats)
+            // Where the clip is, in samples from the block's start: it's
+            // placed in beats but plays in real time, so its start and end are
+            // found through the tempo map - a tempo change before or during it
+            // moves where it is, not how fast it plays. Without a map (a
+            // hand-built context), this block's own tempo stands in.
+            double startedSamplesAgo = 0.0, windowSamples = 0.0;
+            if (const auto* map = context.transport.tempoMap)
             {
-                foundIndex = i;
-                localStart = local;
-                break;
+                const double startSample = map->sampleOffsetForPpq(slot.startBeats);
+                startedSamplesAgo = (double) context.transport.playheadSamples - startSample;
+                windowSamples     = map->sampleOffsetForPpq(slot.startBeats + slot.lengthBeats) - startSample;
             }
+            else
+            {
+                startedSamplesAgo = (blockStartBeats - slot.startBeats) * samplesPerBeat;
+                windowSamples     = slot.lengthBeats * samplesPerBeat;
+            }
+
+            auto* effects = slot.effects.get();
+
+            if (effects == nullptr || effects->empty() || numSamples > clipScratch_.getNumSamples())
+            {
+                if (startedSamplesAgo + numSamples > 0.0 && startedSamplesAgo < windowSamples)
+                    renderSlot(slot, startedSamplesAgo, windowSamples, buffer, context);
+                continue;
+            }
+
+            // A clip with its own effects. It's read as far ahead as its
+            // chain delays it, so what comes out lines up with where the
+            // clip is; and the chain keeps running for a while after the
+            // clip ends, so a reverb or echo rings out rather than stopping
+            // dead at the clip's edge.
+            const double latency  = (double) effects->latencySamples();
+            const double tail     = kClipEffectTailSeconds * deviceSampleRate_;
+            const double readAgo  = startedSamplesAgo + latency;
+            const bool   reading  = readAgo + numSamples > 0.0 && readAgo < windowSamples;
+            const bool   ringing  = readAgo >= windowSamples && startedSamplesAgo < windowSamples + tail;
+            if (! reading && ! ringing)
+                continue;
+
+            // The clip alone, through its own chain, then into the track.
+            const int channels = juce::jmin(buffer.getNumChannels(), clipScratch_.getNumChannels());
+            juce::AudioBuffer<float> clipAudio(clipScratch_.getArrayOfWritePointers(), channels, numSamples);
+            clipAudio.clear();
+            if (reading)
+                renderSlot(slot, readAgo, windowSamples, clipAudio, context);
+            effects->setBpm(context.transport.bpm);
+            effects->process(clipAudio);
+            for (int ch = 0; ch < channels; ++ch)
+                buffer.addFrom(ch, 0, clipAudio, ch, 0, numSamples);
         }
+    }
 
-        if (foundIndex < 0)
-            return; // between clips, or before/after every clip's window
-
-        const auto& activeSlot = current_->at((size_t) foundIndex);
+private:
+    /** Adds @p activeSlot's audio to @p buffer, @p localStart samples into
+        its window at the block's start (negative when it starts during the
+        block), the window being @p windowSamples long. Sample-accurate at
+        both ends: nothing before its start or past the end of its window is
+        heard. */
+    void renderSlot(const AudioClipSlot& activeSlot, double localStart, double windowSamples,
+                    juce::AudioBuffer<float>& buffer, const ProcessContext& context) noexcept
+    {
+        const int   numSamples = context.numSamples;
         const auto* clip       = activeSlot.clipData.get();
-        if (clip == nullptr)
-            return;
 
         // Per-clip trim (model::Clip::gainDb), already linear — see
         // AudioClipSlot::gain.
@@ -142,31 +201,117 @@ public:
                                       : 1.0;
         const int    length     = clip->lengthSamples;
         const int    fileChans  = clip->numChannels;
-        const int    outChans   = buffer.getNumChannels();
+
+        // Which of the file's channels each output takes, and how much
+        // (AudioClipSlot::routes); without routes, the clip's channel rule
+        // onto the first two.
+        const auto&  routes     = activeSlot.routes;
+        const int    outChans   = juce::jmin(buffer.getNumChannels(), routes.valid ? routes.outputs : 2);
+        const int    lastChan   = juce::jmax(0, fileChans - 1);
 
         // Read position in source samples: the clip's offset into its file
         // (AudioClipSlot::sourceOffsetSeconds) plus how far into the clip
         // this block starts.
         double position = (activeSlot.sourceOffsetSeconds * deviceSampleRate_ + localStart) * ratio;
 
+        // Clip fades, as a gain envelope over the clip's audible length: its
+        // window, cut short where the file runs out — a fade-out has to end
+        // where the audio does to be heard at all. Worked out from this
+        // block's own tempo, the same way the window itself is tested above.
+        const double sourceRate       = deviceSampleRate_ * ratio;
+        const double windowSeconds    = windowSamples / deviceSampleRate_;
+        const double fileSeconds      = (double) length / sourceRate - activeSlot.sourceOffsetSeconds;
+        const double clipSeconds      = juce::jmax(0.0, juce::jmin(windowSeconds, fileSeconds));
+        const auto   fades            = fittedFades(activeSlot.fades, clipSeconds);
+        const bool   fading           = ! fades.isNone();
+        const double secondsPerSample = 1.0 / deviceSampleRate_;
+        double       secondsIntoClip  = localStart * secondsPerSample;
+
+        // The clip's volume curve, at a read position in source samples: the
+        // curve is kept in file time (see ClipEnvelope). Unity with no curve.
+        const auto envelopeGainAt = [&activeSlot, sourceRate](double sourcePosition) noexcept
+        {
+            return activeSlot.envelope.isEmpty() ? 1.0f : activeSlot.envelope.gainAt(sourcePosition / sourceRate);
+        };
+
+        // A long clip plays from disk: the same loop, reading through the
+        // stream's loaded pages. Live, a page that isn't loaded yet is heard
+        // as silence rather than waited for; offline, it's loaded on the spot.
+        if (auto* stream = clip->stream.get())
+        {
+            stream->noteReading(readerIndex_, (std::int64_t) juce::jmax(0.0, position), context.streamEpoch);
+            ClipStream::Cursor cursor(*stream, context.offline);
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                if (position >= 0.0 && position < (double) length && secondsIntoClip >= 0.0 && secondsIntoClip < clipSeconds)
+                {
+                    const float gain = fading ? clipGain * envelopeGainAt(position) * clipFadeGain(fades, secondsIntoClip, clipSeconds)
+                                              : clipGain * envelopeGainAt(position);
+
+                    for (int ch = 0; ch < outChans; ++ch)
+                    {
+                        float sample = 0.0f;
+                        if (! routes.valid)
+                            sample = cursor.sampleLinear(sourceChannelFor(activeSlot.channels, ch, fileChans), position, length);
+                        else if (routes.count[(size_t) ch] == 0)
+                            continue;
+                        else
+                            for (int t = 0; t < routes.count[(size_t) ch]; ++t)
+                            {
+                                const auto& term = routes.terms[(size_t) ch][(size_t) t];
+                                sample += term.gain * cursor.sampleLinear(juce::jmin(term.source, lastChan), position, length);
+                            }
+                        buffer.getWritePointer(ch)[i] += gain * sample;
+                    }
+                }
+
+                position        += ratio;
+                secondsIntoClip += secondsPerSample;
+            }
+            return;
+        }
+
         for (int i = 0; i < numSamples; ++i)
         {
-            if (position >= 0.0 && position < (double) length)
+            // Not before the clip starts, either: a block it starts in begins
+            // before it, where a trimmed clip's file still has audio.
+            if (position >= 0.0 && position < (double) length && secondsIntoClip >= 0.0 && secondsIntoClip < clipSeconds)
             {
+                const float gain = fading ? clipGain * envelopeGainAt(position) * clipFadeGain(fades, secondsIntoClip, clipSeconds)
+                                          : clipGain * envelopeGainAt(position);
+
                 for (int ch = 0; ch < outChans; ++ch)
                 {
-                    const int    srcCh  = juce::jmin(ch, fileChans - 1);
-                    const float* srcPtr = clip->audio.getReadPointer(srcCh);
-                    buffer.getWritePointer(ch)[i] += clipGain * sampleLinear(srcPtr, length, position);
+                    float sample = 0.0f;
+                    if (! routes.valid)
+                        sample = sampleLinear(clip->audio.getReadPointer(sourceChannelFor(activeSlot.channels, ch, fileChans)),
+                                              length, position);
+                    else if (routes.count[(size_t) ch] == 0)
+                        continue;
+                    else
+                        for (int t = 0; t < routes.count[(size_t) ch]; ++t)
+                        {
+                            const auto& term = routes.terms[(size_t) ch][(size_t) t];
+                            sample += term.gain * sampleLinear(clip->audio.getReadPointer(juce::jmin(term.source, lastChan)),
+                                                               length, position);
+                        }
+                    buffer.getWritePointer(ch)[i] += gain * sample;
                 }
             }
 
-            position += ratio;
+            position        += ratio;
+            secondsIntoClip += secondsPerSample;
         }
     }
 
-private:
+    /** How long a clip's own effects keep running after it ends, for their
+        tails: long enough for a hall reverb. */
+    static constexpr double kClipEffectTailSeconds = 8.0;
+
     double    deviceSampleRate_ = 0.0;
+    int       readerIndex_      = 0;
+    juce::AudioBuffer<float> clipScratch_;
     ClipList* current_          = nullptr; // audio-thread owned
 
     rt::SpscRingBuffer<ClipList*> inbox_   { 16 }; // message -> audio

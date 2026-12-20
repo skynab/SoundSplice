@@ -20,27 +20,31 @@ struct TrackColourOption
     handful of distinguishable hues than with the whole spectrum, most of
     which is indistinguishable at the size a clip is drawn.
 
+    The hues are the SoundSplice mockups' track colours: light, softly
+    saturated tones that a clip's waveform is drawn in at full strength and
+    its body tinted with, so every one of them reads on the dark lanes.
+
     Stored on the track as the ARGB value rather than as an index into this
     list, so reordering or extending the palette can't silently recolour
     everyone's existing projects.
 */
 inline constexpr TrackColourOption kTrackColours[] = {
-    { "Default", 0x00000000 },
-    { "Red",     0xffb0413e },
-    { "Orange",  0xffb0703a },
-    { "Yellow",  0xff9c8f34 },
-    { "Green",   0xff3a7d44 },
-    { "Teal",    0xff2f7d78 },
-    { "Blue",    0xff36618e },
-    { "Purple",  0xff6b4a8f },
+    { "Default",  0x00000000 },
+    { "Lavender", 0xffb5abfc }, // color-accent-400
+    { "Teal",     0xff57cbd7 }, // oklch(0.78 0.105 205)
+    { "Green",    0xff89d298 }, // oklch(0.80 0.11 150)
+    { "Amber",    0xffeeba70 }, // oklch(0.82 0.11 75)
+    { "Red",      0xfffe8b83 }, // oklch(0.76 0.14 25)
+    { "Blue",     0xff79b6f4 }, // oklch(0.76 0.11 250)
+    { "Pink",     0xffee97c9 }, // oklch(0.78 0.12 345)
 };
 
 inline constexpr int kNumTrackColours = (int) (sizeof(kTrackColours) / sizeof(kTrackColours[0]));
 
-/** The lane colour a track with no colour of its own gets — the green clips
-    were drawn in before any of this existed, so untouched projects look
-    exactly as they did. */
-inline constexpr juce::uint32 kDefaultTrackColour = 0xff3a7d44;
+/** The colour a track with no colour of its own gets, in its clips, the
+    gutter stripe and the mixer: the accent's lighter step, as the mockups'
+    first track has it. */
+inline constexpr juce::uint32 kDefaultTrackColour = 0xffb5abfc;
 
 inline juce::Colour trackColour(juce::uint32 stored)
 {
@@ -57,10 +61,10 @@ inline const char* trackTypeTag(model::TrackType type)
 {
     switch (type)
     {
-        case model::TrackType::Instrument: return "SYN";
         case model::TrackType::Audio:      return "AUD";
+        case model::TrackType::Bus:        return "BUS";
     }
-    return "SYN";
+    return "AUD";
 }
 
 /** How tall a track-identity header (see paintTrackHeader) is. A caller
@@ -73,8 +77,8 @@ inline constexpr int kTrackHeaderHeight = 20;
     reused here so a pane reached through a dock tab (whose title doesn't
     change per track) can say which track is actually open.
 
-    Switching tracks while parked on a tab titled "Keys" or "Automation" gave
-    no on-screen confirmation of which track's notes or lanes were showing — this is the fix, applied the same way in
+    Switching tracks while parked on a tab titled "Automation" gave no
+    on-screen confirmation of which track's lanes were showing — this is the fix, applied the same way in
     every pane that needed it rather than once per file.
 
     A free function rather than a Component: every pane that needs this

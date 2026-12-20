@@ -49,9 +49,17 @@ namespace soundsplice::engine
 class MasteringProcessor
 {
 public:
-    void prepare(double sampleRate, int blockSize)
+    /** For a mix of @p channels channels. The tone stages - EQ, exciter,
+        width, reverb - work on the first two, the front pair, as a stereo
+        master's; the maximizer on every channel, together, so its ceiling
+        holds for a centre and surrounds as well. An @p ambisonic mix has no
+        front pair - its first two channels are W and Y, and shaping them
+        alone would bend the whole sound field - so it keeps only the
+        maximizer and the output gain. */
+    void prepare(double sampleRate, int blockSize, int channels = 2, bool ambisonic = false)
     {
-        sampleRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
+        sampleRate_   = sampleRate > 0.0 ? sampleRate : 48000.0;
+        toneChannels_ = ambisonic ? 0 : 2;
 
         for (auto& channel : filters_)
             for (auto& filter : channel)
@@ -67,10 +75,16 @@ public:
         exciter_.prepare(sampleRate_);
         reverb_.prepare(sampleRate_, blockSize);
         reverb_.setEnabled(true); // gated by reverbAmount rather than by an enable flag
-        maximizer_.prepare(sampleRate_, 2);
+        maximizer_.prepare(sampleRate_, juce::jlimit(1, Maximizer::kMaxChannels, channels));
     }
 
     void setEnabled(bool on)          { enabled_.store(on, std::memory_order_relaxed); }
+
+    /** The maximizer's lookahead, while the rack is on. */
+    int latencySamples() const noexcept
+    {
+        return enabled_.load(std::memory_order_relaxed) ? maximizer_.latencySamples() : 0;
+    }
 
     void setLowShelf(float hz, float db)  { lowHz_.store(hz, std::memory_order_relaxed);
                                             lowDb_.store(db, std::memory_order_relaxed); }
@@ -142,8 +156,9 @@ public:
         maximizer_.setReleaseMs(maxReleaseMs_.load(std::memory_order_relaxed));
 
         const int numSamples  = buffer.getNumSamples();
-        const int numChannels = juce::jmin(buffer.getNumChannels(), 2);
-        if (numChannels <= 0)
+        const int numChannels = juce::jmin(buffer.getNumChannels(), toneChannels_);
+        const int limited     = juce::jmin(buffer.getNumChannels(), Maximizer::kMaxChannels);
+        if (limited <= 0)
             return;
 
         // EQ and exciter are per-sample, per-channel.
@@ -175,24 +190,25 @@ public:
         // Reverb is a whole-buffer effect and already knows how to mix wet
         // against dry, so it's reused rather than reimplemented.
         const float reverbAmount = reverbAmount_.load(std::memory_order_relaxed);
-        if (reverbAmount > 0.0f)
+        if (reverbAmount > 0.0f && numChannels > 0)
         {
             reverb_.setMix(reverbAmount);
             reverb_.setRoomSize(reverbRoom_.load(std::memory_order_relaxed));
-            reverb_.process(buffer);
+            juce::AudioBuffer<float> front(buffer.getArrayOfWritePointers(), numChannels, numSamples);
+            reverb_.process(front);
         }
 
         // Limiter last: nothing after it may add level, or the ceiling it
         // just guaranteed stops being a guarantee.
-        std::array<float, 2> frame {};
+        std::array<float, Maximizer::kMaxChannels> frame {};
         for (int n = 0; n < numSamples; ++n)
         {
-            for (int ch = 0; ch < numChannels; ++ch)
+            for (int ch = 0; ch < limited; ++ch)
                 frame[(size_t) ch] = buffer.getWritePointer(ch)[n];
 
-            maximizer_.processFrame(frame.data(), numChannels);
+            maximizer_.processFrame(frame.data(), limited);
 
-            for (int ch = 0; ch < numChannels; ++ch)
+            for (int ch = 0; ch < limited; ++ch)
                 buffer.getWritePointer(ch)[n] = frame[(size_t) ch];
         }
 
@@ -206,7 +222,8 @@ public:
 private:
     static constexpr int kBands = 3;
 
-    double sampleRate_ = 48000.0;
+    double sampleRate_   = 48000.0;
+    int    toneChannels_ = 2; // see prepare
 
     std::array<std::array<ShelfPeakFilter, kBands>, 2> filters_;
     Exciter       exciter_;

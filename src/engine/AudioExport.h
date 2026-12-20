@@ -1,11 +1,15 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "engine/ExportTags.h"
+#include "engine/AudioFormats.h"
 #include "engine/Dither.h"
 #include "engine/Mp3Encoder.h"
+#include "engine/SpeakerLayout.h"
 
 namespace soundsplice::engine
 {
@@ -26,16 +30,31 @@ enum class ExportFormat
     Aiff,
     Flac,
     OggVorbis,
-    Mp3
+    Mp3,
+    Opus,
+    WavPack,
+    M4a, // Windows and macOS: the system's AAC encoder (see writeM4a)
+    Wave64,
+    Bw64, // JUCE's WAV, its header made BW64's (see convertToBw64)
 };
 
-inline constexpr int kNumExportFormats = 5;
+/** How many formats this platform can export: M4A only where the system has
+    an AAC encoder to write it with. */
+#if JUCE_WINDOWS || JUCE_MAC
+inline constexpr int kNumExportFormats = 10;
+#else
+inline constexpr int kNumExportFormats = 9;
+#endif
 
+/** In the order the export dialog lists them. */
 inline const std::array<ExportFormat, kNumExportFormats>& allExportFormats()
 {
     static const std::array<ExportFormat, kNumExportFormats> formats {
-        ExportFormat::Wav, ExportFormat::Aiff, ExportFormat::Flac,
-        ExportFormat::OggVorbis, ExportFormat::Mp3
+        ExportFormat::Wav, ExportFormat::Aiff, ExportFormat::Bw64, ExportFormat::Wave64,
+        ExportFormat::Flac, ExportFormat::WavPack, ExportFormat::OggVorbis, ExportFormat::Opus, ExportFormat::Mp3,
+       #if JUCE_WINDOWS || JUCE_MAC
+        ExportFormat::M4a,
+       #endif
     };
     return formats;
 }
@@ -76,7 +95,7 @@ struct ExportOptions
     ExportFormat   format   = ExportFormat::Wav;
     ExportContents contents = ExportContents::MasterMix;
 
-    /** 16, 24, or 32. For WAV and AIFF, 32 means IEEE float rather than
+    /** 16, 24, or 32. For the PCM formats, 32 means IEEE float rather than
         32-bit integer - a float file is what you want when the mix will be
         processed further, since it cannot clip on the way out. Ignored by the
         formats where usesBitDepth() is false. */
@@ -97,9 +116,65 @@ struct ExportOptions
         ignored where nothing is quantised - 32-bit float, and the lossy
         formats, which do their own thing entirely. */
     bool         dither        = true;
+
+    /** With dither: shape its noise out of the ear's most sensitive band
+        (engine::NoiseShapedDither). For a 16-bit master, mostly. */
+    bool         noiseShaping  = false;
+
+    /** Loudness-normalize on export (engine/ExportLoudness.h): the mix
+        brought to this many LUFS with its true peak held under
+        truePeakCeilingDb. 0 leaves the loudness as it is. */
+    double       loudnessLufs      = 0.0;
+    double       truePeakCeilingDb = -1.0;
+
+    /** Tags and chapters, in whichever form the format has (ExportTags.h).
+        Empty writes none. */
+    ExportTags   tags;
+
+    /** The speakers a buffer of more than two channels is for: a surround
+        mix's, or a file's own. Empty means speakers::defaultLayout's for
+        that many, which is what every Multitrack mix format is. */
+    juce::AudioChannelSet channelLayout;
 };
 
-/** The file extension, without the dot. */
+/** Whether @p format can hold @p channels channels as they are: the PCM
+    formats, FLAC (up to eight, in the WAV order a mix is in) and WavPack
+    can; MP3, Opus, Vorbis and M4A are written in stereo here, so a wider
+    mix is folded down for them (channelsForExport). */
+inline bool keepsChannels (ExportFormat format, int channels)
+{
+    if (channels <= 2)
+        return true;
+
+    switch (format)
+    {
+        case ExportFormat::Wav:
+        case ExportFormat::Aiff:
+        case ExportFormat::Wave64:
+        case ExportFormat::Bw64:
+        case ExportFormat::WavPack:  return true;
+        case ExportFormat::Flac:     return channels <= 8;
+        case ExportFormat::OggVorbis:
+        case ExportFormat::Mp3:
+        case ExportFormat::Opus:
+        case ExportFormat::M4a:      return false;
+    }
+    return false;
+}
+
+/** @p buffer as @p options's format will hold it: as it is, or a mix of
+    more than two channels folded down to stereo (ITU-R BS.775) for a
+    format that can't keep them. Called before loudness is measured, so
+    what's measured is what's written. */
+inline juce::AudioBuffer<float> channelsForExport (const juce::AudioBuffer<float>& buffer, const ExportOptions& options)
+{
+    if (keepsChannels (options.format, buffer.getNumChannels()))
+        return buffer;
+    return speakers::foldToStereo (buffer, options.channelLayout);
+}
+
+/** The file extension, without the dot. BW64 shares WAV's: BS.2088 names
+    its files .wav, and that's what the tools that read them look for. */
 inline juce::String extensionFor (ExportFormat format)
 {
     switch (format)
@@ -109,8 +184,44 @@ inline juce::String extensionFor (ExportFormat format)
         case ExportFormat::Flac:      return "flac";
         case ExportFormat::OggVorbis: return "ogg";
         case ExportFormat::Mp3:       return "mp3";
+        case ExportFormat::Opus:      return "opus";
+        case ExportFormat::WavPack:   return "wv";
+        case ExportFormat::M4a:       return "m4a";
+        case ExportFormat::Wave64:    return "w64";
+        case ExportFormat::Bw64:      return "wav";
     }
     return "wav";
+}
+
+/** A name for the format no other format has, for keeping a choice in a
+    preset or a queue: the extension, but "bw64" for BW64, whose extension
+    is WAV's. */
+inline juce::String keyFor (ExportFormat format)
+{
+    return format == ExportFormat::Bw64 ? juce::String ("bw64") : extensionFor (format);
+}
+
+/** The format @p key names (keyFor), if any. */
+inline std::optional<ExportFormat> exportFormatForKey (const juce::String& key)
+{
+    for (const auto format : allExportFormats())
+        if (keyFor (format) == key)
+            return format;
+    return std::nullopt;
+}
+
+/** The format a file named @p file is written in: the first whose extension
+    it has, so a .wav is WAV rather than BW64, or else whose key it has (a
+    .bw64 is BW64). Nothing for any other name. */
+inline std::optional<ExportFormat> exportFormatForFile (const juce::File& file)
+{
+    for (const auto format : allExportFormats())
+        if (file.hasFileExtension (extensionFor (format)))
+            return format;
+    for (const auto format : allExportFormats())
+        if (file.hasFileExtension (keyFor (format)))
+            return format;
+    return std::nullopt;
 }
 
 /** What the format is called in the export dialog, with the trade it makes -
@@ -124,6 +235,11 @@ inline juce::String displayNameFor (ExportFormat format)
         case ExportFormat::Flac:      return "FLAC (lossless, compressed)";
         case ExportFormat::OggVorbis: return "Ogg Vorbis (lossy)";
         case ExportFormat::Mp3:       return "MP3 (lossy)";
+        case ExportFormat::Opus:      return "Opus (lossy, best for speech and streaming)";
+        case ExportFormat::WavPack:   return "WavPack (lossless, compressed)";
+        case ExportFormat::M4a:       return "M4A / AAC (lossy, for Apple devices and podcasts)";
+        case ExportFormat::Wave64:    return "Wave64 (uncompressed, past 4 GB)";
+        case ExportFormat::Bw64:      return "BW64 (broadcast WAV with ADM, past 4 GB)";
     }
     return "WAV";
 }
@@ -134,11 +250,16 @@ namespace detail
     {
         switch (format)
         {
-            case ExportFormat::Wav:       return std::make_unique<juce::WavAudioFormat>();
+            case ExportFormat::Wav:
+            case ExportFormat::Bw64:      return std::make_unique<juce::WavAudioFormat>();
+            case ExportFormat::Wave64:    return audioformats::createWave64Format();
             case ExportFormat::Aiff:      return std::make_unique<juce::AiffAudioFormat>();
             case ExportFormat::Flac:      return std::make_unique<juce::FlacAudioFormat>();
             case ExportFormat::OggVorbis: return std::make_unique<juce::OggVorbisAudioFormat>();
             case ExportFormat::Mp3:       return std::make_unique<Mp3AudioFormat>();
+            case ExportFormat::Opus:
+            case ExportFormat::WavPack:
+            case ExportFormat::M4a:       break; // written by their own libraries: see writeAudioFile
         }
         return nullptr;
     }
@@ -150,7 +271,10 @@ inline bool usesBitDepth (ExportFormat format)
 {
     return format == ExportFormat::Wav
         || format == ExportFormat::Aiff
-        || format == ExportFormat::Flac;
+        || format == ExportFormat::Bw64
+        || format == ExportFormat::Wave64
+        || format == ExportFormat::Flac
+        || format == ExportFormat::WavPack;
 }
 
 /** The bit depths this format can actually write, out of the ones worth
@@ -170,6 +294,8 @@ inline juce::Array<int> possibleBitDepths (ExportFormat format)
         return {};
 
     static const juce::Array<int> worthOffering { 16, 24, 32 };
+    if (format == ExportFormat::WavPack)
+        return worthOffering; // its library takes any of them
 
     juce::Array<int> depths;
     if (auto codec = detail::audioFormatFor (format))
@@ -190,6 +316,12 @@ inline juce::Array<int> possibleSampleRates (ExportFormat format)
     // 44.1 and 48 are the two that matter; the higher pair is for handing work
     // to someone else's session.
     static const juce::Array<int> worthOffering { 44100, 48000, 88200, 96000 };
+    if (format == ExportFormat::WavPack)
+        return worthOffering;
+    if (format == ExportFormat::Opus)
+        return { 48000 }; // what Opus always runs at
+    if (format == ExportFormat::M4a)
+        return { 44100, 48000 }; // what the system's AAC encoder takes
 
     juce::Array<int> rates;
     if (auto codec = detail::audioFormatFor (format))
@@ -204,6 +336,12 @@ inline juce::Array<int> possibleSampleRates (ExportFormat format)
     quality is not a choice. */
 inline juce::StringArray qualityOptionsFor (ExportFormat format)
 {
+    if (format == ExportFormat::WavPack)
+        return { "Fast", "Normal", "High", "Very high" }; // how hard it compresses: the audio is the same
+    if (format == ExportFormat::Opus)
+        return { "64 kbps", "96 kbps", "128 kbps", "160 kbps", "192 kbps", "256 kbps" };
+    if (format == ExportFormat::M4a)
+        return { "96 kbps", "128 kbps", "160 kbps", "192 kbps" };
     if (usesBitDepth (format))
         return {};
 
@@ -247,6 +385,13 @@ namespace detail
         const int  channels = buffer.getNumChannels();
         TpdfDither dither (options.bitsPerSample);
 
+        // Shaped: one per channel, each with its own feedback and its own
+        // noise (seeded apart, so the channels' noise isn't correlated).
+        std::vector<NoiseShapedDither> shapers;
+        if (options.noiseShaping)
+            for (int ch = 0; ch < channels; ++ch)
+                shapers.emplace_back (options.bitsPerSample, options.sampleRate, 0x9E3779B9u + 0x1000193u * (uint32_t) ch);
+
         juce::AudioBuffer<float> block (channels, juce::jmin (kBlock, total));
 
         for (int pos = 0; pos < total; pos += kBlock)
@@ -263,8 +408,12 @@ namespace detail
                 // independent noise. Sharing it would put a correlated hiss
                 // dead centre in the stereo image, which is exactly where a
                 // listener notices it.
-                for (int i = 0; i < n; ++i)
-                    out[i] = dither.processSample (in[i]);
+                if (! shapers.empty())
+                    for (int i = 0; i < n; ++i)
+                        out[i] = shapers[(size_t) ch].processSample (in[i]);
+                else
+                    for (int i = 0; i < n; ++i)
+                        out[i] = dither.processSample (in[i]);
             }
 
             if (! writer.writeFromAudioSampleBuffer (block, 0, n))
@@ -290,6 +439,38 @@ inline bool writeAudioFile (const juce::File& file,
     if (buffer.getNumSamples() <= 0 || buffer.getNumChannels() <= 0)
         return false;
 
+    // A mix wider than the format holds, folded down here if the caller
+    // hasn't already (channelsForExport).
+    if (! keepsChannels (options.format, buffer.getNumChannels()))
+        return writeAudioFile (file, speakers::foldToStereo (buffer, options.channelLayout), options);
+
+    if (options.format == ExportFormat::M4a)
+    {
+        // The system's writer can't tag, so the tags go in afterwards.
+        static constexpr int kM4aKbps[] { 96, 128, 160, 192 };
+        const bool ok = audioformats::writeM4a (file, buffer, options.sampleRate,
+                                                kM4aKbps[juce::jlimit (0, 3, options.qualityIndex)])
+                     && tags::finishFile (file, false, false, options.tags, true);
+        if (! ok)
+            file.deleteFile();
+        return ok;
+    }
+
+    // The two written by their own libraries.
+    if (options.format == ExportFormat::WavPack || options.format == ExportFormat::Opus)
+    {
+        static constexpr int kOpusKbps[] { 64, 96, 128, 160, 192, 256 };
+        const bool ok = options.format == ExportFormat::WavPack
+                          ? audioformats::writeWavPack (file, buffer, options.sampleRate, options.bitsPerSample,
+                                                        options.qualityIndex, options.dither, options.tags, options.noiseShaping,
+                                                        options.channelLayout)
+                          : audioformats::writeOpus (file, buffer, options.sampleRate,
+                                                     kOpusKbps[juce::jlimit (0, 5, options.qualityIndex)], options.tags);
+        if (! ok)
+            file.deleteFile();
+        return ok;
+    }
+
     auto format = detail::audioFormatFor (options.format);
     if (format == nullptr)
         return false;
@@ -305,10 +486,34 @@ inline bool writeAudioFile (const juce::File& file,
     // actually written or it is the wrong size.
     int resolvedBits = options.bitsPerSample;
 
+    // BW64 is a WAV until it's written, so it takes WAV's tags: BWF, iXML
+    // and INFO. Wave64 takes none.
+    // More than two channels are said to be for their speakers, where the
+    // format can say: given only a count, JUCE's WAV writer would choose
+    // speakers of its own (its 7.1 isn't the one a WAV holds). Numbered
+    // channels are marked so after the write (markDiscreteChannels), and
+    // FLAC's and AIFF's channels, which their writers take only a count of,
+    // too (sayChannelLayout).
+    const int  channels   = buffer.getNumChannels();
+    // Ambisonics has no WAV speakers to say: AmbiX in a WAV is its channels,
+    // numbered, in ACN order.
+    const auto stated     = speakers::layoutFor (options.channelLayout, channels);
+    const auto layout     = stated.getAmbisonicOrder() > 0 ? juce::AudioChannelSet::discreteChannels (channels) : stated;
+    const bool sayLayout  = channels > 2 && format->isChannelLayoutSupported (layout);
+    const bool markNumbered = sayLayout && layout.isDiscreteLayout()
+                           && (options.format == ExportFormat::Wav || options.format == ExportFormat::Bw64);
+
     auto writerOptions = juce::AudioFormatWriterOptions{}
                              .withSampleRate (options.sampleRate)
-                             .withNumChannels (buffer.getNumChannels())
-                             .withQualityOptionIndex (options.qualityIndex);
+                             .withNumChannels (channels)
+                             .withQualityOptionIndex (options.qualityIndex)
+                             .withMetadataValues (tags::writerMetadata (options.tags,
+                                                                        options.format == ExportFormat::Wav
+                                                                            || options.format == ExportFormat::Bw64,
+                                                                        options.format == ExportFormat::OggVorbis));
+
+    if (sayLayout)
+        writerOptions = writerOptions.withChannelLayout (layout);
 
     if (usesBitDepth (options.format))
     {
@@ -319,7 +524,7 @@ inline bool writeAudioFile (const juce::File& file,
         writerOptions = writerOptions.withBitsPerSample (bits);
         resolvedBits  = bits;
 
-        // 32-bit means *float* for WAV and AIFF. Written as 32-bit integer
+        // 32-bit means *float* for the PCM formats. Written as 32-bit integer
         // instead, a mix that touches full scale would come back subtly
         // different, and the whole point of asking for 32 is that it doesn't.
         if (bits == 32)
@@ -353,10 +558,31 @@ inline bool writeAudioFile (const juce::File& file,
     // where a meaningful part of the data gets written.
     writer.reset();
 
-    if (! ok)
+    if (ok && markNumbered)
+        audioformats::markDiscreteChannels (file);
+
+    // BW64: the WAV just written, its header made BW64's in place, and what
+    // its channels are for said as ADM has it, by BS.2094's common
+    // definitions (writeAdm). Not a failure if there's nothing to say:
+    // numbered channels have no ADM speakers.
+    const bool made = ok && (options.format != ExportFormat::Bw64 || audioformats::convertToBw64 (file));
+    if (made && options.format == ExportFormat::Bw64)
+        audioformats::writeAdm (file, stated, options.sampleRate, resolvedBits,
+                                options.tags.title.isNotEmpty() ? options.tags.title : file.getFileNameWithoutExtension());
+
+    // The tags the writer had no way to take: FLAC's blocks and MP3's ID3.
+    const bool tagged = made && tags::finishFile (file, options.format == ExportFormat::Flac,
+                                                  options.format == ExportFormat::Mp3, options.tags);
+
+    // After the tags, which replace a FLAC's comments with theirs. Not a
+    // failure if it can't: the file still holds every channel.
+    if (tagged && channels > 2 && (options.format == ExportFormat::Flac || options.format == ExportFormat::Aiff))
+        audioformats::sayChannelLayout (file, layout);
+
+    if (! made || ! tagged)
         file.deleteFile();
 
-    return ok;
+    return made && tagged;
 }
 
 } // namespace soundsplice::engine

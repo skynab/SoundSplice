@@ -144,6 +144,39 @@ inline std::vector<float> fadeOut(const std::vector<float>& samples, int from, i
     return out;
 }
 
+/** Studio Fade Out, as Audacity's: the level eases down (a raised-cosine
+    curve) while a two-pole low-pass sweeps from the top of the audio band to
+    250 Hz, so the sound darkens as it goes, the way a mixed fade on a
+    console sounds rather than a turned-down fader. Ends in exact silence. */
+inline std::vector<float> studioFadeOut(const std::vector<float>& samples, int from, int to, double sampleRate)
+{
+    int first = from, last = to;
+    clampRange((int) samples.size(), first, last);
+
+    std::vector<float> out   = samples;
+    const int          count = last - first;
+    if (count <= 0 || sampleRate <= 0.0)
+        return out;
+
+    constexpr double pi      = 3.14159265358979323846;
+    const double     topHz   = std::min(20000.0, sampleRate * 0.45);
+    constexpr double lowHz   = 250.0;
+    double           stage1  = 0.0, stage2 = 0.0;
+
+    for (int i = 0; i < count; ++i)
+    {
+        const double x      = count > 1 ? (double) i / (double) (count - 1) : 1.0;
+        const double gain   = 0.5 + 0.5 * std::cos(pi * x);
+        const double hz     = topHz * std::pow(lowHz / topHz, x);
+        const double coeff  = 1.0 - std::exp(-2.0 * pi * hz / sampleRate);
+
+        stage1 += coeff * ((double) samples[(size_t) (first + i)] - stage1);
+        stage2 += coeff * (stage1 - stage2);
+        out[(size_t) (first + i)] = (float) (stage2 * gain);
+    }
+    return out;
+}
+
 /**
     The nearest point to @p index where the waveform crosses zero, within
     @p searchRadius samples.
@@ -208,6 +241,46 @@ inline std::vector<float> resample(const std::vector<float>& samples, double rat
         position += ratio;
     }
     return out;
+}
+
+/**
+    Normalize, as Audacity's: each channel's DC offset (its average, which
+    should be zero) taken out if @p removeDc, then the audio scaled so its
+    loudest sample reaches @p targetPeak, either all channels by the one gain
+    (keeping their balance) or, if @p independently, each by its own. The DC
+    comes out first so the peak it's measured by is the true swing. False,
+    changing nothing, if the audio is silent.
+*/
+inline bool normalize(std::vector<std::vector<float>>& channels, float targetPeak, bool removeDc, bool independently)
+{
+    std::vector<double> offsets(channels.size(), 0.0);
+    std::vector<float>  peaks(channels.size(), 0.0f);
+    for (size_t c = 0; c < channels.size(); ++c)
+    {
+        auto& channel = channels[c];
+        if (removeDc && ! channel.empty())
+        {
+            double sum = 0.0;
+            for (float s : channel)
+                sum += s;
+            offsets[c] = sum / (double) channel.size();
+        }
+        for (float s : channel)
+            peaks[c] = std::max(peaks[c], std::abs((float) (s - offsets[c])));
+    }
+
+    const float loudest = peaks.empty() ? 0.0f : *std::max_element(peaks.begin(), peaks.end());
+    if (loudest <= 0.0f)
+        return false;
+
+    for (size_t c = 0; c < channels.size(); ++c)
+    {
+        const float peak = independently ? peaks[c] : loudest;
+        const float gain = peak > 0.0f ? targetPeak / peak : 1.0f; // a silent channel stays silent
+        for (auto& s : channels[c])
+            s = (float) (s - offsets[c]) * gain;
+    }
+    return true;
 }
 
 } // namespace soundsplice::engine::audioedits

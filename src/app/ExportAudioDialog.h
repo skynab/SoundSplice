@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <functional>
+#include <vector>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "engine/AudioExport.h"
+#include "ExportChoice.h"
 
 namespace soundsplice::app
 {
@@ -32,25 +35,102 @@ public:
         matches what is being heard unless the user says otherwise. */
     static void show (juce::Component* parent,
                       double defaultSampleRate,
-                      std::function<void (engine::ExportOptions)> onAccepted)
+                      bool hasTimeSelection,
+                      int markerRangeCount,
+                      int markerCount,
+                      std::vector<NamedExportChoice> presets,
+                      const ExportChoice* initial,
+                      std::function<void (ExportChoice, ExportAction)> onAccepted)
     {
         auto* window = new juce::AlertWindow ("Export Audio", {},
                                               juce::MessageBoxIconType::NoIcon, parent);
 
-        buildControls (*window, defaultSampleRate);
+        // Presets first: choosing one fills in everything below.
+        juce::StringArray presetNames { "-" };
+        for (const auto& preset : presets)
+            presetNames.add (preset.name);
+        window->addComboBox ("preset", presetNames, "Preset:");
+        window->getComboBoxComponent ("preset")->setSelectedItemIndex (0, juce::dontSendNotification);
+        window->getComboBoxComponent ("preset")->setEnabled (! presets.empty());
 
-        window->addButton ("Export", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        buildControls (*window, defaultSampleRate, hasTimeSelection, markerRangeCount, markerCount);
+        if (initial != nullptr)
+            applyChoice (*window, *initial, defaultSampleRate);
+
+        window->getComboBoxComponent ("preset")->onChange = [window, presets, defaultSampleRate]
+        {
+            const int index = window->getComboBoxComponent ("preset")->getSelectedItemIndex() - 1;
+            if (index >= 0 && index < (int) presets.size())
+                applyChoice (*window, presets[(size_t) index].choice, defaultSampleRate);
+        };
+
+        window->addButton ("Export", (int) ExportAction::Export, juce::KeyPress (juce::KeyPress::returnKey));
+        window->addButton ("Add to Render Queue", (int) ExportAction::Queue);
+        window->addButton ("Save Preset...", (int) ExportAction::SavePreset);
         window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
         window->enterModalState (true, juce::ModalCallbackFunction::create (
             [window, onAccepted = std::move (onAccepted)] (int result)
             {
                 std::unique_ptr<juce::AlertWindow> owned (window);
-                if (result != 1 || ! onAccepted)
+                if (result == 0 || ! onAccepted)
                     return;
 
-                onAccepted (readOptions (*window));
+                onAccepted (readChoice (*window), (ExportAction) result);
             }));
+    }
+
+    /** Sets every box to @p choice, where the box can show it. */
+    static void applyChoice (juce::AlertWindow& window, const ExportChoice& choice, double defaultSampleRate)
+    {
+        const auto& o = choice.options;
+        const auto& formats = engine::allExportFormats();
+        const auto  at = std::find (formats.begin(), formats.end(), o.format);
+        window.getComboBoxComponent ("format")->setSelectedItemIndex ((int) (at != formats.end() ? at - formats.begin() : 0),
+                                                                   juce::dontSendNotification);
+        refreshDependentBoxes (window, defaultSampleRate);
+
+        if (const auto rates = engine::possibleSampleRates (o.format); rates.contains ((int) o.sampleRate))
+            window.getComboBoxComponent ("rate")->setSelectedItemIndex (rates.indexOf ((int) o.sampleRate), juce::dontSendNotification);
+        if (const auto depths = engine::possibleBitDepths (o.format); depths.contains (o.bitsPerSample))
+            window.getComboBoxComponent ("bits")->setSelectedItemIndex (depths.indexOf (o.bitsPerSample), juce::dontSendNotification);
+        if (const auto qualities = engine::qualityOptionsFor (o.format); o.qualityIndex >= 0 && o.qualityIndex < qualities.size())
+            window.getComboBoxComponent ("quality")->setSelectedItemIndex (o.qualityIndex, juce::dontSendNotification);
+        window.getComboBoxComponent ("dither")->setSelectedItemIndex (! o.dither ? 2 : o.noiseShaping ? 1 : 0, juce::dontSendNotification);
+        refreshDitherEnablement (window);
+        window.getComboBoxComponent ("contents")->setSelectedItemIndex ((int) o.contents, juce::dontSendNotification);
+
+        // A target the list hasn't got (a delivery spec's, say) is added to
+        // it, with the ceiling it came with kept for readOptions.
+        auto* loudness = window.getComboBoxComponent ("loudness");
+        window.getProperties().set ("ceiling", o.truePeakCeilingDb);
+        bool listed = false;
+        for (int i = 0; i < (int) std::size (kExportLoudnessTargets); ++i)
+            if (kExportLoudnessTargets[i].lufs == o.loudnessLufs)
+            {
+                loudness->setSelectedItemIndex (i, juce::dontSendNotification);
+                listed = true;
+            }
+        if (! listed && o.loudnessLufs < 0.0)
+        {
+            const int custom = (int) std::size (kExportLoudnessTargets);
+            loudness->clear (juce::dontSendNotification); // the listed ones again, then this one
+            for (int i = 0; i < custom; ++i)
+                loudness->addItem (kExportLoudnessTargets[i].name, i + 1);
+            loudness->addItem (juce::String (o.loudnessLufs, 1) + " LUFS, true peak under " + juce::String (o.truePeakCeilingDb, 1) + " dB",
+                               custom + 1);
+            loudness->setSelectedItemIndex (custom, juce::dontSendNotification);
+            window.getProperties().set ("customLufs", o.loudnessLufs);
+        }
+
+        // The range only if this project has it to offer.
+        auto* range = window.getComboBoxComponent ("range");
+        if (range->indexOfItemId (1 + (int) choice.range) >= 0)
+            range->setSelectedId (1 + (int) choice.range, juce::dontSendNotification);
+        window.getTextEditor ("names")->setText (choice.namePattern, false);
+        refreshNamesEnablement (window);
+        window.getComboBoxComponent ("tags")->setSelectedItemIndex ((int) choice.tagging, juce::dontSendNotification);
+        window.getComboBoxComponent ("report")->setSelectedItemIndex (choice.report ? 1 : 0, juce::dontSendNotification);
     }
 
     /**
@@ -62,7 +142,8 @@ public:
         thing that asked for it dereferenced a null and took the test binary
         down with a segfault.
     */
-    static void buildControls (juce::AlertWindow& window, double defaultSampleRate)
+    static void buildControls (juce::AlertWindow& window, double defaultSampleRate,
+                               bool hasTimeSelection = false, int markerRangeCount = 0, int markerCount = 0)
     {
         juce::StringArray formatNames;
         for (auto format : engine::allExportFormats())
@@ -77,7 +158,39 @@ public:
         window.addComboBox ("rate", {}, "Sample rate:");
         window.addComboBox ("bits", {}, "Bit depth:");
         window.addComboBox ("quality", {}, "Quality:");
-        window.addComboBox ("dither", { "On (TPDF)", "Off" }, "Dither:");
+        window.addComboBox ("dither", { "On (TPDF)", "Noise-shaped (best for 16-bit)", "Off" }, "Dither:");
+
+        juce::StringArray loudnessNames;
+        for (const auto& target : kExportLoudnessTargets)
+            loudnessNames.add (target.name);
+        window.addComboBox ("loudness", loudnessNames, "Loudness (true peak under -1 dB):");
+        window.getComboBoxComponent ("loudness")->setSelectedItemIndex (0, juce::dontSendNotification);
+
+        // What it covers: only what there is to cover, by item id so the
+        // reading doesn't depend on which were offered.
+        window.addComboBox ("range", {}, "Range:");
+        auto* rangeBox = window.getComboBoxComponent ("range");
+        rangeBox->addItem ("Whole project", 1 + (int) ExportRange::Project);
+        if (hasTimeSelection)
+            rangeBox->addItem ("Time selection", 1 + (int) ExportRange::TimeSelection);
+        if (markerRangeCount > 0)
+            rangeBox->addItem ("Each marker range (" + juce::String (markerRangeCount) + " files)",
+                               1 + (int) ExportRange::MarkerRanges);
+        if (markerCount > 0)
+            rangeBox->addItem ("Split at every marker (" + juce::String (markerCount + 1) + " files)",
+                               1 + (int) ExportRange::BetweenMarkers);
+        rangeBox->setSelectedId (1 + (int) ExportRange::Project, juce::dontSendNotification);
+
+        window.addTextEditor ("names", "$project - $region", "File names ($project $region $index $date):");
+
+        window.addComboBox ("tags", { "Project info, and markers as chapters", "Project info only", "None" },
+                            "Tags (File > Project Info):");
+        window.getComboBoxComponent ("tags")->setSelectedItemIndex (0, juce::dontSendNotification);
+
+        window.addComboBox ("report", { "None", "An HTML report beside each file" }, "Render report:");
+        window.getComboBoxComponent ("report")->setSelectedItemIndex (0, juce::dontSendNotification);
+        refreshNamesEnablement (window);
+        rangeBox->onChange = [&window] { refreshNamesEnablement (window); };
 
         auto* formatBox = window.getComboBoxComponent ("format");
         formatBox->setSelectedItemIndex (0, juce::dontSendNotification);
@@ -130,7 +243,21 @@ public:
                                                  window.getComboBoxComponent ("quality")->getSelectedItemIndex());
 
         if (auto* ditherBox = window.getComboBoxComponent ("dither"))
-            options.dither = ditherBox->getSelectedItemIndex() == 0;
+        {
+            options.dither       = ditherBox->getSelectedItemIndex() != 2;
+            options.noiseShaping = ditherBox->getSelectedItemIndex() == 1;
+        }
+
+        if (auto* loudnessBox = window.getComboBoxComponent ("loudness"))
+        {
+            const int index = loudnessBox->getSelectedItemIndex();
+            options.loudnessLufs = index >= (int) std::size (kExportLoudnessTargets)
+                                     ? (double) window.getProperties().getWithDefault ("customLufs", 0.0)
+                                     : kExportLoudnessTargets[juce::jmax (0, index)].lufs;
+            options.truePeakCeilingDb = index >= (int) std::size (kExportLoudnessTargets)
+                                          ? (double) window.getProperties().getWithDefault ("ceiling", -1.0)
+                                          : -1.0; // what the listed targets say
+        }
 
         if (auto* contentsBox = window.getComboBoxComponent ("contents"))
             options.contents = (engine::ExportContents)
@@ -138,6 +265,40 @@ public:
                                                  contentsBox->getSelectedItemIndex());
 
         return options;
+    }
+
+    static ExportChoice readChoice (juce::AlertWindow& window)
+    {
+        ExportChoice choice;
+        choice.options     = readOptions (window);
+        choice.range       = readRange (window);
+        choice.namePattern = readNamePattern (window);
+        if (auto* tags = window.getComboBoxComponent ("tags"))
+            choice.tagging = (ExportTagging) juce::jlimit (0, 2, tags->getSelectedItemIndex());
+        if (auto* report = window.getComboBoxComponent ("report"))
+            choice.report = report->getSelectedItemIndex() == 1;
+        return choice;
+    }
+
+    static ExportRange readRange (juce::AlertWindow& window)
+    {
+        if (auto* rangeBox = window.getComboBoxComponent ("range"); rangeBox != nullptr && rangeBox->getSelectedId() > 0)
+            return (ExportRange) juce::jlimit (0, 3, rangeBox->getSelectedId() - 1);
+        return ExportRange::Project;
+    }
+
+    static juce::String readNamePattern (juce::AlertWindow& window)
+    {
+        auto* names = window.getTextEditor ("names");
+        const auto pattern = names != nullptr ? names->getText().trim() : juce::String();
+        return pattern.isEmpty() ? juce::String ("$project - $region") : pattern;
+    }
+
+    /** The name pattern only means anything for one file per range. */
+    static void refreshNamesEnablement (juce::AlertWindow& window)
+    {
+        if (auto* names = window.getTextEditor ("names"))
+            names->setEnabled (readRange (window) == ExportRange::MarkerRanges || readRange (window) == ExportRange::BetweenMarkers);
     }
 
     /** Rebuilds the rate/depth/quality boxes for whichever format is selected.

@@ -6,6 +6,7 @@
 #include <app/TrackColours.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 using namespace soundsplice;
@@ -76,12 +77,10 @@ namespace
         model::Song song;
         for (int i = 0; i < count; ++i)
         {
-            const int id = model::addTrack(song, model::TrackType::Instrument,
+            const int id = model::addTrack(song, model::TrackType::Audio,
                                            "Track " + std::to_string(i + 1)).id;
             model::Clip clip;
-            clip.type                = model::ClipType::Instrument;
-            clip.lengthBeats         = 4.0;
-            clip.pattern.lengthBeats = 4.0;
+            clip.lengthBeats = 4.0;
             model::addClip(song, id, clip);
         }
         return song;
@@ -216,7 +215,7 @@ TEST_CASE("Every track type has a tag, and they are distinct", "[gui][arrangemen
 {
     // Renaming a track is only free if something else still says what kind it
     // is. Two types sharing a tag would defeat that for one of them.
-    const model::TrackType types[] = { model::TrackType::Instrument, model::TrackType::Audio };
+    const model::TrackType types[] = { model::TrackType::Audio, model::TrackType::Bus };
 
     std::vector<std::string> tags;
     for (auto type : types)
@@ -389,36 +388,34 @@ TEST_CASE("The ruler and the space past the last lane are not tracks", "[gui][ar
     REQUIRE(view->trackAtYForTesting(ruler + lane * 50.0f) == -1);
 }
 
-TEST_CASE("A clip can only be dragged onto a track of the same type", "[gui][arrangement]")
+TEST_CASE("A clip can only be dragged from one audio track to another", "[gui][arrangement]")
 {
-    // Only tracks that hold note patterns can trade clips by dragging.
+    // A bus holds no clips, so it can neither give nor take one.
     using Type = model::TrackType;
 
-    REQUIRE(ArrangementView::typesAreCompatibleForClipMoveForTesting(Type::Instrument, Type::Instrument));
-
-    // Audio never qualifies, not even against itself: a file-backed clip
-    // has no Pattern to move onto another track's timeline the same way.
-    REQUIRE_FALSE(ArrangementView::typesAreCompatibleForClipMoveForTesting(Type::Audio, Type::Audio));
-    REQUIRE_FALSE(ArrangementView::typesAreCompatibleForClipMoveForTesting(Type::Instrument, Type::Audio));
+    REQUIRE(ArrangementView::typesAreCompatibleForClipMoveForTesting(Type::Audio, Type::Audio));
+    REQUIRE_FALSE(ArrangementView::typesAreCompatibleForClipMoveForTesting(Type::Audio, Type::Bus));
+    REQUIRE_FALSE(ArrangementView::typesAreCompatibleForClipMoveForTesting(Type::Bus, Type::Audio));
+    REQUIRE_FALSE(ArrangementView::typesAreCompatibleForClipMoveForTesting(Type::Bus, Type::Bus));
 }
 
 namespace
 {
-    /** A song with @p count tracks of mixed types, one clip each, for
-        exercising cross-track drag compatibility end to end. Track 0 and 1
-        are both Instrument (compatible with each other); track 2, if
-        present, is Audio (incompatible with the other two). */
+    /** A song with @p count tracks of mixed types, for exercising
+        cross-track drag compatibility end to end. Tracks 0 and 1 are audio,
+        a clip each (compatible with each other); track 2, if present, is a
+        bus (incompatible with the other two). */
     model::Song mixedTypeSongWithTracks(int count)
     {
         model::Song song;
         for (int i = 0; i < count; ++i)
         {
-            const auto type = i == 2 ? model::TrackType::Audio : model::TrackType::Instrument;
+            const auto type = i == 2 ? model::TrackType::Bus : model::TrackType::Audio;
             const int  id   = model::addTrack(song, type, "Track " + std::to_string(i + 1)).id;
+            if (type == model::TrackType::Bus)
+                continue;
             model::Clip clip;
-            clip.type                = model::ClipType::Instrument;
-            clip.lengthBeats         = 4.0;
-            clip.pattern.lengthBeats = 4.0;
+            clip.lengthBeats = 4.0;
             model::addClip(song, id, clip);
         }
         return song;
@@ -428,16 +425,15 @@ namespace
 namespace
 {
     /** A synthetic mouse event at @p position, with @p mouseDownPosition as
-        where the gesture started — matching PianoRollTests.cpp's clickAt
-        helper's verified-working juce::MouseEvent constructor call, extended
-        with a mouse-down position so a drag sequence (down at one point, up
+        where the gesture started, so a drag sequence (down at one point, up
         at another) is expressible, not just a single click. */
     juce::MouseEvent dragEventAt(juce::Component& target, juce::Point<float> position,
-                                 juce::Point<float> mouseDownPosition)
+                                 juce::Point<float> mouseDownPosition,
+                                 juce::ModifierKeys mods = juce::ModifierKeys())
     {
         const auto source = juce::Desktop::getInstance().getMainMouseSource();
         const auto now     = juce::Time::getCurrentTime();
-        return juce::MouseEvent(source, position, juce::ModifierKeys(), 1.0f,
+        return juce::MouseEvent(source, position, mods, 1.0f,
                                 0.0f, 0.0f, 0.0f, 0.0f, &target, &target,
                                 now, mouseDownPosition, now, 1, false);
     }
@@ -460,7 +456,7 @@ TEST_CASE("Dragging a clip onto a compatible track fires onClipMovedToTrack, not
     auto view = std::make_unique<ArrangementView>();
     view->setVisible(true);
     view->setSize(900, 500);
-    view->setSong(mixedTypeSongWithTracks(3)); // 0: Instrument, 1: Instrument, 2: Audio
+    view->setSong(mixedTypeSongWithTracks(3)); // 0: audio, 1: audio, 2: bus
     view->setZoom(1.0f);
 
     bool movedSameTrack = false;
@@ -483,16 +479,174 @@ TEST_CASE("Dragging a clip onto a compatible track fires onClipMovedToTrack, not
     REQUIRE(destTrack == 1);
 }
 
+TEST_CASE("Dragging across empty lanes selects time on every lane it crosses", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = viewWith(4); // each track's one clip covers beats 0-4
+    view->setZoom(1.0f);
+
+    int                  changes = 0;
+    bool                 seeked  = false;
+    model::TimeSelection latest;
+    view->onTimeSelectionChanged = [&](const model::TimeSelection& s) { latest = s; ++changes; };
+    view->onSeek                 = [&](double) { seeked = true; };
+
+    const float lane0Y = view->rulerHeightForTesting() + view->laneHeightForTesting() * 0.5f;
+    const float lane2Y = view->rulerHeightForTesting() + view->laneHeightForTesting() * 2.5f;
+
+    // Well right of the clips, so both ends are in empty space.
+    const juce::Point<float> press { 700.0f, lane2Y };
+    sendMouseDown(*view, dragEventAt(*view, press, press));
+
+    // A press alone is a cursor on its lane, and still moves the playhead.
+    REQUIRE(seeked);
+    REQUIRE(latest.hasTracks());
+    REQUIRE(latest.isEmpty());
+    REQUIRE(latest.trackIds.size() == 1);
+
+    sendMouseDrag(*view, dragEventAt(*view, { 500.0f, lane0Y }, press));
+    sendMouseUp(*view, dragEventAt(*view, { 500.0f, lane0Y }, press));
+
+    const auto& selection = view->timeSelection();
+    REQUIRE(selection == latest);
+    REQUIRE(selection.trackIds.size() == 3); // lanes 2, 1 and 0
+    REQUIRE(selection.startBeats < selection.endBeats);
+    REQUIRE(selection.startBeats > 4.0);
+
+    // Snapped to whole beats, as a clip edge would be.
+    REQUIRE(selection.startBeats == std::round(selection.startBeats));
+    REQUIRE(selection.endBeats == std::round(selection.endBeats));
+
+    // Picking up a clip clears it.
+    const int before = changes;
+    const juce::Point<float> onClip { view->gutterWidthForTesting() + 20.0f, lane0Y };
+    sendMouseDown(*view, dragEventAt(*view, onClip, onClip));
+    sendMouseUp(*view, dragEventAt(*view, onClip, onClip));
+
+    REQUIRE(changes == before + 1);
+    REQUIRE_FALSE(view->timeSelection().hasTracks());
+}
+
+TEST_CASE("A range marker is selected by a click and moved by a drag", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = std::make_unique<ArrangementView>();
+    view->setVisible(true);
+    view->setSize(900, 500);
+    view->setZoom(1.0f);
+
+    auto song = songWithTracks(2);
+    const int markerId = model::addMarker(song, 8.0, 4.0, "Verse");
+    view->setSong(song);
+
+    // Beats to x, from the view's own mapping.
+    const float  gutter      = view->gutterWidthForTesting();
+    const double beatAt100px = view->beatForXForTesting(gutter + 100.0f) - view->beatForXForTesting(gutter);
+    const auto   xForBeat    = [&](double beat) { return gutter + (float) ((beat - view->beatForXForTesting(gutter)) * 100.0 / beatAt100px); };
+    const float  rulerY      = view->rulerHeightForTesting() * 0.5f;
+
+    double               seekedTo = -1.0;
+    int                  movedId  = -1;
+    double               movedTo  = -1.0;
+    model::TimeSelection selection;
+    view->onSeek                 = [&](double beat) { seekedTo = beat; };
+    view->onMarkerMoved          = [&](int id, double beat) { movedId = id; movedTo = beat; };
+    view->onTimeSelectionChanged = [&](const model::TimeSelection& s) { selection = s; };
+
+    SECTION("a click goes to it and selects its range on every track")
+    {
+        const juce::Point<float> press { xForBeat(9.0), rulerY };
+        sendMouseDown(*view, dragEventAt(*view, press, press));
+        sendMouseUp(*view, dragEventAt(*view, press, press));
+
+        REQUIRE(movedId == -1);
+        REQUIRE(seekedTo == 8.0);
+        REQUIRE(selection.startBeats == 8.0);
+        REQUIRE(selection.endBeats == 12.0);
+        REQUIRE(selection.trackIds.size() == 2);
+    }
+
+    SECTION("a drag moves it, snapped to the grid, without scrubbing")
+    {
+        const juce::Point<float> press { xForBeat(9.0), rulerY };
+        sendMouseDown(*view, dragEventAt(*view, press, press));
+        sendMouseDrag(*view, dragEventAt(*view, { xForBeat(13.1), rulerY }, press));
+        sendMouseUp(*view, dragEventAt(*view, { xForBeat(13.1), rulerY }, press));
+
+        REQUIRE(movedId == markerId);
+        REQUIRE(movedTo == 12.0);
+        REQUIRE(seekedTo == -1.0);
+        REQUIRE_FALSE(selection.hasTracks());
+    }
+}
+
+TEST_CASE("With volume curves shown, a click on an audio clip adds a point and a drag moves it", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = std::make_unique<ArrangementView>();
+    view->setVisible(true);
+    view->setSize(900, 500);
+    view->setZoom(1.0f);
+
+    model::Song song;
+    song.bpm = 120.0;
+    const int trackId = model::addTrack(song, model::TrackType::Audio, "Voice").id;
+
+    model::Clip clip;
+    clip.audioFile           = "voice.wav";
+    clip.lengthBeats         = 16.0;
+    clip.sourceOffsetSeconds = 1.0;
+    model::addClip(song, trackId, clip);
+
+    view->setSong(song);
+    view->setShowEnvelopes(true);
+
+    const float  gutter      = view->gutterWidthForTesting();
+    const double beatAt100px = view->beatForXForTesting(gutter + 100.0f) - view->beatForXForTesting(gutter);
+    const auto   xForBeat    = [&](double beat) { return gutter + (float) (beat * 100.0 / beatAt100px); };
+    const float  clipTop     = view->rulerHeightForTesting() + 3.0f;
+    const float  clipHeight  = view->laneHeightForTesting() - 6.0f;
+
+    int                  changes = 0;
+    engine::ClipEnvelope latest;
+    view->onClipEnvelopeChanged = [&](int, int, const engine::ClipEnvelope& envelope) { latest = envelope; ++changes; };
+
+    // Beat 4 at 120 bpm is 2 s into the clip, 3 s into its file; a quarter of
+    // the way down the clip is a gain of 1.5.
+    const juce::Point<float> press { xForBeat(4.0), clipTop + clipHeight * 0.25f };
+    sendMouseDown(*view, dragEventAt(*view, press, press));
+    sendMouseUp(*view, dragEventAt(*view, press, press));
+
+    REQUIRE(changes == 1);
+    REQUIRE(latest.points().size() == 1);
+    REQUIRE(std::abs(latest.points()[0].seconds - 3.0) < 0.05);
+    REQUIRE(std::abs(latest.points()[0].gain - 1.5f) < 0.05f);
+
+    // The owner puts the curve on the clip, as MainComponent does.
+    song.tracks[0].clips[0].envelope = latest;
+    view->setSong(song);
+
+    // Pressing on the point picks it up rather than adding another.
+    const juce::Point<float> bottom { xForBeat(4.0), clipTop + clipHeight };
+    sendMouseDown(*view, dragEventAt(*view, press, press));
+    sendMouseDrag(*view, dragEventAt(*view, bottom, press));
+    sendMouseUp(*view, dragEventAt(*view, bottom, press));
+
+    REQUIRE(changes == 2);
+    REQUIRE(latest.points().size() == 1);
+    REQUIRE(latest.points()[0].gain == 0.0f);
+}
+
 TEST_CASE("Dragging a clip onto an incompatible track is refused", "[gui][arrangement]")
 {
-    // Track 2 is Audio; tracks 0/1 are Instrument. The ghost never follows
+    // Track 2 is a bus; tracks 0/1 are audio. The ghost never follows
     // into track 2's lane (see mouseDrag's compatibility gate), so a
     // mouse-up there must still read as "stayed on its own track."
     JuceFixture fixture;
     auto view = std::make_unique<ArrangementView>();
     view->setVisible(true);
     view->setSize(900, 500);
-    view->setSong(mixedTypeSongWithTracks(3)); // 0: Instrument, 1: Instrument, 2: Audio
+    view->setSong(mixedTypeSongWithTracks(3)); // 0: audio, 1: audio, 2: bus
     view->setZoom(1.0f);
 
     bool movedToTrack = false;
@@ -582,4 +736,271 @@ TEST_CASE("Turning snapping off lets a clip land off the grid", "[gui][arrangeme
     INFO("landed on beat " << landedOn);
     REQUIRE(landedOn >= 0.0);
     REQUIRE(std::abs(landedOn - std::round(landedOn)) > 1.0e-9);
+}
+
+TEST_CASE("Ctrl-dragging an audio clip slips its audio and leaves it in place", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = std::make_unique<ArrangementView>();
+    view->setVisible(true);
+    view->setSize(900, 500);
+
+    auto song = mixedTypeSongWithTracks(3); // track 0 is audio
+    auto& clip = song.tracks[0].clips.at(0);
+    clip.audioFile           = "not-scanned.wav"; // no length known, so only the file's start limits a slip
+    clip.sourceOffsetSeconds = 4.0;
+    view->setSong(song);
+    view->setZoom(1.0f);
+
+    bool   moved  = false;
+    int    track  = -1, clipIndex = -1;
+    double offset = -1.0;
+    view->onClipMoved   = [&](int, int, double) { moved = true; };
+    view->onClipSlipped = [&](int t, int c, double seconds) { track = t; clipIndex = c; offset = seconds; };
+
+    const float laneY  = view->rulerHeightForTesting() + view->laneHeightForTesting() * 0.5f;
+    const float clipX  = view->gutterWidthForTesting() + 20.0f;
+    const auto  ctrl   = juce::ModifierKeys(juce::ModifierKeys::commandModifier);
+    const auto  source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto  now    = juce::Time::getCurrentTime();
+    const juce::Point<float> grab { clipX, laneY };
+
+    const auto eventAt = [&](juce::Point<float> position)
+    {
+        return juce::MouseEvent(source, position, ctrl, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, view.get(), view.get(),
+                                now, grab, now, 1, false);
+    };
+
+    sendMouseDown(*view, eventAt(grab));
+    sendMouseDrag(*view, eventAt({ clipX + 10.0f, laneY }));
+    sendMouseUp(*view, eventAt({ clipX + 10.0f, laneY }));
+
+    REQUIRE_FALSE(moved);
+    REQUIRE(track == 0);
+    REQUIRE(clipIndex == 0);
+    // Dragged right, so the clip shows audio from earlier in its file.
+    REQUIRE(offset < 4.0);
+    REQUIRE(offset >= 0.0);
+}
+
+TEST_CASE("Take lanes: a click on a row chooses that take, a drag along one swipes it", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = std::make_unique<ArrangementView>();
+    view->setVisible(true);
+    view->setSize(900, 500);
+    view->setZoom(1.0f);
+
+    // One audio clip over beats 0-16 with three takes.
+    model::Song song;
+    const int   trackId = model::addTrack(song, model::TrackType::Audio, "Vox").id;
+    model::Clip clip;
+    clip.lengthBeats = 16.0;
+    clip.audioFile   = "c.wav";
+    clip.takes       = { { "a.wav", 0.0, "One" }, { "b.wav", 0.0, "Two" }, { "c.wav", 0.0, "Three" } };
+    clip.activeTake  = 2;
+    model::addClip(song, trackId, clip);
+    view->setSong(song);
+    view->setLaneHeight(app::laneHeightForTakes(3));
+    view->setShowTakeLanes(true);
+
+    int    chosenTake = -1, swipedTake = -1, moves = 0;
+    double from = -1.0, to = -1.0;
+    view->onTakeChosen = [&](int, int, int take) { chosenTake = take; };
+    view->onTakeSwiped = [&](int, int take, double f, double t) { swipedTake = take; from = f; to = t; };
+    view->onClipMoved  = [&](int, int, double) { ++moves; };
+
+    // Row 1 (the second take) of the clip's box, which starts 3px into the lane.
+    const float top  = view->rulerHeightForTesting() + 3.0f;
+    const float row1 = top + app::kTakeLaneHeaderHeight + 18.0f * 1.5f;
+    const float x    = view->gutterWidthForTesting() + 40.0f;
+
+    const juce::Point<float> press { x, row1 };
+    sendMouseDown(*view, dragEventAt(*view, press, press));
+    sendMouseUp(*view, dragEventAt(*view, press, press));
+    REQUIRE(chosenTake == 1);
+    REQUIRE(swipedTake == -1);
+
+    sendMouseDown(*view, dragEventAt(*view, press, press));
+    sendMouseDrag(*view, dragEventAt(*view, { x + 150.0f, row1 }, press));
+    sendMouseUp(*view, dragEventAt(*view, { x + 150.0f, row1 }, press));
+    REQUIRE(swipedTake == 1);
+    REQUIRE(from < to);
+    REQUIRE(moves == 0);
+
+    // The header still moves the clip.
+    const juce::Point<float> header { x, top + 4.0f };
+    sendMouseDown(*view, dragEventAt(*view, header, header));
+    sendMouseDrag(*view, dragEventAt(*view, { x + 150.0f, header.y }, header));
+    sendMouseUp(*view, dragEventAt(*view, { x + 150.0f, header.y }, header));
+    REQUIRE(moves == 1);
+}
+
+TEST_CASE("Razor areas: Ctrl+Shift-drags add them, a drag inside moves them, a click lets them go",
+          "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = viewWith(3); // each track's one clip covers beats 0-4
+    view->setZoom(1.0f);
+
+    model::RazorAreas latest;
+    int               changes = 0, moves = 0;
+    double            movedBeats  = 0.0;
+    int               movedTracks = 0;
+    view->onRazorAreasChanged  = [&](const model::RazorAreas& a) { latest = a; ++changes; };
+    view->onRazorMoveRequested = [&](double beats, int tracks) { movedBeats = beats; movedTracks = tracks; ++moves; };
+
+    const float lane = view->laneHeightForTesting();
+    const float top  = view->rulerHeightForTesting();
+    const auto  razor = juce::ModifierKeys(juce::ModifierKeys::shiftModifier | juce::ModifierKeys::commandModifier);
+
+    // Lanes 0 and 1, then a different stretch on lane 2.
+    const juce::Point<float> a { 300.0f, top + lane * 0.5f };
+    sendMouseDown(*view, dragEventAt(*view, a, a, razor));
+    sendMouseDrag(*view, dragEventAt(*view, { 400.0f, top + lane * 1.5f }, a, razor));
+    sendMouseUp(*view, dragEventAt(*view, { 400.0f, top + lane * 1.5f }, a, razor));
+    REQUIRE(latest.size() == 2);
+
+    const juce::Point<float> b { 500.0f, top + lane * 2.5f };
+    sendMouseDown(*view, dragEventAt(*view, b, b, razor));
+    sendMouseDrag(*view, dragEventAt(*view, { 650.0f, b.y }, b, razor));
+    sendMouseUp(*view, dragEventAt(*view, { 650.0f, b.y }, b, razor));
+    REQUIRE(latest.size() == 3);
+    REQUIRE(latest[2].startBeats > latest[0].endBeats); // its own stretch
+    REQUIRE(view->timeSelection().trackIds.empty());   // not a time selection
+
+    // A drag from inside one moves them all, a lane down.
+    const juce::Point<float> grab { 350.0f, top + lane * 0.5f };
+    sendMouseDown(*view, dragEventAt(*view, grab, grab));
+    sendMouseDrag(*view, dragEventAt(*view, { 450.0f, top + lane * 1.5f }, grab));
+    sendMouseUp(*view, dragEventAt(*view, { 450.0f, top + lane * 1.5f }, grab));
+    REQUIRE(moves == 1);
+    REQUIRE(movedBeats > 0.0);
+    REQUIRE(movedTracks == 1);
+    REQUIRE(latest.size() == 3); // moving leaves them for the owner to update
+
+    // A click elsewhere lets them go.
+    const juce::Point<float> away { 800.0f, top + lane * 0.5f };
+    sendMouseDown(*view, dragEventAt(*view, away, away));
+    sendMouseUp(*view, dragEventAt(*view, away, away));
+    REQUIRE(latest.empty());
+}
+
+TEST_CASE("A collapsed folder hides its tracks' lanes, and its triangle toggles it", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = std::make_unique<ArrangementView>();
+    view->setVisible(true);
+    view->setSize(900, 500);
+
+    auto song = songWithTracks(4);
+    model::folderedit::indent(song, 1);
+    model::folderedit::indent(song, 2);
+    song.tracks[0].folderCollapsed = true;
+    view->setSong(song);
+
+    const float top  = view->rulerHeightForTesting();
+    const float lane = view->laneHeightForTesting();
+
+    // Lanes: the folder, then track 3; its two tracks are out of sight.
+    REQUIRE(view->trackAtYForTesting(top + lane * 0.5f) == 0);
+    REQUIRE(view->trackAtYForTesting(top + lane * 1.5f) == 3);
+    REQUIRE(view->trackAtYForTesting(top + lane * 2.5f) == -1);
+    // Two lanes, and the empty one below them that files are dropped on to
+    // make a new track.
+    REQUIRE(view->getHeight() == (int) std::ceil(top + lane * 3.0f));
+
+    int toggled = -1;
+    view->onFolderToggled = [&](int track) { toggled = track; };
+    const juce::Point<float> triangle { 12.0f, top + lane * 0.5f };
+    sendMouseDown(*view, dragEventAt(*view, triangle, triangle));
+    sendMouseUp(*view, dragEventAt(*view, triangle, triangle));
+    REQUIRE(toggled == 0);
+
+    // Open, every lane is back.
+    song.tracks[0].folderCollapsed = false;
+    view->setSong(song);
+    REQUIRE(view->trackAtYForTesting(top + lane * 2.5f) == 2);
+}
+
+TEST_CASE("A file dragged over the timeline shows which track it will land on", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = viewWith(2);
+    auto& target = static_cast<juce::FileDragAndDropTarget&>(*view); // the overrides are private
+
+    const float top  = view->rulerHeightForTesting();
+    const float lane = view->laneHeightForTesting();
+    const int   x    = (int) view->gutterWidthForTesting() + 200;
+    // A drop only takes files that are there; what's in one doesn't matter here.
+    const juce::TemporaryFile take(".wav");
+    REQUIRE(take.getFile().replaceWithText("RIFF"));
+    const juce::StringArray files { take.getFile().getFullPathName() };
+
+    int landed = -2;
+    view->onFileDropped = [&](const juce::File&, double, int trackIndex) { landed = trackIndex; };
+
+    SECTION("over a track's lane: that track")
+    {
+        target.fileDragEnter(files, x, (int) (top + lane * 1.5f));
+        REQUIRE(view->dropTrackForTesting() == 1);
+        target.filesDropped(files, x, (int) (top + lane * 1.5f));
+        REQUIRE(landed == 1);
+    }
+
+    SECTION("in the empty lane below the tracks: a new track")
+    {
+        // There's always that lane to drop onto, however many tracks there are.
+        REQUIRE((float) view->getHeight() >= top + lane * 3.0f);
+
+        target.fileDragEnter(files, x, (int) (top + lane * 1.5f));
+        target.fileDragMove(files, x, (int) (top + lane * 2.5f));
+        REQUIRE(view->dropTrackForTesting() == -1);
+        target.filesDropped(files, x, (int) (top + lane * 2.5f));
+        REQUIRE(landed == -1);
+    }
+}
+
+TEST_CASE("The wheel zooms over the timeline and scrolls through the tracks over their headers", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    auto view = viewWith(3);
+
+    int   zooms = 0, trackScrolls = 0;
+    float anchor = -1.0f;
+    view->onZoomWheel         = [&](float, float x) { ++zooms; anchor = x; };
+    view->onScrollTracksWheel = [&](float) { ++trackScrolls; };
+
+    juce::MouseWheelDetails wheel;
+    wheel.deltaX = 0.0f;
+    wheel.deltaY = 0.25f;
+    wheel.isReversed = wheel.isSmooth = wheel.isInertial = false;
+
+    const auto event = [&](float x, juce::ModifierKeys mods)
+    {
+        const juce::Point<float> at { x, view->rulerHeightForTesting() + 10.0f };
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now    = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, at, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, view.get(), view.get(), now, at, now, 1, false);
+    };
+    const float timeline = view->gutterWidthForTesting() + 200.0f;
+    const float headers  = view->gutterWidthForTesting() * 0.5f;
+    auto& component = static_cast<juce::Component&>(*view);
+
+    component.mouseWheelMove(event(timeline, {}), wheel);
+    REQUIRE(zooms == 1);
+    REQUIRE(anchor == timeline);
+
+    component.mouseWheelMove(event(headers, {}), wheel); // the viewport's: through the tracks
+    component.mouseWheelMove(event(timeline, juce::ModifierKeys::shiftModifier), wheel); // along the timeline
+    REQUIRE(zooms == 1);
+
+    component.mouseWheelMove(event(timeline, juce::ModifierKeys::commandModifier), wheel);
+    REQUIRE(trackScrolls == 1);
+    REQUIRE(zooms == 1);
+
+    wheel.deltaY = 0.0f;
+    wheel.deltaX = 0.25f; // a sideways swipe
+    component.mouseWheelMove(event(timeline, {}), wheel);
+    REQUIRE(zooms == 1);
 }

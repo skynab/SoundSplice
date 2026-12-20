@@ -5,6 +5,8 @@
 #include <map>
 #include <memory>
 
+#include "engine/SequenceAudioFormat.h"
+
 namespace soundsplice
 {
 /**
@@ -34,7 +36,7 @@ class WaveformCache : private juce::ChangeListener
 public:
     WaveformCache()
     {
-        formats_.registerBasicFormats();
+        engine::sequencefile::registerFormats(formats_);
     }
 
     ~WaveformCache() override
@@ -73,6 +75,10 @@ public:
     /** The thumbnail for @p file, or nullptr if none has been made — which is
         the normal state for a file that has just been added, and for one that
         no longer exists on disk. */
+    /** Drops what's held for @p file: it has been written over, so the next
+        ensure reads it afresh. */
+    void forget(const juce::File& file) { thumbnails_.erase(file.getFullPathName()); }
+
     juce::AudioThumbnail* find(const juce::File& file) const
     {
         const auto it = thumbnails_.find(file.getFullPathName());

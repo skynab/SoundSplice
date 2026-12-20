@@ -1,8 +1,11 @@
+#include <engine/AudioFormats.h>
 #include <catch2/catch_test_macros.hpp>
 
 #include <engine/AudioExport.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 
 using namespace soundsplice::engine;
 
@@ -68,7 +71,7 @@ TEST_CASE ("Every export format writes a file a decoder can read back", "[engine
     // AudioFormatManager - which registers the platform's own codecs, so an
     // MP3 is decoded by CoreAudio here rather than by anything of ours.
     juce::AudioFormatManager manager;
-    manager.registerBasicFormats();
+    soundsplice::engine::audioformats::registerAll (manager); // Opus and WavPack are read back by ours
 
     const auto source = makeTestBuffer();
 
@@ -119,14 +122,15 @@ TEST_CASE ("Every export format writes a file a decoder can read back", "[engine
 
 TEST_CASE ("A lossless export comes back sample-accurate", "[engine][export]")
 {
-    // WAV, AIFF and FLAC must reproduce the mix within the quantisation of the
-    // depth they were asked for - that is the whole reason to choose one.
+    // WAV, AIFF, BW64, Wave64 and FLAC must reproduce the mix within the
+    // quantisation of the depth they were asked for - that is the whole
+    // reason to choose one. BW64 and Wave64 are read back by ours.
     juce::AudioFormatManager manager;
-    manager.registerBasicFormats();
+    soundsplice::engine::audioformats::registerAll (manager);
 
     const auto source = makeTestBuffer();
 
-    for (auto format : { ExportFormat::Wav, ExportFormat::Aiff, ExportFormat::Flac })
+    for (auto format : { ExportFormat::Wav, ExportFormat::Aiff, ExportFormat::Bw64, ExportFormat::Wave64, ExportFormat::Flac })
     {
         for (int bits : possibleBitDepths (format))
         {
@@ -238,7 +242,9 @@ TEST_CASE ("Every quality option the dialog can offer actually produces a file",
     for (auto format : allExportFormats())
     {
         const auto qualities = qualityOptionsFor (format);
-        CHECK (qualities.isEmpty() == usesBitDepth (format));
+        // A quality for every lossy format, and for WavPack its compression
+        // level (the audio is the same at each); none for the rest.
+        CHECK (qualities.isEmpty() == (usesBitDepth (format) && format != ExportFormat::WavPack));
 
         for (int i = 0; i < qualities.size(); ++i)
         {
@@ -285,21 +291,84 @@ TEST_CASE ("A failed export leaves no file behind", "[engine][export]")
     CHECK_FALSE (file.existsAsFile());
 }
 
-TEST_CASE ("Export formats have distinct extensions and names", "[engine][export]")
+TEST_CASE ("Export formats have distinct keys and names", "[engine][export]")
 {
-    juce::StringArray extensions, names;
+    // Distinct extensions too, but for BW64, whose files are .wav: a preset
+    // keeps the key, so BW64 doesn't come back as WAV, and a file named .wav
+    // is WAV.
+    juce::StringArray extensions, keys, names;
     for (auto format : allExportFormats())
     {
-        extensions.add (extensionFor (format));
+        if (format != ExportFormat::Bw64)
+            extensions.add (extensionFor (format));
+        keys.add (keyFor (format));
         names.add (displayNameFor (format));
+
+        CHECK (exportFormatForKey (keyFor (format)) == format);
     }
 
-    CHECK (extensions.size() == kNumExportFormats);
     extensions.removeDuplicates (true);
+    keys.removeDuplicates (true);
     names.removeDuplicates (true);
 
-    CHECK (extensions.size() == kNumExportFormats);
+    CHECK (extensions.size() == kNumExportFormats - 1);
+    CHECK (keys.size() == kNumExportFormats);
     CHECK (names.size() == kNumExportFormats);
+
+    CHECK (extensionFor (ExportFormat::Bw64) == "wav");
+    CHECK (exportFormatForFile (juce::File ("/a/mix.wav")) == ExportFormat::Wav);
+    CHECK (exportFormatForFile (juce::File ("/a/mix.WAV")) == ExportFormat::Wav);
+    CHECK (exportFormatForFile (juce::File ("/a/mix.bw64")) == ExportFormat::Bw64);
+    CHECK (exportFormatForFile (juce::File ("/a/mix.w64")) == ExportFormat::Wave64);
+    CHECK_FALSE (exportFormatForFile (juce::File ("/a/mix.txt")));
+    CHECK_FALSE (exportFormatForKey ("txt"));
+}
+
+TEST_CASE ("A BW64 export is BW64, keeps WAV's tags and reads back", "[engine][export]")
+{
+    auto options = optionsFor (ExportFormat::Bw64);
+    options.tags.title  = "Evening News";
+    options.tags.artist = "Desk 3";
+
+    const auto source = makeTestBuffer();
+    const auto file   = scratchFile (ExportFormat::Bw64);
+    REQUIRE (file.hasFileExtension ("wav"));
+    REQUIRE (writeAudioFile (file, source, options));
+
+    juce::MemoryBlock raw;
+    REQUIRE (file.loadFileAsData (raw));
+    const auto* bytes = static_cast<const char*> (raw.getData());
+    const auto  has   = [&] (const char* id)
+    {
+        const auto end = bytes + juce::jmin<size_t> (raw.getSize(), 4096); // in the header, before the samples
+        return std::search (bytes, end, id, id + 4) != end;
+    };
+    CHECK (std::memcmp (bytes, "BW64", 4) == 0);
+    CHECK (has ("ds64"));
+    CHECK (has ("bext"));
+    CHECK (has ("iXML"));
+
+    // JUCE's WAV reader turns it down; ours reads it, ahead of Core Audio
+    // on a Mac.
+    juce::AudioFormatManager manager;
+    soundsplice::engine::audioformats::registerAll (manager);
+    std::unique_ptr<juce::AudioFormatReader> reader (manager.createReaderFor (file));
+    REQUIRE (reader != nullptr);
+    CHECK (reader->getFormatName() == "BW64 file");
+    CHECK (reader->lengthInSamples == kNumSamples);
+    CHECK (reader->numChannels == 2);
+    reader.reset();
+
+    // A plain WAV is still JUCE's.
+    const auto wav = scratchFile (ExportFormat::Wav);
+    REQUIRE (writeAudioFile (wav, source, optionsFor (ExportFormat::Wav)));
+    reader.reset (manager.createReaderFor (wav));
+    REQUIRE (reader != nullptr);
+    CHECK (reader->getFormatName() == "WAV file");
+    reader.reset();
+
+    file.deleteFile();
+    wav.deleteFile();
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +404,7 @@ TEST_CASE ("The export dialog offers no combination that fails to write", "[gui]
         // A box with nothing to choose is disabled rather than empty, so it
         // reads as "not applicable" instead of "broken".
         CHECK (bitsBox->isEnabled() == usesBitDepth (format));
-        CHECK (qualityBox->isEnabled() == ! usesBitDepth (format));
+        CHECK (qualityBox->isEnabled() == (! usesBitDepth (format) || format == ExportFormat::WavPack));
         CHECK (rateBox->isEnabled());
 
         // Every selectable value in every box, not just the default: the
@@ -562,4 +631,35 @@ TEST_CASE ("Export contents modes say what they write", "[engine][export][stems]
         INFO (displayNameFor (contents));
         CHECK ((writesMasterMix (contents) || writesStems (contents)));
     }
+}
+
+#include <app/ImportRawDialog.h>
+
+TEST_CASE ("The raw import dialog reads back what it shows", "[gui][import]")
+{
+    juce::AlertWindow window ("Import Raw Data", {}, juce::MessageBoxIconType::NoIcon);
+    soundsplice::app::ImportRawDialog::buildControls (window);
+
+    // Audacity's defaults: 16-bit little-endian mono at 44.1kHz, nothing skipped.
+    auto format = soundsplice::app::ImportRawDialog::readFormat (window);
+    CHECK (format.encoding == RawEncoding::Signed16);
+    CHECK_FALSE (format.bigEndian);
+    CHECK (format.channels == 1);
+    CHECK ((int) format.sampleRate == 44100);
+    CHECK (format.headerBytes == 0);
+    CHECK (window.getComboBoxComponent ("encoding")->getNumItems() == kNumRawEncodings);
+
+    window.getComboBoxComponent ("encoding")->setSelectedItemIndex ((int) RawEncoding::ALaw, juce::dontSendNotification);
+    window.getComboBoxComponent ("order")->setSelectedItemIndex (1, juce::dontSendNotification);
+    window.getTextEditor ("channels")->setText ("2");
+    window.getTextEditor ("rate")->setText ("8000");
+    window.getTextEditor ("header")->setText ("44");
+
+    format = soundsplice::app::ImportRawDialog::readFormat (window);
+    CHECK (format.encoding == RawEncoding::ALaw);
+    CHECK (format.bigEndian);
+    CHECK (format.channels == 2);
+    CHECK ((int) format.sampleRate == 8000);
+    CHECK (format.headerBytes == 44);
+    CHECK (format.isValid());
 }

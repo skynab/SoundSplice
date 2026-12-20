@@ -1,6 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "engine/PluginModule.h"
 
@@ -33,6 +36,53 @@ public:
         // Pre-allocated so processBlock never has to grow it. Insert effects
         // get no MIDI, but processBlock requires a buffer regardless.
         midi_.ensureSize(256);
+
+        // Automatable parameters by the plugin's own id, which (unlike the
+        // index) is meant to survive a plugin update. Built here so the audio
+        // thread only ever searches it.
+        if (instance_ != nullptr)
+            for (int i = 0; i < instance_->getParameters().size(); ++i)
+                if (auto* param = instance_->getHostedParameter(i); param != nullptr && param->isAutomatable())
+                    params_.push_back({ param->getParameterID().toStdString(), param, param->getValue() });
+    }
+
+    /** One automatable parameter, as the automation pane lists it. */
+    struct ParameterInfo
+    {
+        std::string id;
+        std::string name;
+        std::string lowest, highest; // the plugin's own text at 0 and 1
+        float       value = 0.0f;    // now, 0..1
+    };
+
+    /** Message thread. Empty for a plugin that didn't load. */
+    std::vector<ParameterInfo> parameters() const
+    {
+        std::vector<ParameterInfo> infos;
+        for (const auto& entry : params_)
+            infos.push_back({ entry.id, entry.param->getName(64).toStdString(),
+                              entry.param->getText(0.0f, 32).toStdString(),
+                              entry.param->getText(1.0f, 32).toStdString(), entry.param->getValue() });
+        return infos;
+    }
+
+    /** Automation: a parameter's normalised 0..1 value, by the plugin's id.
+        Only passed on when it changes, since a plugin may do real work per
+        change and a held lane repeats itself every block. */
+    bool setParam(std::string_view id, float value) override
+    {
+        for (auto& entry : params_)
+            if (entry.id == id)
+            {
+                value = juce::jlimit(0.0f, 1.0f, value);
+                if (value != entry.lastSet)
+                {
+                    entry.lastSet = value;
+                    entry.param->setValue(value);
+                }
+                return true;
+            }
+        return false;
     }
 
     ~PluginNode() override
@@ -41,7 +91,7 @@ public:
             instance_->releaseResources();
     }
 
-    EffectNodeKind kind() const noexcept override { return EffectNodeKind::Plugin; }
+    EffectKind kind() const noexcept override { return EffectKind::Plugin; }
 
     void prepare(double sampleRate, int blockSize) override
     {
@@ -59,6 +109,16 @@ public:
     {
         if (instance_ == nullptr || ! prepared_ || bypassed_)
             return;
+
+        // A mix wider than stereo: the plugin, asked for stereo, is given
+        // the first two channels - the front pair - as REAPER's default pin
+        // mapping gives a stereo plugin on a multichannel track.
+        if (buffer.getNumChannels() > 2)
+        {
+            juce::AudioBuffer<float> front(buffer.getArrayOfWritePointers(), 2, buffer.getNumSamples());
+            process(front);
+            return;
+        }
 
         midi_.clear();
 
@@ -86,6 +146,13 @@ public:
     }
 
     void setEnabled(bool enabled) override { bypassed_ = ! enabled; }
+
+    /** What the plugin reports, while it's running; bypassed or missing it
+        processes nothing, so it delays nothing. */
+    int latencySamples() const noexcept override
+    {
+        return instance_ != nullptr && prepared_ && ! bypassed_ ? juce::jmax(0, instance_->getLatencySamples()) : 0;
+    }
     void setBypassed(bool shouldBypass) noexcept { bypassed_ = shouldBypass; }
 
     /** The plugin's own opaque state, for saving into the document. Message
@@ -118,7 +185,15 @@ public:
     juce::AudioPluginInstance* instance() const noexcept { return instance_.get(); }
 
 private:
+    struct Param
+    {
+        std::string                    id;
+        juce::AudioProcessorParameter* param   = nullptr;
+        float                          lastSet = -1.0f;
+    };
+
     std::unique_ptr<juce::AudioPluginInstance> instance_;
+    std::vector<Param>                         params_;
     juce::MidiBuffer                           midi_;
     juce::AudioBuffer<float>                   scratch_;
     bool                                       prepared_ = false;

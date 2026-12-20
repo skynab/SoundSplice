@@ -60,6 +60,7 @@ public:
         samplesPerBin_ = std::max(1, samplesPerBin);
 
         bins_.resize(channels.size());
+        squares_.resize(channels.size());
         for (size_t ch = 0; ch < channels.size(); ++ch)
         {
             const auto& samples = channels[ch];
@@ -67,6 +68,7 @@ public:
 
             const int binCount = ((int) samples.size() + samplesPerBin_ - 1) / samplesPerBin_;
             bins_[ch].resize((size_t) std::max(0, binCount));
+            squares_[ch].resize((size_t) std::max(0, binCount));
 
             for (int b = 0; b < binCount; ++b)
             {
@@ -75,19 +77,110 @@ public:
 
                 float lowest  = samples[(size_t) from];
                 float highest = samples[(size_t) from];
-                for (int i = from + 1; i < to; ++i)
+                float squares = 0.0f;
+                for (int i = from; i < to; ++i)
                 {
-                    lowest  = std::min(lowest, samples[(size_t) i]);
-                    highest = std::max(highest, samples[(size_t) i]);
+                    const float s = samples[(size_t) i];
+                    lowest   = std::min(lowest, s);
+                    highest  = std::max(highest, s);
+                    squares += s * s;
                 }
-                bins_[ch][(size_t) b] = { lowest, highest };
+                bins_[ch][(size_t) b]    = { lowest, highest };
+                squares_[ch][(size_t) b] = squares;
             }
         }
+    }
+
+    /** Adds @p chunk (per channel, the samples that follow what's already
+        summarised) to the end, exactly as if it had been part of one build.
+        A long clip is summarised a chunk at a time this way, so drawing it
+        never needs the whole recording in memory. A chunk needn't end on a
+        bin boundary: the next one fills out the last bin first. */
+    void append(const std::vector<std::vector<float>>& chunk)
+    {
+        if (chunk.empty() || chunk[0].empty())
+            return;
+
+        if (bins_.empty())
+        {
+            bins_.resize(chunk.size());
+            squares_.resize(chunk.size());
+        }
+
+        const int filled      = totalSamples_ % samplesPerBin_; // already in the last, partial bin
+        const int chunkLength = (int) chunk[0].size();
+
+        for (size_t ch = 0; ch < bins_.size(); ++ch)
+        {
+            const auto& samples = chunk[std::min(ch, chunk.size() - 1)];
+            const int   length  = std::min(chunkLength, (int) samples.size());
+            auto&       bins    = bins_[ch];
+            auto&       squares = squares_[ch];
+
+            int i = 0;
+            if (filled > 0 && ! bins.empty())
+            {
+                auto& last = bins.back();
+                for (; i < std::min(length, samplesPerBin_ - filled); ++i)
+                {
+                    const float s = samples[(size_t) i];
+                    last.minimum     = std::min(last.minimum, s);
+                    last.maximum     = std::max(last.maximum, s);
+                    squares.back() += s * s;
+                }
+            }
+
+            while (i < length)
+            {
+                const int to = std::min(length, i + samplesPerBin_);
+
+                PeakBin bin { samples[(size_t) i], samples[(size_t) i] };
+                float   sum = 0.0f;
+                for (int j = i; j < to; ++j)
+                {
+                    const float s = samples[(size_t) j];
+                    bin.minimum = std::min(bin.minimum, s);
+                    bin.maximum = std::max(bin.maximum, s);
+                    sum        += s * s;
+                }
+                bins.push_back(bin);
+                squares.push_back(sum);
+                i = to;
+            }
+        }
+
+        totalSamples_ += chunkLength;
+    }
+
+    /** Empties the summary to @p channels channels of @p samplesPerBin
+        samples a bin, for appendBin to add to as audio arrives - a take
+        being recorded, summed up on the audio thread. */
+    void start(int channels, int samplesPerBin)
+    {
+        clear();
+        samplesPerBin_ = std::max(1, samplesPerBin);
+        bins_.resize((size_t) std::max(1, channels));
+        squares_.resize(bins_.size());
+    }
+
+    /** Adds one whole bin at the end: for each channel, @p bins[ch] its
+        lowest and highest sample and @p squares[ch] the sum of their
+        squares. For a summary from start(), which always ends on a bin
+        boundary. */
+    void appendBin(const PeakBin* bins, const float* squares)
+    {
+        for (size_t ch = 0; ch < bins_.size(); ++ch)
+        {
+            bins_[ch].push_back(bins[ch]);
+            squares_[ch].push_back(squares[ch]);
+        }
+        totalSamples_ += samplesPerBin_;
     }
 
     void clear()
     {
         bins_.clear();
+        squares_.clear();
         totalSamples_  = 0;
         samplesPerBin_ = kDefaultSamplesPerBin;
     }
@@ -130,6 +223,32 @@ public:
         return result;
     }
 
+    /** The root-mean-square level over [fromSample, toSample) of @p channel,
+        from the same bins range() reads: how loud a passage sounds, where the
+        peaks only show its loudest instant. A partly filled last bin counts
+        only the samples it holds. */
+    float rms(int channel, int fromSample, int toSample) const
+    {
+        if (channel < 0 || channel >= (int) squares_.size() || squares_[(size_t) channel].empty())
+            return 0.0f;
+
+        const auto& squares  = squares_[(size_t) channel];
+        const int   binCount = (int) squares.size();
+
+        const int first = std::clamp(fromSample / samplesPerBin_, 0, binCount - 1);
+        const int last  = std::clamp((toSample - 1) / samplesPerBin_, first, binCount - 1);
+
+        double sum   = 0.0;
+        long   count = 0;
+        for (int b = first; b <= last; ++b)
+        {
+            sum   += squares[(size_t) b];
+            count += std::max(0, std::min(samplesPerBin_, totalSamples_ - b * samplesPerBin_));
+        }
+
+        return count > 0 ? (float) std::sqrt(sum / (double) count) : 0.0f;
+    }
+
     /** The loudest excursion anywhere in the file — what a "this will clip at
         the current gain" warning is judged against. */
     float overallMagnitude() const
@@ -143,6 +262,7 @@ public:
 
 private:
     std::vector<std::vector<PeakBin>> bins_;
+    std::vector<std::vector<float>>   squares_; // sum of squared samples per bin, for rms()
     int                               totalSamples_  = 0;
     int                               samplesPerBin_ = kDefaultSamplesPerBin;
 };

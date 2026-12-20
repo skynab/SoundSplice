@@ -1,53 +1,303 @@
 name: CI
 
+# Builds, tests and packages SoundSplice on Windows, Linux and macOS.
+#
+#   - Every push to dev/main and every pull request: build + test, and upload
+#     each platform's package as a workflow artifact (Actions run > Artifacts).
+#   - A pushed tag named v* (e.g. v0.1.0): the same, then a GitHub Release is
+#     created for the tag with all three packages and their checksums. The tag
+#     must match project(VERSION) in CMakeLists.txt, which is what the app shows.
+#   - Run workflow (workflow_dispatch): a manual build of any branch.
+
 on:
   push:
-    branches: [ main, "phase-*" ]
+    branches: [ dev, main ]
+    tags: [ "v*" ]
+    # Path filters are not applied to tag pushes, so a release always builds.
+    paths-ignore: [ "docs/**", "**.md", "LICENSE", ".github/dependabot.yml" ]
   pull_request:
+    paths-ignore: [ "docs/**", "**.md", "LICENSE", ".github/dependabot.yml" ]
   workflow_dispatch:
+
+# A newer push to the same branch or PR supersedes a build still running.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
 
 jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS,   os: macos-latest }
-          - { name: Windows, os: windows-latest }
-          - { name: Linux,   os: ubuntu-latest }
+          - { name: Windows, os: windows-latest, platform: windows-x64 }
+          # The oldest supported Ubuntu, so the binary runs on any distro with
+          # glibc 2.35 or later rather than only the newest.
+          - { name: Linux,   os: ubuntu-22.04,   platform: linux-x64 }
+          - { name: macOS,   os: macos-latest,   platform: macos-arm64 }
 
     env:
       CPM_SOURCE_CACHE: ${{ github.workspace }}/.cpm-cache
+      # Build for macOS 12 and later rather than only the runner's own version.
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      # What ccache needs to cache compiles that use a precompiled header
+      # (see cmake/pch.cmake): it can't see inside one, so it's told not to
+      # worry about macros or timestamps the header might change.
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+
+    defaults:
+      run:
+        shell: bash
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      # Tag builds are named after the tag; everything else after the commit.
+      # Checked first so a mistagged release fails in seconds, not after a build.
+      - name: Package name
+        id: meta
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="$GITHUB_REF_NAME"
+            project_version=$(sed -nE 's/^[[:space:]]*VERSION[[:space:]]+([0-9.]+).*/\1/p' CMakeLists.txt | head -n1)
+            if [[ "$version" != "v$project_version" && "$version" != "v$project_version-"* ]]; then
+              echo "::error::Tag $version does not match project(VERSION $project_version) in CMakeLists.txt"
+              exit 1
+            fi
+          else
+            version="dev-${GITHUB_SHA::7}"
+          fi
+          echo "package=SoundSplice-${version}-${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            g++-12 ninja-build \
             libasound2-dev libjack-jackd2-dev ladspa-sdk \
             libfreetype-dev libfontconfig1-dev \
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
             libxinerama-dev libxrandr-dev libxrender-dev \
-            libglu1-mesa-dev mesa-common-dev
+            libglu1-mesa-dev mesa-common-dev \
+            xvfb
+          # 22.04's default GCC 11 has gaps in C++20; 12 is the newest it ships.
+          echo "CC=gcc-12" >> "$GITHUB_ENV"
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
 
-      # Cache the CPM-downloaded sources (JUCE, Catch2) between runs.
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        run: |
+          command -v ninja || choco install ninja -y --no-progress
+          # The runner also has MinGW's gcc on PATH; make sure CMake takes MSVC.
+          echo "CC=cl" >> "$GITHUB_ENV"
+          echo "CXX=cl" >> "$GITHUB_ENV"
+
+      # Ninja needs cl.exe on PATH, which the Visual Studio generator found itself.
+      # Runs Visual Studio's own vcvars64.bat and carries over what it changed
+      # (PATH, INCLUDE, LIB, ...) - ilammy/msvc-dev-cmd did this, but is
+      # unmaintained and still on the deprecated Node 20 runtime.
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+            -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath
+          if (-not $vs) { throw "No Visual Studio with the x64 C++ tools found" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$' -and $before[$matches[1]] -ne $matches[2]) {
+              "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed" }
+
+      # The CPM-downloaded sources (JUCE, Catch2, whisper.cpp, codecs, ...).
       - name: Cache CPM sources
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.CPM_SOURCE_CACHE }}
-          key: cpm-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/get_cpm.cmake') }}
+          key: cpm-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}
           restore-keys: cpm-${{ runner.os }}-
 
+      # Compiled objects, so a push rebuilds only what it changed rather than
+      # all of JUCE and whisper.cpp. PR builds start from dev's cache.
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2.26
+        with:
+          key: ${{ matrix.platform }}
+          max-size: 1G
+
+      # Ninja on every platform: it schedules every file of every target across
+      # the cores, where the Visual Studio generator parallelises only within
+      # targets that ask for /MP (JUCE's do; the tests and libraries don't).
+      # Link-time optimisation only for release tags: it makes the app's link
+      # take minutes and can't be cached, and a dev build doesn't need it.
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSOUNDSPLICE_LTO=${{ startsWith(github.ref, 'refs/tags/') && 'ON' || 'OFF' }} \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
+      # The log is kept so a failure's errors can be found among the warnings.
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --parallel 2>&1 | tee build.log
 
+      # A failed compile's errors sit somewhere in thousands of lines of
+      # warnings. Raise the first of them as annotations, which the run's
+      # summary page shows (and the API returns, unlike the log).
+      - name: Report build errors
+        if: failure()
+        run: |
+          grep -E "FAILED:|[: ]error( [A-Z]+[0-9]+)?:|fatal error|undefined reference|ld: |LNK[0-9]+" build.log \
+            | grep -v "warning" | head -n 40 > errors.txt || true
+          head -n 10 errors.txt | while IFS= read -r line; do
+            line=${line//'%'/'%25'}
+            echo "::error::${line:0:900}"
+          done
+          echo "---- first errors ----"
+          cat errors.txt
+
+      # The GUI tests create components, which on Linux needs an X display.
+      # The log is kept, like the build's, for the step below.
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a ctest --test-dir build --output-on-failure 2>&1 | tee test.log
+          else
+            ctest --test-dir build --output-on-failure 2>&1 | tee test.log
+          fi
+
+      # Each failed check - Catch2's "FAILED:" with the expression and its
+      # expansion, or a crash - as an annotation, so the run's summary page
+      # says why a test failed and not only which.
+      - name: Report test failures
+        if: failure() && hashFiles('test.log') != ''
+        run: |
+          awk '
+            { gsub(/%/, "%25") }
+            /FAILED:|due to a fatal error condition|due to unexpected exception|\*\*\*Exception|SIGSEGV|SIGABRT|Subprocess aborted/ {
+              if (block != "") print block
+              block = $0; left = 8; next
+            }
+            left > 0 { block = block "%0A" $0; left--; if (left == 0) { print block; block = "" } }
+            END { if (block != "") print block }
+          ' test.log | head -n 10 | while IFS= read -r block; do
+            echo "::error::${block:0:3000}"
+          done
+          grep -A2 "tests failed out of" test.log || true
+
+      # The WiX Toolset v3 for the Windows installer (cmake/Packaging.cmake).
+      # Used from the runner image when it has one; otherwise the official
+      # binaries zip, which needs no install.
+      - name: Install WiX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command candle.exe -ErrorAction SilentlyContinue) { exit 0 }
+          if ($env:WIX -and (Test-Path "$env:WIX\bin\candle.exe")) {
+            "$env:WIX\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            exit 0
+          }
+          $dir = Join-Path $env:RUNNER_TEMP "wix"
+          Invoke-WebRequest "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile "$dir.zip"
+          Expand-Archive "$dir.zip" -DestinationPath $dir
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Package
+        run: |
+          pkg="${{ steps.meta.outputs.package }}"
+          app=build/src/app/SoundSplice_artefacts/Release
+          cli=build/tools/cli/soundsplice_cli_artefacts/Release
+          mkdir -p dist "stage/$pkg"
+          cp LICENSE README.md "stage/$pkg/"
+
+          case "$RUNNER_OS" in
+            Windows)
+              # ONNX Runtime, for stem separation, and its notices (cmake/onnxruntime.cmake).
+              cp "$app/SoundSplice.exe" "$app"/onnxruntime* "$cli/soundsplice-cli.exe" "stage/$pkg/"
+              (cd stage && 7z a -tzip "../dist/$pkg.zip" "$pkg")
+              # The installer: the MSI, then the .exe around it that is
+              # shipped (scripts/build-msi-bundle.ps1).
+              cpack --config build/CPackConfig.cmake -B build
+              pwsh -NoProfile -File scripts/build-msi-bundle.ps1 -BuildDir build
+              cp build/SoundSplice-*-win64.exe "dist/$pkg-setup.exe"
+              ;;
+            Linux)
+              cp "$app/SoundSplice" "$app/libonnxruntime.so" "$app"/onnxruntime-*.txt "$cli/soundsplice-cli" "stage/$pkg/"
+              strip --strip-unneeded "stage/$pkg/SoundSplice" "stage/$pkg/soundsplice-cli"
+              tar -C stage -czf "dist/$pkg.tar.gz" "$pkg"
+              ;;
+            macOS)
+              cp -R "$app/SoundSplice.app" "$cli/soundsplice-cli" "stage/$pkg/"
+              # Apple Silicon refuses to run unsigned code; an ad-hoc signature
+              # is enough to launch (after right-click > Open, as it isn't
+              # notarized). --deep signs ONNX Runtime in Frameworks too.
+              codesign --force --deep --sign - "stage/$pkg/SoundSplice.app"
+              codesign --force --sign - "stage/$pkg/soundsplice-cli"
+              ln -s /Applications "stage/$pkg/Applications"
+              # hdiutil intermittently fails with "Resource busy" on hosted runners.
+              for attempt in 1 2 3 4 5; do
+                hdiutil create -volname SoundSplice -srcfolder "stage/$pkg" \
+                  -fs HFS+ -format UDZO -ov "dist/$pkg.dmg" && break
+                [[ $attempt == 5 ]] && exit 1
+                sleep 10
+              done
+              ;;
+          esac
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.package }}
+          path: dist/*
+          if-no-files-found: error
+          # Tag builds are kept on the Release itself; dev builds pile up fast.
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 90 || 14 }}
+
+  release:
+    name: Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      # A re-run of a tag's workflow replaces the assets on the existing release.
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "SoundSplice $GITHUB_REF_NAME" \
+              --generate-notes \
+              $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
+          fi

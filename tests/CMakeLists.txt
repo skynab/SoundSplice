@@ -1,25 +1,58 @@
 # Unit tests. The real-time primitives have no JUCE dependency, so this target
-# builds and runs fast — configure with -DSOUNDSPLICE_BUILD_APP=OFF for a quick
+# builds and runs fast â€” configure with -DSOUNDSPLICE_BUILD_APP=OFF for a quick
 # test-only loop that doesn't pull JUCE.
 add_executable(soundsplice_tests
   rt/SpscRingBufferTests.cpp
   engine/TempoMapTests.cpp
   engine/TransportTests.cpp
   engine/InterpolationTests.cpp
-  engine/MidiNoteTests.cpp
+  engine/ClipFadeTests.cpp
+  engine/ClipChannelsTests.cpp
+  engine/ClipEnvelopeTests.cpp
   engine/SequencerMathTests.cpp
   engine/MetronomeMathTests.cpp
-  engine/MidiCaptureTests.cpp
-  engine/MidiRecorderTests.cpp
-  engine/NoteOpsTests.cpp
+  engine/RawPcmTests.cpp
+  engine/PcmContainersTests.cpp
+  engine/ChannelLayoutTagsTests.cpp
+  engine/AdmTests.cpp
+  engine/Mp4TagsTests.cpp
+  engine/VarispeedTests.cpp
+  engine/ResampleTests.cpp
+  engine/StemSplitTests.cpp
+  engine/LoudnessTests.cpp
+  engine/DcBlockerTests.cpp
+  engine/ToneDspTests.cpp
+  engine/GeneratorsTests.cpp
+  engine/AmplitudeAnalysisTests.cpp
+  engine/RepairTests.cpp
+  engine/DynamicsDspTests.cpp
+  engine/PaulstretchTests.cpp
+  engine/SpectrogramTests.cpp
+  engine/SpectralEditTests.cpp
+  engine/ClipSpectralEditsTests.cpp
+  engine/ParametricEqTests.cpp
+  engine/DynamicsProcessorTests.cpp
+  engine/ThirdOctaveEqTests.cpp
+  engine/MatchEqTests.cpp
+  engine/ConvolverTests.cpp
+  engine/PluckAndRoomToneTests.cpp
+  engine/OnsetDetectionTests.cpp
+  engine/CenterChannelTests.cpp
+  engine/VocoderTests.cpp
+  engine/StereoScopeTests.cpp
+  engine/AdaptiveNoiseReductionTests.cpp
+  engine/HqStretchTests.cpp
+  engine/PitchDetectionTests.cpp
+  engine/DereverbTests.cpp
   engine/OscillatorTests.cpp
   engine/AutomationCurveTests.cpp
-  engine/SessionMathTests.cpp
   engine/WaveshaperTests.cpp
   engine/PedalDspTests.cpp
   engine/MasteringDspTests.cpp
   engine/NoiseReductionTests.cpp
   engine/AudioEditsTests.cpp
+  engine/SampleSequenceTests.cpp
+  engine/SilenceDetectionTests.cpp
   engine/TimeStretchTests.cpp
   engine/SpectrumTests.cpp
   engine/CabinetIrTests.cpp
@@ -29,34 +62,83 @@ add_executable(soundsplice_tests
   engine/OversamplerTests.cpp
   engine/StateVariableFilterTests.cpp
   engine/ShelfPeakFilterTests.cpp
-  engine/EqCurveTests.cpp
   engine/ReverbTests.cpp
+  engine/MixRoutingTests.cpp
+  engine/DiagnosticsTests.cpp
+  engine/TempoDetectTests.cpp
   model/HistoryTests.cpp
   model/SongTests.cpp
   model/SerializationTests.cpp
+  model/TakesTests.cpp
+  model/StemsTests.cpp
+  model/RazorEditsTests.cpp
+  model/TrackGroupsTests.cpp
+  model/FoldersTests.cpp
+  model/RoutingTests.cpp
+  model/TempoChangesTests.cpp
+  model/WarpTests.cpp
+  model/FavoritesTests.cpp
+  model/TemplatesTests.cpp
+  engine/CdImageTests.cpp
+  engine/DeliverySpecTests.cpp
+  model/SongDiffTests.cpp
+  model/TextEditTests.cpp
+  model/TranscriptExportTests.cpp
+  engine/ReferenceABTests.cpp
+  model/EssentialSoundTests.cpp
+  model/EffectParamsTests.cpp
+  model/EffectPresetsTests.cpp
+  model/TimebaseTests.cpp
+  model/MarkersTests.cpp
+  model/MarkerEditsTests.cpp
+  model/TimeSelectionTests.cpp
+  model/ArrangementEditsTests.cpp
+  model/TrackChannelsTests.cpp
+  model/TrackResampleTests.cpp
+  model/ClipEnvelopeSaveTests.cpp
   model/MasteringPresetsTests.cpp
   model/AutomationLaneTests.cpp
   app/TimelineGeometryTests.cpp
-  app/PianoRollGeometryTests.cpp
+  app/ClipPreviewTests.cpp
   app/DockLayoutTreeTests.cpp
   app/WorkspaceLayoutsTests.cpp
-  app/ClipPreviewTests.cpp
   app/AudioSelectionTests.cpp
   app/WaveformPeaksTests.cpp
+  app/SampleDetailTests.cpp
+  app/EnvelopeGeometryTests.cpp
+  app/SampleDrawTests.cpp
+  app/WaveformScaleTests.cpp
   app/RenderProgressTests.cpp
-  app/ScrollFollowTests.cpp
   app/TrackSelectionTests.cpp
-  app/RecordSourceChoiceTests.cpp
+  app/RecordingPlanTests.cpp
   app/AutomationGeometryTests.cpp
+  app/AutomationLanesTests.cpp
+  app/AutomationRecorderTests.cpp
+  app/ExportPlanTests.cpp
   app/DragCommitTests.cpp
-  app/ClipWindowTests.cpp)
+  app/ClipWindowTests.cpp
+  app/ClipTimeMappingTests.cpp
+  app/TimelineZoomTests.cpp
+  app/AutosaveTests.cpp
+  app/TimeFormatTests.cpp
+  app/SnapTargetsTests.cpp
+  app/OpenFilesTests.cpp
+  app/TakeLanesTests.cpp
+  app/LoudnessMatchTests.cpp)
 
 target_link_libraries(soundsplice_tests
   PRIVATE
     soundsplice::rt
+    soundsplice::model
     Catch2::Catch2WithMain)
 
 target_compile_features(soundsplice_tests PRIVATE cxx_std_20)
+
+# See cmake/pch.cmake.
+soundsplice_precompile(soundsplice_tests
+  <catch2/catch_test_macros.hpp>
+  <catch2/catch_approx.hpp>
+  <catch2/matchers/catch_matchers_floating_point.hpp>)
 
 # Register each Catch2 TEST_CASE with CTest.
 list(APPEND CMAKE_MODULE_PATH "${Catch2_SOURCE_DIR}/extras")
@@ -64,7 +146,7 @@ include(Catch)
 catch_discover_tests(soundsplice_tests)
 
 # GUI smoke tests. Separate from soundsplice_tests because these link JUCE's GUI
-# module and construct real Components — the headless suite deliberately does
+# module and construct real Components â€” the headless suite deliberately does
 # not, so nothing in it can see a Component at all. That gap is how a pedal
 # shipped whose controls were laid out and shown while never being parented,
 # passing every check. These cover the things that go wrong on the way to the
@@ -74,17 +156,64 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/ArrangementViewTests.cpp
     gui/AudioExportTests.cpp
   gui/AudioEditorPaneTests.cpp
+    gui/DesignSnapshots.cpp
+    gui/XErrorHandling.cpp
   gui/AudioFileTypesTests.cpp
     gui/IconsTests.cpp
-    gui/PianoRollTests.cpp
     gui/AutomationPaneTests.cpp
+    gui/RetroRecorderTests.cpp
     gui/ShortcutsTests.cpp
+    gui/CommandTableTests.cpp
     gui/WaveformCacheTests.cpp
     gui/RowWrapLayoutTests.cpp
     gui/StemNamingTests.cpp
+    gui/ProjectMediaTests.cpp
+    gui/SequenceAudioFormatTests.cpp
+    gui/ClipStreamTests.cpp
+    gui/ClipEnvelopePlaybackTests.cpp
     gui/PaneLayoutTests.cpp
     gui/PaneWiringTests.cpp
-    ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp)
+    gui/AudioFormatsTests.cpp
+    gui/SpeakerLayoutTests.cpp
+    gui/MultichannelMixTests.cpp
+    gui/MasterLoudnessTests.cpp
+    gui/SpectrogramImageTests.cpp
+    gui/SpectrogramCacheTests.cpp
+    gui/SpectralRenderTests.cpp
+    gui/ParametricEqViewTests.cpp
+    gui/TransferCurveViewTests.cpp
+    gui/UtilityEffectsTests.cpp
+    gui/PluginManagerTests.cpp
+    gui/BusRoutingTests.cpp
+    gui/BatchProcessTests.cpp
+    gui/FileGridTests.cpp
+    gui/CommandPaletteTests.cpp
+    gui/ShortcutSetsTests.cpp
+    gui/MacrosTests.cpp
+    gui/ScriptingTests.cpp
+    gui/OfflineRenderTests.cpp
+    gui/PreferencesDialogTests.cpp
+    gui/ThemeTests.cpp
+    gui/ScreensetsTests.cpp
+    gui/ExportLoudnessTests.cpp
+    gui/ExportTagsTests.cpp
+    gui/RenderReportTests.cpp
+    gui/RenderQueueTests.cpp
+    gui/DeliveryPaneTests.cpp
+    gui/HistoryPaneTests.cpp
+    gui/SpeechEnhanceTests.cpp
+    gui/TranscriberTests.cpp
+    gui/StemSeparatorTests.cpp
+    gui/TranscriptPaneTests.cpp
+    gui/PreviewStripTests.cpp
+    gui/FormDialogTests.cpp
+    gui/RenderChecksTests.cpp
+    gui/MediaFoundationTests.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/StemSeparator.cpp)
 
   target_include_directories(soundsplice_gui_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 
@@ -103,7 +232,14 @@ if (SOUNDSPLICE_BUILD_APP)
   target_link_libraries(soundsplice_gui_tests
     PRIVATE
       soundsplice::rt
+      soundsplice::model
       lame::mp3
+      opusfile::opusfile
+      WavPack::WavPack
+      lua::lua
+      rnnoise::rnnoise
+      whisper
+      soundsplice_onnxruntime
       juce::juce_audio_utils
       Catch2::Catch2WithMain
       juce::juce_recommended_config_flags
@@ -111,5 +247,75 @@ if (SOUNDSPLICE_BUILD_APP)
       soundsplice_no_float_equal_warning)
 
   target_compile_features(soundsplice_gui_tests PRIVATE cxx_std_20)
+
+  soundsplice_precompile(soundsplice_gui_tests
+    <juce_audio_utils/juce_audio_utils.h>
+    <catch2/catch_test_macros.hpp>
+    <catch2/catch_approx.hpp>
+    <catch2/matchers/catch_matchers_floating_point.hpp>)
+  soundsplice_bundle_onnxruntime(soundsplice_gui_tests)
   catch_discover_tests(soundsplice_gui_tests)
+
+  # The whole app, headless: a MainComponent built from the app's own sources
+  # (SOUNDSPLICE_APP_SOURCES, set by src/app) and driven through its actions,
+  # with its settings, autosave and audio folders in a temporary folder. For
+  # what only shows in how the panes, the document and the engine work
+  # together - which view plays what, what an edit touches, what Save writes.
+  add_executable(soundsplice_app_tests
+    app_integration/AppFixture.cpp
+    app_integration/WaveformWorkflowTests.cpp
+    app_integration/ProjectSaveTests.cpp
+    app_integration/TranscriptExportTests.cpp
+    app_integration/StemSeparationTests.cpp
+    app_integration/MultichannelFileTests.cpp
+    app_integration/MultichannelMixTests.cpp
+    ${SOUNDSPLICE_APP_SOURCES})
+  if (APPLE)
+    target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)
+    target_link_libraries(soundsplice_app_tests PRIVATE "-framework AVFoundation" "-framework AppKit")
+  else()
+    target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_generic.cpp)
+  endif()
+
+  target_include_directories(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/app)
+
+  # As the app's (src/app/CMakeLists.txt), so it is the same app.
+  target_compile_definitions(soundsplice_app_tests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_PLUGINHOST_LV2=1
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_USE_CAMERA=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_APPLICATION_NAME_STRING="SoundSplice"
+    JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
+
+  target_link_libraries(soundsplice_app_tests
+    PRIVATE
+      soundsplice::rt
+      soundsplice::model
+      lame::mp3
+      opusfile::opusfile
+      WavPack::WavPack
+      lua::lua
+      rnnoise::rnnoise
+      whisper
+      soundsplice_onnxruntime
+      juce::juce_audio_utils
+      juce::juce_video
+      Catch2::Catch2WithMain
+      juce::juce_recommended_config_flags
+      juce::juce_recommended_warning_flags
+      soundsplice_no_float_equal_warning)
+
+  target_compile_features(soundsplice_app_tests PRIVATE cxx_std_20)
+
+  soundsplice_precompile(soundsplice_app_tests
+    <juce_audio_utils/juce_audio_utils.h>
+    <juce_video/juce_video.h>
+    <catch2/catch_test_macros.hpp>)
+  soundsplice_bundle_onnxruntime(soundsplice_app_tests)
+  catch_discover_tests(soundsplice_app_tests)
 endif()

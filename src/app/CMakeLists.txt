@@ -16,14 +16,50 @@ juce_add_gui_app(SoundSplice
   COMPANY_NAME "Anthony Lazzaro"
   BUNDLE_ID    "com.anthonylazzaro.soundsplice"
   VERSION      "${PROJECT_VERSION}"
+  # The application mark: the .exe's icon on Windows, so the shortcuts the
+  # installer makes (cmake/Packaging.cmake) show it too, and the .app's.
+  ICON_BIG     "${PROJECT_SOURCE_DIR}/resources/branding/SoundSplice-logo-512.png"
   MICROPHONE_PERMISSION_ENABLED TRUE
   MICROPHONE_PERMISSION_TEXT    "SoundSplice needs the microphone to record audio tracks.")
 
+# MainComponent is one class split across several files by area, rather than one
+# file of several thousand lines. MainComponentInternal.h holds what they share.
+# Everything but the entry point, as one list: the app tests
+# (tests/app_integration) build the same MainComponent the app does.
+set(SOUNDSPLICE_APP_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/DarkTitleBar.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Analyze.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_AudioEdit.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_AutomationWrite.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Commands.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Effects.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Finishing.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Generate.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Keyboard.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_ImportExport.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Layout.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Shell.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Stems.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Loudness.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Markers.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Project.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Recording.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Repair.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_TimeSelection.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Tracks.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Transport.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_WaveformFiles.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/StemSeparator.cpp
+  CACHE INTERNAL "MainComponent and what it needs, without Main.cpp")
+
 target_sources(SoundSplice PRIVATE
   Main.cpp
-  MainComponent.cpp
-  ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
-  ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp)
+  ${SOUNDSPLICE_APP_SOURCES})
 
 # Microphone permission is a per-platform question with only one real answer
 # today (see app/MicrophonePermission.h): macOS gates it and can prompt for it,
@@ -44,8 +80,10 @@ endif()
 target_compile_definitions(SoundSplice PRIVATE
   JUCE_PLUGINHOST_VST3=1
   JUCE_PLUGINHOST_AU=1
+  JUCE_PLUGINHOST_LV2=1
   JUCE_WEB_BROWSER=0
   JUCE_USE_CURL=0
+  JUCE_USE_CAMERA=0
   JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:SoundSplice,JUCE_PRODUCT_NAME>"
   JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:SoundSplice,JUCE_VERSION>")
 
@@ -54,7 +92,7 @@ target_compile_definitions(SoundSplice PRIVATE
 # deliberately and throughout: settings structs compare bit-for-bit so
 # undo/history can tell "unchanged" from "changed" (see DragCommit.h's
 # commitStructDrag), and a few DSP hot paths skip a ramp when a start value
-# exactly equals its end value (see InstrumentTrack.h). None of that is the
+# exactly equals its end value (see MixerTrack.h). None of that is the
 # fuzzy-comparison bug the warning exists to catch, so it's just noise here.
 # A target's own compile options are always placed *before* flags inherited
 # from linked interface libraries, so "-Wno-float-equal" can't just be added
@@ -71,10 +109,29 @@ target_compile_options(soundsplice_no_float_equal_warning INTERFACE
 target_link_libraries(SoundSplice
   PRIVATE
     soundsplice::rt
+    soundsplice::model
     lame::mp3
+    opusfile::opusfile
+    WavPack::WavPack
+    lua::lua
+    rnnoise::rnnoise
+    whisper
+    soundsplice_onnxruntime
     juce::juce_audio_utils
+    juce::juce_video
   PUBLIC
     juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
     soundsplice_no_float_equal_warning)
+
+if(SOUNDSPLICE_LTO)
+  target_link_libraries(SoundSplice PUBLIC juce::juce_recommended_lto_flags)
+endif()
+
+# ONNX Runtime beside the app, for stem separation - see cmake/onnxruntime.cmake.
+soundsplice_bundle_onnxruntime(SoundSplice NOTICES)
+
+# See cmake/pch.cmake.
+soundsplice_precompile(SoundSplice
+  <juce_audio_utils/juce_audio_utils.h>
+  <juce_video/juce_video.h>)

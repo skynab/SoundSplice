@@ -1,0 +1,370 @@
+#include "MainComponentInternal.h"
+
+// Part of MainComponent (shared pieces in MainComponentInternal.h).
+// The workspace: panes, dock layouts, zoom controls and laying out each tab.
+
+namespace soundsplice
+{
+void MainComponent::layoutLeftPane()
+{
+    auto area = leftPane_.getLocalBounds().reduced(12);
+
+    auto row = area.removeFromTop(30);
+
+    // Taken off the right first, so it stays pinned to the far edge whatever
+    // width the pane has.
+    collapseTransportButton_.setBounds(row.removeFromRight(28).reduced(2));
+    row.removeFromRight(8);
+
+    // The controls wrap onto another row when they don't fit — see
+    // app::wrapRow for what went wrong when they didn't.
+    //
+    // Play, record and loop are on the transport bar; what's left here is
+    // how a take is recorded.
+    const std::vector<app::RowItem> items {
+        { 64,  0, { 0, 0 } }, // click
+        { 78,  6, { 0, 0 } }, // monitor
+        { 110, 6, { 0, 2 } }, // count-in
+        { 90,  8, { 7, 7 } }, // input meter
+    };
+
+    juce::Component* const controls[] {
+        &metronomeButton, &monitorButton, &countInBox_, &inputMeter_
+    };
+
+    // The rows the buttons need, taken off the top before anything below is
+    // placed — so a wrapped row pushes the tempo and position readouts down
+    // rather than drawing over them.
+    const int buttonsHeight = app::wrappedRowHeight(row.getWidth(), 30, 4, items);
+    auto      buttonsArea   = row.withHeight(buttonsHeight);
+    area.removeFromTop(buttonsHeight - row.getHeight());
+
+    const auto bounds = app::wrapRow(buttonsArea, 30, 4, items);
+    for (size_t i = 0; i < bounds.size() && i < std::size(controls); ++i)
+        controls[i]->setBounds(bounds[i]);
+
+    area.removeFromTop(8);
+
+    if (transportCollapsed_)
+        return; // nothing below the button row is showing
+
+    positionLabel.setBounds(area.removeFromTop(28));
+    clipLabel.setBounds(area.removeFromTop(22));
+    area.removeFromTop(6);
+
+    tempoSlider.setBounds(area.removeFromTop(26).withTrimmedLeft(64));
+    area.removeFromTop(6);
+
+    // Below tempo, sharing its label gutter: they are the two things that
+    // decide what a bar is.
+    timeSigBox_.setBounds(area.removeFromTop(24).withTrimmedLeft(64).removeFromLeft(90));
+}
+
+/** Shows or hides everything below the transport's button row. The arrow
+    points the way the content will go, so it reads the same whichever state
+    it's in. */
+void MainComponent::applyTransportCollapse()
+{
+    juce::Component* belowFirstRow[] = { &positionLabel, &clipLabel, &tempoSlider,
+                                        &timeSigBox_, &timeSigLabel_ };
+    for (auto* c : belowFirstRow)
+        c->setVisible(! transportCollapsed_);
+
+    collapseTransportButton_.setButtonText(transportCollapsed_ ? "v" : "^");
+    collapseTransportButton_.setTooltip(transportCollapsed_ ? "Show tempo and position"
+                                                            : "Hide tempo and position");
+    layoutLeftPane();
+}
+
+/** Index of @p name in the workspace's panel list — the offset that turns a
+    View-menu id back into a panel. Both directions go through
+    registeredPanels(), so the mapping can't drift as panes are added. */
+int MainComponent::panelMenuIndex(const juce::String& name) const
+{
+    const auto names = workspace_.registeredPanels();
+    for (int i = 0; i < (int) names.size(); ++i)
+        if (names[(size_t) i] == name)
+            return i;
+    return 0;
+}
+
+/** Opens, reveals or closes the panel at @p index in the workspace's list. */
+void MainComponent::togglePanel(int index)
+{
+    const auto names = workspace_.registeredPanels();
+    if (index < 0 || index >= (int) names.size())
+        return;
+
+    const auto& name = names[(size_t) index];
+
+    if (! workspace_.isPanelOpen(name))
+        workspace_.openPanel(name);
+    else if (workspace_.isPanelActive(name))
+        workspace_.closePanel(name);   // already in front: the click means close
+    else
+        workspace_.revealPanel(name);  // open but buried: bring it forward first
+
+    saveDockLayout();
+}
+
+/** The arrangement a workspace with no saved layout gets.
+
+    Built from the same definition the Layout menu uses (see
+    layouts::buildWorkspaceLayout) rather than by a second sequence of splits
+    here — two descriptions of "the default" would drift, and the imperative
+    one couldn't be checked by a headless test. */
+void MainComponent::buildDefaultDockLayout()
+{
+    if (! workspace_.restoreLayout(layouts::workspaceLayoutText(activeWorkspace_)))
+    {
+        // Only reachable if a built-in layout stopped parsing, which the
+        // layout tests exist to prevent. An empty single region is still a
+        // usable workspace: every pane is reachable from the View menu.
+        workspace_.resetToSingleRegion();
+        workspace_.addPanel(workspace_.rootRegion(), "Tracks");
+    }
+}
+
+juce::String MainComponent::settingsKeyForWorkspace(layouts::Workspace workspace) const
+{
+    return juce::String("dockLayout.") + layouts::workspaceName(workspace);
+}
+
+void MainComponent::loadDockLayout()
+{
+    // Which layout was in use last. Absent on an existing install, where
+    // Music Creation is right: it is the arrangement the app already had.
+    const auto savedName = settings_.getValue("activeLayout");
+    for (int i = 0; i < layouts::kNumWorkspaces; ++i)
+    {
+        const auto workspace = (layouts::Workspace) i;
+        if (savedName == layouts::workspaceName(workspace))
+            activeWorkspace_ = workspace;
+    }
+
+    // That layout's own saved arrangement, then the flat "dockLayout" key an
+    // older build wrote (so an existing install keeps the workspace it had
+    // rather than being reset), then the built-in default.
+    //
+    // A saved layout that no longer parses — an older format, or one naming a
+    // panel this build doesn't have — falls through rather than leaving a
+    // half-built workspace.
+    if (workspace_.restoreLayout(settings_.getValue(settingsKeyForWorkspace(activeWorkspace_))))
+        return;
+    if (workspace_.restoreLayout(settings_.getValue("dockLayout")))
+        return;
+
+    buildDefaultDockLayout();
+}
+
+void MainComponent::saveDockLayout()
+{
+    if (headless_)
+        return; // a headless render's window was never the user's to keep
+    // Both the active layout's own slot and the flat key: the flat one is
+    // what an older build reads, so writing it keeps a downgrade from
+    // landing on an empty workspace.
+    settings_.setValue("dockLayout", workspace_.saveLayout());
+    saveActiveWorkspaceLayout();
+}
+
+void MainComponent::saveActiveWorkspaceLayout()
+{
+    settings_.setValue(settingsKeyForWorkspace(activeWorkspace_), workspace_.saveLayout());
+    settings_.setValue("activeLayout", layouts::workspaceName(activeWorkspace_));
+    settings_.saveIfNeeded();
+}
+
+/** Switches workspace. The outgoing arrangement is saved into its own slot
+    first, so coming back finds it as it was left rather than reset to the
+    built-in default. */
+void MainComponent::applyWorkspaceLayout(layouts::Workspace workspace)
+{
+    saveActiveWorkspaceLayout();
+
+    const auto from  = activeWorkspace_;
+    activeWorkspace_ = workspace;
+    if (from != workspace)
+        workspaceChanged(from);
+
+    // The incoming layout's remembered arrangement, or its built-in default
+    // the first time it's used. restoreLayout deliberately doesn't broadcast
+    // a layout change, so neither of these can write back over the slot we
+    // just saved.
+    const auto remembered = settings_.getValue(settingsKeyForWorkspace(workspace));
+    if (! workspace_.restoreLayout(remembered))
+        workspace_.restoreLayout(layouts::workspaceLayoutText(workspace));
+
+    resized();
+    saveActiveWorkspaceLayout();
+    showStatus("Layout: " + juce::String(layouts::workspaceTitle(workspace)));
+}
+
+/** Builds the tracks pane's zoom controls: the zoom control, and an
+    editable multiplier beside it. */
+void MainComponent::setUpZoomControls(juce::Component& parent, ZoomControl& zoom, juce::Slider& box,
+                                      double minZoom, double maxZoom,
+                                      const juce::String& tooltip,
+                                      std::function<void(float)> onZoom)
+{
+    // Zoom is multiplicative, so the slider is logarithmic: each doubling is
+    // the same distance along it, and x1 sits in the middle of this range.
+    zoom.setTooltips(withShortcut("Zoom in", keys::zoomIn) + " - or scroll over the timeline (Ctrl+scroll moves through the tracks)",
+                     withShortcut("Zoom out", keys::zoomOut), "Fit the whole arrangement in view");
+    zoom.onZoomTo  = [onZoom, minZoom, maxZoom](double position)
+    {
+        onZoom((float) ZoomControl::logValue(position, minZoom, maxZoom));
+    };
+    zoom.onZoomIn  = [this] { setTimelineZoom(arrangementView_.zoom() * 1.25f); };
+    zoom.onZoomOut = [this] { setTimelineZoom(arrangementView_.zoom() / 1.25f); };
+    zoom.onFit     = [this] { fitProjectInView(); };
+    parent.addAndMakeVisible(zoom);
+
+    box.setSliderStyle(juce::Slider::LinearBar); // a text field with a drag, not a track
+    box.setRange(minZoom, maxZoom, 0.0);
+    box.setSkewFactorFromMidPoint(1.0);
+    box.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 52, 20);
+    // "x1.00" rather than "1.00 x": JUCE's suffix appends, and a multiplier
+    // reads as a multiplier only with the x in front.
+    box.textFromValueFunction = [](double value) { return "x" + juce::String(value, 2); };
+    box.valueFromTextFunction = [](const juce::String& text)
+    {
+        return text.retainCharacters("0123456789.").getDoubleValue();
+    };
+    box.setTooltip(tooltip + " - type a multiplier, or drag");
+    box.onValueChange = [&box, onZoom] { onZoom((float) box.getValue()); };
+    parent.addAndMakeVisible(box);
+}
+
+/** Applies a new timeline zoom and keeps the controls describing it. */
+void MainComponent::setTimelineZoom(float zoom)
+{
+    arrangementView_.setZoom(zoom);
+    // Kept in step so a breakpoint sits under the bar it belongs to, rather
+    // than under whichever bar this pane happened to be scaled for.
+    automationPane_.setZoom(zoom);
+    updateZoomControls();
+}
+
+/** Zooms the timeline so [@p startBeats, + @p lengthBeats) fills the view,
+    with a little room either side, and scrolls it into place. The zoom is
+    clamped to the view's range, so a span too long or too short to fit
+    exactly is shown as near to it as that allows. */
+void MainComponent::zoomTimelineToSpan(double startBeats, double lengthBeats)
+{
+    const auto& geometry = arrangementView_.geometry();
+    const float visible  = (float) arrangementViewport_.getMaximumVisibleWidth() - geometry.gutterWidth;
+
+    setTimelineZoom(app::zoomToFit(lengthBeats, visible, geometry.basePixelsPerBeat,
+                                   ArrangementView::kMinZoom, ArrangementView::kMaxZoom));
+
+    // After the zoom, so the scroll is measured at the new scale.
+    arrangementViewport_.setViewPosition(app::scrollToShow(startBeats, lengthBeats, arrangementView_.geometry()),
+                                         arrangementViewport_.getViewPositionY());
+}
+
+void MainComponent::zoomToTimeSelection()
+{
+    if (timeSelection_.isEmpty())
+    {
+        showError("Select time on the timeline first");
+        return;
+    }
+
+    zoomTimelineToSpan(timeSelection_.startBeats, timeSelection_.lengthBeats());
+}
+
+void MainComponent::fitProjectInView()
+{
+    zoomTimelineToSpan(0.0, arrangementView_.arrangedEndBeats());
+}
+
+/** Sizes the lanes so every track fits the view's height, as far as the
+    lanes' own limits allow, and scrolls back to the first track. */
+void MainComponent::fitTracksVertically()
+{
+    const float height = app::laneHeightToFit(trackCount(), (float) arrangementViewport_.getMaximumVisibleHeight(),
+                                              arrangementView_.geometry().rulerHeight,
+                                              ArrangementView::kMinLaneHeight, ArrangementView::kMaxLaneHeight);
+    arrangementView_.setLaneHeight(height);
+    arrangementViewport_.setViewPosition(arrangementViewport_.getViewPositionX(), 0);
+}
+
+/** Mirrors the current zoom into both controls without either of them
+    reporting it straight back as a user edit — they set each other, and the
+    keyboard shortcuts set both. */
+void MainComponent::updateZoomControls()
+{
+    const double zoom = arrangementView_.zoom();
+    zoomControl_.setPosition(ZoomControl::logPosition(zoom, ArrangementView::kMinZoom, ArrangementView::kMaxZoom));
+    zoomBox_.setValue(zoom, juce::dontSendNotification);
+}
+
+void MainComponent::layoutArrangeTab()
+{
+    auto area = arrangeTab_.getLocalBounds();
+
+    auto toolbar = area.removeFromTop(28).reduced(4, 2);
+
+    zoomControl_.setBounds(toolbar.removeFromLeft(juce::jmin(ZoomControl::kIdealWidth, toolbar.getWidth() / 2)));
+    toolbar.removeFromLeft(6);
+    zoomBox_.setBounds(toolbar.removeFromLeft(56));
+
+    arrangementViewport_.setBounds(area);
+}
+
+void MainComponent::layoutMixerView()
+{
+    auto area = mixerView_.getLocalBounds().reduced(10);
+    if (area.isEmpty())
+        return;
+
+    auto toolbar = area.removeFromTop(28);
+    addTrackButton.setBounds(toolbar.removeFromLeft(100));
+    toolbar.removeFromLeft(6);
+    addBusButton.setBounds(toolbar.removeFromLeft(80));
+    area.removeFromTop(8);
+
+    // ---- per-track channel strips, filling the remaining width ----
+    const int stripWidth = 96;
+    const int gap        = 6;
+    int       x          = area.getX();
+    const int n           = trackCount();
+
+    for (int i = 0; i < engine_.maxTracks(); ++i)
+    {
+        auto* strip = trackStrips_[i];
+        if (i < n && ! history_.current().tracks[(size_t) i].waveformOnly)
+        {
+            strip->setBounds(x, area.getY(), stripWidth, area.getHeight());
+            x += stripWidth + gap;
+        }
+    }
+}
+
+void MainComponent::layoutMasterPanel()
+{
+    auto masterArea = masterPanel_.getLocalBounds();
+
+    auto masterRow = masterArea.removeFromTop(26);
+    autoModeBox.setBounds(masterRow.removeFromRight(76));
+    masterRow.removeFromRight(6);
+    autoClearButton.setBounds(masterRow.removeFromRight(76));
+    masterRow.removeFromRight(10);
+    masterSlider.setBounds(masterRow.withTrimmedLeft(64));
+    masterArea.removeFromTop(6);
+
+    masterEffectsButton_.setBounds(masterArea.removeFromTop(26).removeFromLeft(140));
+    masterArea.removeFromTop(6);
+
+    masterArea.removeFromTop(8);
+
+    meter_.setBounds(masterArea.removeFromTop(44));
+    masterArea.removeFromTop(4);
+    loudnessReadout_.setBounds(masterArea.removeFromTop(24));
+    masterArea.removeFromTop(6);
+    stereoScope_.setBounds(masterArea.removeFromTop(juce::jmin(160, masterArea.getHeight())).withSizeKeepingCentre(
+        juce::jmin(masterArea.getWidth(), 220), juce::jmin(160, masterArea.getHeight())));
+}
+
+} // namespace soundsplice

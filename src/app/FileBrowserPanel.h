@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "Theme.h"
 #include "FileGrid.h"
 #include "Icons.h"
 
@@ -68,14 +69,19 @@ public:
     std::function<void()>                  onBookmarksChanged; // added or removed one
     std::function<void()>                  onFavoritesChanged; // starred or unstarred a file in the grid
 
+    /** Where the Recordings button goes. Asked on each press, because where
+        takes are written changes - a saved project keeps them beside it.
+        The home folder until set. */
+    std::function<juce::File()> recordingsFolder;
+
     FileBrowserPanel()
-        : audioFilter_("*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3;*.m4a;*.mp4", "*", "Audio files"),
+        : audioFilter_("*.wav;*.aiff;*.aif;*.flac;*.ogg;*.mp3;*.opus;*.wv;*.w64;*.rf64;*.bw64;*.caf;*.m4a;*.mp4", "*", "Audio files"),
           directoryList_(&audioFilter_, fileThread_),
           fileTree_(directoryList_)
     {
         fileThread_.startThread();
-        recordingsDirectory_ = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
-        directoryList_.setDirectory(recordingsDirectory_, true, true);
+        const auto home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
+        directoryList_.setDirectory(home, true, true);
 
         // A plain marker distinguishing "dragging a file" from a DockRegion
         // tab-header drag (which uses the panel's own name as its
@@ -93,7 +99,7 @@ public:
         fileGrid_.onRightClick       = [this](const juce::File& file) { showContextMenuFor(file); };
         fileGrid_.onFavoritesChanged = [this] { if (onFavoritesChanged) onFavoritesChanged(); };
         addAndMakeVisible(fileGrid_);
-        fileGrid_.setDirectory(recordingsDirectory_);
+        fileGrid_.setDirectory(home);
 
         projectRootButton_.onClick = [this] { showDirectory(projectRootFolder_); };
         addAndMakeVisible(projectRootButton_);
@@ -103,9 +109,18 @@ public:
         {
             showDirectory(juce::File::getSpecialLocation(juce::File::userHomeDirectory));
         };
-        recordingsButton_.onClick = [this] { showDirectory(recordingsDirectory_); };
+        recordingsButton_.setTooltip("The folder new recordings are saved in");
+        recordingsButton_.onClick = [this]
+        {
+            showDirectory(recordingsFolder ? recordingsFolder()
+                                           : juce::File::getSpecialLocation(juce::File::userHomeDirectory));
+        };
         addAndMakeVisible(homeButton_);
         addAndMakeVisible(recordingsButton_);
+
+        favoritesButton_.setTooltip("Every file you've starred, wherever it is");
+        favoritesButton_.onClick = [this] { fileGrid_.showFavorites(); };
+        addAndMakeVisible(favoritesButton_);
 
         addBookmarkButton_.setTooltip("Bookmark the folder currently being browsed");
         addBookmarkButton_.onClick = [this] { promptAddBookmark(); };
@@ -143,10 +158,18 @@ public:
         fileThread_.stopThread(2000);
     }
 
-    // "Places" bookmark target for the Recordings button — defaults to the
-    // user's home directory until the owner points it at the actual
-    // recordings folder (MainComponent::recordingsDirectory()).
-    void setRecordingsDirectory(const juce::File& dir) { recordingsDirectory_ = dir; }
+    /** Shows @p file's folder with @p file selected in the grid. */
+    void revealFile(const juce::File& file)
+    {
+        showDirectory(file.getParentDirectory());
+        fileGrid_.selectFile(file);
+    }
+
+    /** The folder being browsed. */
+    juce::File currentDirectory() const { return directoryList_.getDirectory(); }
+
+    /** The file selected in the grid, or none. */
+    juce::File selectedFile() const { return fileGrid_.selectedFile(); }
 
     void showDirectory(const juce::File& dir)
     {
@@ -181,7 +204,7 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        g.fillAll(juce::Colour(0xff1e1e22));
+        g.fillAll(theme::surface(*this, theme::paneId));
     }
 
     void resized() override
@@ -197,14 +220,15 @@ public:
         placesRow.removeFromLeft(4);
         if (projectRootButton_.isVisible())
         {
-            projectRootButton_.setBounds(placesRow.removeFromLeft(placesRow.getWidth() / 3).reduced(2, 0));
-            homeButton_.setBounds(placesRow.removeFromLeft(placesRow.getWidth() / 2).reduced(2, 0));
+            projectRootButton_.setBounds(placesRow.removeFromLeft(placesRow.getWidth() / 4).reduced(2, 0));
+            homeButton_.setBounds(placesRow.removeFromLeft(placesRow.getWidth() / 3).reduced(2, 0));
         }
         else
         {
-            homeButton_.setBounds(placesRow.removeFromLeft(placesRow.getWidth() / 2).reduced(2, 0));
+            homeButton_.setBounds(placesRow.removeFromLeft(placesRow.getWidth() / 3).reduced(2, 0));
         }
-        recordingsButton_.setBounds(placesRow.reduced(2, 0));
+        recordingsButton_.setBounds(placesRow.removeFromLeft(placesRow.getWidth() / 2).reduced(2, 0));
+        favoritesButton_.setBounds(placesRow.reduced(2, 0));
 
         for (auto* button : bookmarkButtons_)
         {
@@ -388,12 +412,12 @@ private:
 
     juce::TextButton homeButton_        { "Home" };
     juce::TextButton recordingsButton_  { "Recordings" };
+    juce::TextButton favoritesButton_   { "Favorites" };
     juce::TextButton projectRootButton_ { "Project" };
     juce::TextButton addBookmarkButton_ { "+" };
     juce::DrawableButton toggleTreeButton_ { "ToggleTree", juce::DrawableButton::ImageFitted };
     juce::DrawableButton newFolderButton_  { "NewFolder", juce::DrawableButton::ImageFitted };
     bool             treeVisible_ = true;
-    juce::File       recordingsDirectory_;
     juce::File       projectRootFolder_;
 
     std::vector<juce::File>            bookmarks_;
