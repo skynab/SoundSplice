@@ -9,33 +9,72 @@ edit and process audio on a multi-track timeline, then export the result.
 
 ## Features
 
-- **Tracks** — audio tracks holding file-backed clips, and bus tracks that mix what is routed or
-  sent to them. Clips can be moved, resized, copied, duplicated and dragged between audio tracks
-  on a zoomable timeline.
-- **Import and record** — drag audio files onto the timeline or import them from the file browser;
-  record from an audio input (with count-in, metronome and input monitoring).
-- **Audio editing** — a waveform editor with cut, copy, paste, delete, trim to selection, split,
-  silence, fade in/out, reverse, normalize, per-clip gain, speed and pitch changes, noise reduction
-  (capture a noise print, then reduce), and applying an effect chain to a selection. Edits write a
-  new file, so they are undoable.
-- **Effects** — a per-track insert chain of built-in effects (filter, EQ, delay, reverb, drive,
-  compressor, gate, tremolo, chorus, wobble) and hosted VST3/AudioUnit plugins, and the same
-  chain on the master bus.
-- **Mixing** — a mixer strip per track (gain, pan, mute, solo, meter), gain and pan automation
-  lanes you can draw or record, and master gain automation.
-- **Mastering and analysis** — a master-bus mastering rack (EQ, exciter, widener, reverb,
-  maximizer) with presets, and a spectrum analyser for a selection.
-- **Export** — WAV, BW64, Wave64, AIFF, FLAC, WavPack, Ogg Vorbis, Opus or MP3 (and M4A on Windows), as a full mix or as per-track stems.
-- **Workspace** — dockable panes you can rearrange by dragging tabs, with built-in *Multitrack*
-  and *Waveform* layouts, and undo/redo for every document edit.
+- **Two workspaces** — *Waveform* edits and plays one file at a time, as Audition does, and saves
+  it back where it came from; *Multitrack* arranges clips on tracks and plays the mix. Panes float
+  and dock, with layouts you can save.
+- **Tracks** — up to 32 audio and bus tracks, with folders and edit groups. Clips are trimmed,
+  split, slipped, faded and crossfaded without touching their files.
+- **Editing** — sample-accurate time selections across tracks, razor areas, ripple delete,
+  markers and ranges, snapping (grid, markers, clip edges, zero crossings), join, duplicate,
+  detach at silences, clip volume curves, redrawing samples, scrubbing, varispeed and looped
+  playback. An edit writes only the samples it changed, so long recordings edit quickly and undo
+  costs almost nothing; a saved project keeps its audio in a folder beside it.
+- **Spectral editing** — spectrogram views (log, linear or mel), box, lasso and harmonic-brush
+  selections, spectral delete, gain, EQ and repair, a healing brush, and spectral edits kept on
+  the clip.
+- **Repair** — noise reduction from a noise print or adaptive, click and crackle removal,
+  declipping, hum removal, dereverb, AI speech enhancement (RNNoise), and a Diagnostics pane that
+  finds clicks, clipping, silence and DC offset and fixes them. Every repair previews before it's
+  applied, with the original and what was removed to compare.
+- **Effects** — parametric, graphic and match EQ, filters, compressor, multiband, expander, gate,
+  limiter, de-esser and a drawable dynamics curve, delay, echo, reverb and convolution reverb,
+  chorus, flanger, phaser, tremolo, wah, ring modulator, vocoder, drive, stereo tools and a channel
+  mixer, with presets. They run live on a track, a clip or the master, or offline on a selection;
+  VST3, AU and LV2 plugins too, with a crash-safe plugin manager.
+- **Time and pitch** — speed, pitch (keeping a voice's character), tempo, sliding stretch,
+  Paulstretch and pitch correction, by Signalsmith Stretch.
+- **Generators** — tone, chirp, noise, DTMF, rhythm track, pluck, and room tone from a room you
+  captured.
+- **Mixing** — sends, sidechains, automation of any effect or plugin parameter (read, touch,
+  latch, write), plugin delay compensation, tempo changes, warped clips, takes with swipe comping,
+  and a mastering rack.
+- **Surround and ambisonics** — files of more than two channels edited and saved with their
+  speakers; Multitrack mixes from quad to 7.1, or first- to third-order AmbiX, with a surround
+  panner; binaural listening on headphones; BW64 export with ADM metadata.
+- **Recording** — count-in, metronome and monitoring, several inputs to several tracks, punch
+  in/out, loop recording into takes, append, sound-activated and timer recording, latency
+  compensation, and Keep Recent Input, which saves what you played before you pressed Record.
+- **Speech and podcasts** — local transcription (whisper.cpp) to a word-timed transcript; cut the
+  audio by deleting words; find filler words and long pauses; captions as SubRip or WebVTT. Stem
+  separation (HTDemucs on ONNX Runtime), the Essential Sound pane, loudness matching, auto ducking,
+  delivery checks for ACX, Spotify, Apple Podcasts, YouTube and EBU R128, a loudness-matched A/B
+  against a reference track, and a video pane to work to picture.
+- **Analysis** — spectrum, loudness (LUFS, true peak, LRA) live and over a selection, vectorscope,
+  phase correlation and oscilloscope, amplitude statistics, contrast, and finders for clipping,
+  silence, beats and pitch.
+- **Import** — WAV, RF64, BW64, Wave64, AIFF, CAF, FLAC, Ogg Vorbis, Opus, WavPack, MP3 and raw PCM;
+  M4A/AAC and the sound of video files through the system's own decoders on Windows and macOS.
+- **Export** — WAV, BW64, Wave64, AIFF, FLAC, WavPack, Ogg Vorbis, Opus, MP3, M4A (Windows and
+  macOS) and CD images: a mix, stems, or a file per marker range, with tags, cover art and
+  chapters, loudness normalization, noise-shaped dither, render presets, a render queue and an
+  HTML render report.
+- **Workflow** — macros, Lua scripting, a command palette, your own keyboard shortcuts, Favorites,
+  batch processing, project templates, a History pane that keeps undone steps as branches,
+  auto-save and crash recovery, themes including High Contrast, and full keyboard and
+  screen-reader operation.
 
-Projects are saved as `.splice` files.
+Projects are saved as `.splice` files. [`docs/ROADMAP.md`](docs/ROADMAP.md) has the detail on
+every feature, and what's still to come.
 
 ## Tech stack
 
 - **C++20**, **CMake** (≥ 3.24), dependencies via **CPM.cmake**
 - **JUCE 8** for audio I/O, plugin hosting and GUI
-- **LAME** (built from source) for MP3 export
+- **LAME** for MP3 export; **libopus/opusfile** and **WavPack** for Opus and WavPack
+- **Signalsmith Stretch** for time and pitch, **Lua 5.4** for scripting
+- **whisper.cpp** for transcription, **RNNoise** for speech enhancement, and Microsoft's prebuilt
+  **ONNX Runtime** for stem separation (opened at run time; no models are bundled, you pick them in
+  Preferences)
 - **Catch2 v3** for unit tests
 - CI on macOS, Windows and Linux via GitHub Actions
 
@@ -56,7 +95,7 @@ Projects are saved as `.splice` files.
 ## Build & run
 
 ```bash
-# Configure (first run downloads JUCE, Catch2 and LAME via CPM — this takes a while)
+# Configure (first run downloads JUCE, Catch2 and the other libraries via CPM — this takes a while)
 cmake -S . -B build
 
 # Build everything
@@ -78,6 +117,7 @@ CMake options, all `ON` by default:
 | `SOUNDSPLICE_BUILD_APP` | the application (pulls JUCE) |
 | `SOUNDSPLICE_BUILD_TESTS` | the unit and GUI tests (pulls Catch2) |
 | `SOUNDSPLICE_BUILD_TOOLS` | `soundsplice-cli` and the headless `soundsplice_bounce` render/smoke-test tool (needs the app) |
+| `SOUNDSPLICE_STEMS` | stem separation, with ONNX Runtime's prebuilt library (Windows x64, Linux x64 and Apple Silicon; elsewhere the app builds without it) |
 
 And two that only change how long a build takes, also `ON` by default:
 
@@ -115,9 +155,10 @@ ctest --test-dir build -C Release --output-on-failure
 
 That runs `soundsplice_tests` (headless: real-time primitives, engine DSP, model, layout
 geometry), `soundsplice_gui_tests` (constructs real JUCE components and checks they are parented,
-laid out and wired, and renders audio end to end through the engine and measures it) and
-`soundsplice_bounce` (renders a demo offline, fails if it's silent, and hosts a real plugin if
-there is one).
+laid out and wired, and renders audio end to end through the engine and measures it),
+`soundsplice_app_tests` (runs the whole app with no window or audio device, and drives its
+commands and workflows) and `soundsplice_bounce` (renders a demo offline, fails if it's silent,
+and hosts a real plugin if there is one).
 
 For a fast test-only loop that doesn't pull JUCE:
 
@@ -198,8 +239,8 @@ src/model/  Project document: Song, Track, Clip, undo history, save/load (no JUC
 src/app/    Application shell and UI panes
 tools/      soundsplice-cli — convert, analyze, apply a macro, render a project;
             soundsplice_bounce — headless offline render and audio smoke test
-tests/      Unit tests (rt, engine, model, app) and GUI tests
-docs/       PLAN.md — the original Looper-Audio build plan, for reference
+tests/      Unit tests (rt, engine, model, app), GUI tests and whole-app tests
+docs/       ROADMAP.md — the feature roadmap; PLAN.md — the original Looper-Audio build plan
 cmake/      CPM bootstrap, the LAME, codec, Lua, RNNoise and whisper.cpp builds, and
             ONNX Runtime's prebuilt library
 ```
