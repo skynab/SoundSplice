@@ -135,7 +135,7 @@ jobs:
       # Compiled objects, so a push rebuilds only what it changed rather than
       # all of JUCE and whisper.cpp. PR builds start from dev's cache.
       - name: Set up ccache
-        uses: hendrikmuhs/ccache-action@v1.2.24
+        uses: hendrikmuhs/ccache-action@v1.2.26
         with:
           key: ${{ matrix.platform }}
           max-size: 1G
