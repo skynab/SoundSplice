@@ -1655,7 +1655,7 @@ void AudioEngine::prepareAll(double sampleRate, int blockSize)
     // Every track and bus as wide as the mix, and the mix itself, for a
     // device too narrow for it, as long as any block a device hands over.
     for (auto& track : tracks_)
-        track.prepare(sampleRate, blockSize, MixerTrack::MixShape::of(mixLayout_));
+        track.prepare(sampleRate, blockSize, MixShape::of(mixLayout_));
     mixScratch_.setSize(mixChannels_ > 2 ? mixChannels_ : 0, mixChannels_ > 2 ? juce::jmax(8192, blockSize * 2) : 0);
     binaural_.prepare(sampleRate, mixLayout_);
     binauralScratch_.setSize(2, juce::jmax(1, blockSize));

@@ -30,6 +30,31 @@ inline void applyEffectAutomation(EffectChain& chain, const TrackAutomation& aut
     }
 }
 
+/** What a track needs to know of the mix it renders into (MixerTrack::
+    prepare): how many channels, which meter bar each shows on, where each
+    speaker is around the listener, which is the LFE, and an ambisonic mix's
+    order. Its own struct rather than MixerTrack's: GCC and Clang won't take
+    a nested one's member defaults in the enclosing class's default arguments. */
+struct MixShape
+{
+    int                                                 channels = 2;
+    std::array<std::uint8_t, speakers::kMaxMixChannels> sides { 1, 2, 3, 3, 3, 3, 3, 3 };
+    std::array<float, speakers::kMaxMixChannels>        angles = speakers::ringAngles(juce::AudioChannelSet::stereo());
+    int                                                 lfe = -1;
+    int                                                 ambisonicOrder = 0;
+
+    static MixShape of(const juce::AudioChannelSet& layout)
+    {
+        MixShape shape;
+        shape.channels       = juce::jlimit(1, speakers::kMaxMixChannels, layout.size());
+        shape.sides          = speakers::meterSides(layout);
+        shape.angles         = speakers::ringAngles(layout);
+        shape.lfe            = layout.getChannelIndexForType(juce::AudioChannelSet::LFE);
+        shape.ambisonicOrder = juce::jmax(0, layout.getAmbisonicOrder());
+        return shape;
+    }
+};
+
 /**
     One mixer channel: an audio-clip player, or for a bus what reaches its
     input, through the track's effects and into its gain, pan, mute, solo and
@@ -133,29 +158,6 @@ struct MixerTrack
     std::array<float, speakers::kMaxMixChannels>        ringAngles_ = speakers::ringAngles(juce::AudioChannelSet::stereo());
     int                                                 lfeChannel_ = -1;
     int                                                 ambisonicOrder_ = 0; // an ambisonic mix's, or 0
-
-    /** What a track needs to know of the mix it renders into: how many
-        channels, which meter bar each shows on, where each speaker is around
-        the listener and which is the LFE. */
-    struct MixShape
-    {
-        int                                                 channels = 2;
-        std::array<std::uint8_t, speakers::kMaxMixChannels> sides { 1, 2, 3, 3, 3, 3, 3, 3 };
-        std::array<float, speakers::kMaxMixChannels>        angles = speakers::ringAngles(juce::AudioChannelSet::stereo());
-        int                                                 lfe = -1;
-        int                                                 ambisonicOrder = 0;
-
-        static MixShape of(const juce::AudioChannelSet& layout)
-        {
-            MixShape shape;
-            shape.channels       = juce::jlimit(1, speakers::kMaxMixChannels, layout.size());
-            shape.sides          = speakers::meterSides(layout);
-            shape.angles         = speakers::ringAngles(layout);
-            shape.lfe            = layout.getChannelIndexForType(juce::AudioChannelSet::LFE);
-            shape.ambisonicOrder = juce::jmax(0, layout.getAmbisonicOrder());
-            return shape;
-        }
-    };
 
     TrackAutomation*                     automation_ = nullptr; // audio-thread owned
 
