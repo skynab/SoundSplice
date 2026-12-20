@@ -10,6 +10,7 @@
 #include <opusfile.h>
 #include <wavpack.h>
 
+#include "engine/Adm.h"
 #include "engine/ChannelLayoutTags.h"
 #include "engine/Dither.h"
 #include "engine/Resample.h"
@@ -1001,7 +1002,8 @@ namespace audioformats
         const int  channels   = fromReader.size();
         const auto format     = reader.getFormatName();
         const bool flac       = format == "FLAC file";
-        if (channels <= 2 || (! flac && format != "AIFF file"))
+        const bool wave       = format == "WAV file" || format == "BW64 file" || format == "RF64 file";
+        if (channels <= 2 || (! flac && ! wave && format != "AIFF file"))
             return fromReader;
 
         juce::FileInputStream in(file);
@@ -1009,6 +1011,17 @@ namespace audioformats
             return fromReader;
         const auto read   = readerOver(in);
         const auto length = (std::uint64_t) in.getTotalLength();
+
+        if (wave)
+        {
+            // ADM's chna, where there is one, says more than the header can:
+            // an ADM file's mask is often 0, or missing.
+            if (const auto chna = adm::waveChunk(read, length, "chna"))
+                if (const auto tracks = adm::parseChna(chna->data(), chna->size()))
+                    if (const auto stated = adm::statedBy(*tracks, channels))
+                        return layoutStated(*stated, channels);
+            return fromReader;
+        }
 
         if (flac)
         {
@@ -1071,6 +1084,32 @@ namespace audioformats
 
         if (! flac.empty())
             return layouttags::setFlacChannelMask(flac, mask) && file.replaceWithData(flac.data(), flac.size());
+        return patches && applyPatches(file, *patches);
+    }
+
+    bool writeAdm(const juce::File& file, const juce::AudioChannelSet& layout, double sampleRate, int bitDepth,
+                  const juce::String& name)
+    {
+        const int  channels = layout.size();
+        const int  order    = layout.getAmbisonicOrder();
+        const auto admed    = adm::layoutFor(order > 0 ? 0u : speakers::maskFor(layout), channels, order);
+        if (! admed)
+            return false;
+
+        // A pack of its own (quad's, 7.0's) is named for the layout.
+        const auto packName = channels >= 4 && channels <= 8 ? speakers::mixFormatName(channels)
+                                                             : juce::String(channels) + " speakers";
+        const auto xml      = adm::axml(*admed, name.toStdString(), packName.toStdString(),
+                                        (int) std::lround(sampleRate), bitDepth);
+        std::optional<std::vector<pcmcontainer::Patch>> patches;
+        {
+            juce::FileInputStream in(file);
+            if (in.failedToOpen())
+                return false;
+            patches = adm::appendPatches(readerOver(in), (std::uint64_t) in.getTotalLength(),
+                                         { { "chna", adm::chnaBody(*admed) },
+                                           { "axml", std::vector<std::uint8_t>(xml.begin(), xml.end()) } });
+        }
         return patches && applyPatches(file, *patches);
     }
 

@@ -3,6 +3,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "engine/Adm.h"
 #include "engine/AudioEngine.h"
 #include "engine/AudioExport.h"
 #include "engine/Binaural.h"
@@ -12,6 +13,7 @@
 #include "model/EffectParams.h"
 
 #include <cmath>
+#include <cstring>
 
 using namespace soundsplice;
 using Catch::Matchers::WithinAbs;
@@ -1091,4 +1093,131 @@ TEST_CASE("A 7.0 mix exported as FLAC or AIFF keeps its speakers, and plays them
             CHECK_THAT(middlePeak(rendered, ch), WithinAbs(levelOf(ch), 0.003));
         }
     }
+}
+
+TEST_CASE("A BW64 export says what its channels are for as ADM", "[gui][multichannel][adm]")
+{
+    JuceFixture fixture;
+    const std::pair<S, const char*> cases[] { { S::stereo(), "AP_00010002" },
+                                              { fivePointOne, "AP_00010003" },
+                                              { engine::speakers::defaultLayout(7), "AP_00011001" },
+                                              { sevenPointOne, "AP_0001000f" },
+                                              { S::quadraphonic(), "AP_00011001" },
+                                              { S::ambisonic(1), "AP_00040001" } };
+    for (const auto& [layout, pack] : cases)
+    {
+        INFO(pack << ", " << layout.size() << " channels");
+        const juce::TemporaryFile temp(".wav");
+        juce::AudioBuffer<float>  audio(layout.size(), 4800);
+        audio.clear();
+        engine::ExportOptions options;
+        options.format        = engine::ExportFormat::Bw64;
+        options.sampleRate    = kRate;
+        options.bitsPerSample = 24;
+        options.channelLayout = layout;
+        options.tags.title    = "Bed & Room";
+        REQUIRE(engine::writeAudioFile(temp.getFile(), audio, options));
+
+        juce::MemoryBlock data;
+        REQUIRE(temp.getFile().loadFileAsData(data));
+        const auto* bytes = static_cast<const std::uint8_t*>(data.getData());
+        const engine::pcmcontainer::ReadAt read = [&](std::uint64_t offset, std::uint8_t* to, std::size_t count)
+        {
+            if (offset + count > data.getSize())
+                return false;
+            std::memcpy(to, bytes + offset, count);
+            return true;
+        };
+        CHECK(std::memcmp(bytes, "BW64", 4) == 0);
+
+        const auto chna = engine::adm::waveChunk(read, data.getSize(), "chna");
+        const auto axml = engine::adm::waveChunk(read, data.getSize(), "axml");
+        REQUIRE(chna);
+        REQUIRE(axml);
+        const auto tracks = engine::adm::parseChna(chna->data(), chna->size());
+        REQUIRE(tracks);
+        REQUIRE((int) tracks->size() == layout.size());
+
+        const auto xml = juce::XmlDocument::parse(juce::String::fromUTF8(reinterpret_cast<const char*>(axml->data()),
+                                                                         (int) axml->size()));
+        REQUIRE(xml != nullptr);
+        CHECK(xml->hasTagName("ebuCoreMain"));
+        const auto* core     = xml->getChildByName("coreMetadata");
+        const auto* format   = core != nullptr ? core->getChildByName("format") : nullptr;
+        const auto* extended = format != nullptr ? format->getChildByName("audioFormatExtended") : nullptr;
+        REQUIRE(extended != nullptr);
+        REQUIRE(extended->getChildByName("audioProgramme") != nullptr);
+        CHECK(extended->getChildByName("audioProgramme")->getStringAttribute("audioProgrammeName") == "Bed & Room");
+
+        // One object, playing every track as the pack.
+        const auto* object = extended->getChildByName("audioObject");
+        REQUIRE(object != nullptr);
+        CHECK(object->getChildElementAllSubText("audioPackFormatIDRef", {}) == pack);
+        int uidRefs = 0;
+        for (auto* ref : object->getChildWithTagNameIterator("audioTrackUIDRef"))
+            uidRefs += ref != nullptr ? 1 : 0;
+        CHECK(uidRefs == layout.size());
+
+        // Each track the chna lists, the axml describes: the same track format and pack.
+        for (const auto& track : *tracks)
+        {
+            const juce::String      uid = engine::adm::trackUid(track.index - 1);
+            const juce::XmlElement* described = nullptr;
+            for (auto* each : extended->getChildWithTagNameIterator("audioTrackUID"))
+                if (each->getStringAttribute("UID") == uid)
+                    described = each;
+            REQUIRE(described != nullptr);
+            CHECK(described->getChildElementAllSubText("audioTrackFormatIDRef", {}).toLowerCase() == juce::String(track.trackFormat));
+            CHECK(described->getChildElementAllSubText("audioPackFormatIDRef", {}).toLowerCase() == juce::String(track.pack));
+            CHECK(juce::String(track.pack) == juce::String(pack).toLowerCase());
+        }
+
+        // A pack of its own is defined in it, of as many speakers; BS.2094's aren't.
+        const auto* ownPack = extended->getChildByName("audioPackFormat");
+        CHECK((ownPack != nullptr) == (juce::String(pack) == engine::adm::kOwnPackId));
+        if (ownPack != nullptr)
+        {
+            int speakers = 0;
+            for (auto* ref : ownPack->getChildWithTagNameIterator("audioChannelFormatIDRef"))
+                speakers += ref != nullptr ? 1 : 0;
+            CHECK(speakers == layout.size());
+        }
+
+        // Read back, the speakers it was for (AmbiX as numbered channels, as
+        // from a WAV), and still a BW64 with every sample there.
+        CHECK(engine::audioformats::channelLayoutOf(temp.getFile())
+              == (layout.getAmbisonicOrder() > 0 ? S::discreteChannels(layout.size()) : layout));
+        juce::AudioFormatManager formats;
+        engine::audioformats::registerAll(formats);
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(temp.getFile()));
+        REQUIRE(reader != nullptr);
+        CHECK(reader->getFormatName() == "BW64 file");
+        CHECK(reader->lengthInSamples == 4800);
+        CHECK((int) reader->numChannels == layout.size());
+    }
+
+    // Numbered channels have no ADM speakers: a BW64 of them has no chna.
+    {
+        const juce::TemporaryFile temp(".wav");
+        juce::AudioBuffer<float>  audio(6, 480);
+        audio.clear();
+        engine::ExportOptions options;
+        options.format        = engine::ExportFormat::Bw64;
+        options.channelLayout = S::discreteChannels(6);
+        REQUIRE(engine::writeAudioFile(temp.getFile(), audio, options));
+        juce::MemoryBlock data;
+        REQUIRE(temp.getFile().loadFileAsData(data));
+        const std::string text(static_cast<const char*>(data.getData()), data.getSize());
+        CHECK(text.find("chna") == std::string::npos);
+        CHECK(engine::audioformats::channelLayoutOf(temp.getFile()) == S::discreteChannels(6));
+    }
+
+    // A chna says more than a header: a WAV of numbered channels whose ADM
+    // says 5.1 is 5.1. Said once.
+    const juce::TemporaryFile wav(".wav");
+    writeChannels(wav.getFile(), 6, S::discreteChannels(6));
+    REQUIRE(engine::audioformats::channelLayoutOf(wav.getFile()) == S::discreteChannels(6));
+    REQUIRE(engine::audioformats::writeAdm(wav.getFile(), fivePointOne, kRate, 32, "Bed"));
+    CHECK(engine::audioformats::channelLayoutOf(wav.getFile()) == fivePointOne);
+    CHECK_FALSE(engine::audioformats::writeAdm(wav.getFile(), fivePointOne, kRate, 32, "Bed"));
 }

@@ -49,9 +49,10 @@ namespace audioformats
     bool convertToBw64(const juce::File& file);
 
     /** Which speaker each of @p file's channels is for, as it says (a WAV's
-        or Wave64's channel mask, a FLAC's Vorbis comment, an AIFF's or CAF's
-        channel layout), or as its format has it for that many channels when
-        it doesn't say. Empty if it can't be read. See engine/SpeakerLayout.h. */
+        or Wave64's channel mask, or a BW64's or WAV's ADM chna, which says
+        more; a FLAC's Vorbis comment, an AIFF's or CAF's channel layout), or
+        as its format has it for that many channels when it doesn't say.
+        Empty if it can't be read. See engine/SpeakerLayout.h. */
     juce::AudioChannelSet channelLayoutOf(const juce::File& file);
 
     /** channelLayoutOf for @p file, open already in @p reader: what the
@@ -68,6 +69,15 @@ namespace audioformats
         leaving the file as it was, for any other file, or a speaker neither
         format can name. */
     bool sayChannelLayout(const juce::File& file, const juce::AudioChannelSet& layout);
+
+    /** Gives the BW64 (or WAV) file JUCE's writer left at @p file ADM
+        metadata for @p layout's speakers, or for AmbiX (engine/Adm.h): a chna
+        chunk and an axml chunk on its end, its samples where they were.
+        @p name names its programme, content and object. False, leaving the
+        file as it was, for channels for no speaker in particular, which ADM
+        can't say, a file that isn't such a WAVE file, or one with ADM already. */
+    bool writeAdm(const juce::File& file, const juce::AudioChannelSet& layout, double sampleRate, int bitDepth,
+                  const juce::String& name);
 
     /** Makes the WAV of more than two channels that JUCE's writer left at
         @p file, with no speakers given, say its channels are for no speaker

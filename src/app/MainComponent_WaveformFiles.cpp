@@ -346,6 +346,9 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
         showError("Could not write " + target.getFileName());
         return false;
     }
+    // With ADM saying what its channels are for, as an exported one has.
+    if (isBw64(target))
+        engine::audioformats::writeAdm(temp.getFile(), heard, rate, bits, target.getFileNameWithoutExtension());
 
     // Whatever else plays the file as it was goes on playing it as it was.
     if (target.existsAsFile() && ! keepBeforeOverwriting(target))

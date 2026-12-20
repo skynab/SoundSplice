@@ -239,7 +239,7 @@ inline juce::String displayNameFor (ExportFormat format)
         case ExportFormat::WavPack:   return "WavPack (lossless, compressed)";
         case ExportFormat::M4a:       return "M4A / AAC (lossy, for Apple devices and podcasts)";
         case ExportFormat::Wave64:    return "Wave64 (uncompressed, past 4 GB)";
-        case ExportFormat::Bw64:      return "BW64 (uncompressed broadcast WAV, past 4 GB)";
+        case ExportFormat::Bw64:      return "BW64 (broadcast WAV with ADM, past 4 GB)";
     }
     return "WAV";
 }
@@ -561,8 +561,14 @@ inline bool writeAudioFile (const juce::File& file,
     if (ok && markNumbered)
         audioformats::markDiscreteChannels (file);
 
-    // BW64: the WAV just written, its header made BW64's in place.
+    // BW64: the WAV just written, its header made BW64's in place, and what
+    // its channels are for said as ADM has it, by BS.2094's common
+    // definitions (writeAdm). Not a failure if there's nothing to say:
+    // numbered channels have no ADM speakers.
     const bool made = ok && (options.format != ExportFormat::Bw64 || audioformats::convertToBw64 (file));
+    if (made && options.format == ExportFormat::Bw64)
+        audioformats::writeAdm (file, stated, options.sampleRate, resolvedBits,
+                                options.tags.title.isNotEmpty() ? options.tags.title : file.getFileNameWithoutExtension());
 
     // The tags the writer had no way to take: FLAC's blocks and MP3's ID3.
     const bool tagged = made && tags::finishFile (file, options.format == ExportFormat::Flac,

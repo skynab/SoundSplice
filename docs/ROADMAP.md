@@ -441,8 +441,14 @@ voice, podcast and restoration work:
     FLAC's own for the count: its seven are 6.1, not WAV's 7.0), on an AIFF a CHAN chunk, Core Audio's
     channel layout - and reading one back, or a CAF's chan chunk, gives the speakers it says
     (`engine/ChannelLayoutTags.h`, `audioformats::sayChannelLayout`). A Core Audio layout in another order than
-    WAV's (its film orders, its 7.1) isn't read: its channels would have to move. ⬜ Height a sphere can't give,
-    which measured HRTFs would · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ BW64's ADM metadata
+    WAV's (its film orders, its 7.1) isn't read: its channels would have to move. ✅ **BW64 with ADM**: a BW64
+    export, or save, says what its channels are for as the Audio Definition Model has it (ITU-R BS.2076 and
+    BS.2088): a chna chunk naming each channel's track, an axml chunk with one programme, content and object
+    playing them, all of it ITU-R BS.2094's common definitions - mono, stereo, 3.0, 5.0, 5.1, 7.1 and AmbiX's
+    HOA, each speaker where the mix puts it - but quad and 7.0, which BS.2094 has no pack for: those get a
+    pack of their own, of its speakers (`engine/Adm.h`). A WAV's or BW64's chna is read back too, and says more
+    than its header, as ADM files' masks are often 0. ⬜ Height a sphere can't give, which measured HRTFs
+    would · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ ADM objects, and reading an axml
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane
