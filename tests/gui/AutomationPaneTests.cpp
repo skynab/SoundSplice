@@ -266,3 +266,46 @@ TEST_CASE("The picker offers effect parameters and reports edits against them", 
     pane.setTargets(AutomationPane::trackTargets());
     REQUIRE(pane.target() == AutomationTarget::track(model::TrackParam::Gain));
 }
+
+TEST_CASE("A surround angle's lane is drawn the way it turns, round the back", "[gui][automation]")
+{
+    JuceFixture fixture;
+    AutomationPane pane;
+    pane.setSize(800, 240);
+
+    const auto angle   = AutomationTarget::track(model::TrackParam::SurroundAngle);
+    auto       targets = AutomationPane::trackTargets();
+    targets.push_back({ angle, "Surround angle", {}, automationRangeFor(model::TrackParam::SurroundAngle) });
+    pane.setTargets(targets);
+    pane.selectTarget(angle);
+    REQUIRE(pane.target() == angle);
+
+    // From 120 at beat 4 to -120 at beat 20: the short way is round the back.
+    model::AutomationLane lane;
+    lane.addPoint(4.0, 120.0f);
+    lane.addPoint(20.0, -120.0f);
+    pane.setLane("Pad", model::TrackType::Audio, lane, 64.0);
+
+    const auto image  = pane.createComponentSnapshot(pane.getLocalBounds(), true, 1.0f);
+    const auto bounds = pane.laneBoundsForTesting();
+    const int  height = bounds.getHeight();
+    const auto lineIn = [&](int fromY, int toY)
+    {
+        // Between the two points (beats 4 and 20 are x 206 and 590), the
+        // curve's orange and nothing else's.
+        for (int x = 230; x <= 570; ++x)
+            for (int y = fromY; y < toY; ++y)
+            {
+                const auto c = image.getPixelAt(x, y);
+                if (c.getRed() > 200 && c.getGreen() > 110 && c.getGreen() < 210 && c.getBlue() < 110)
+                    return true;
+            }
+        return false;
+    };
+
+    // Up off the top and back on at the bottom...
+    CHECK(lineIn(bounds.getY(), bounds.getY() + height / 10));
+    CHECK(lineIn(bounds.getBottom() - height / 10, bounds.getBottom()));
+    // ...never through the middle, which is ahead.
+    CHECK_FALSE(lineIn(bounds.getY() + height / 3, bounds.getBottom() - height / 3));
+}

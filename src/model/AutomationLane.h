@@ -78,6 +78,33 @@ public:
         return (float) (lower.value + (upper.value - lower.value) * t);
     }
 
+    /** valueAt for a lane of angles in degrees (a surround panner's), turning
+        the shorter way round between points as the engine plays it
+        (engine::AutomationCurve::angleAt): from 170 to -170 through 180. The
+        angle may be past 180 either way, the same direction less a whole
+        turn. */
+    float angleAt(double beat, float fallback = 0.0f) const
+    {
+        if (points_.empty())
+            return fallback;
+        if (beat <= points_.front().beat)
+            return points_.front().value;
+        if (beat >= points_.back().beat)
+            return points_.back().value;
+
+        auto hi = std::lower_bound(points_.begin(), points_.end(), beat,
+                                   [](const AutomationPoint& p, double b) { return p.beat < b; });
+        const AutomationPoint& upper = *hi;
+        const AutomationPoint& lower = *(hi - 1);
+
+        const double span = upper.beat - lower.beat;
+        if (span <= 0.0)
+            return lower.value;
+
+        const double turn = engine::shortestTurn(lower.value, upper.value);
+        return (float) (lower.value + turn * engine::shapedFraction(lower.shape, (beat - lower.beat) / span));
+    }
+
     /**
         The index of the point nearest @p beat within @p tolerance, or -1.
 

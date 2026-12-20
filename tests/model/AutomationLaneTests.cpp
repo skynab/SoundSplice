@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <model/AutomationLane.h>
+#include <engine/AutomationCurve.h>
 #include <model/AutomationWriter.h>
 
 using Catch::Approx;
@@ -264,4 +265,37 @@ TEST_CASE("A track records in its own automation mode, or the mix's when it has 
     REQUIRE(effectiveAutomationMode((int) AutomationMode::Write, AutomationMode::Read) == AutomationMode::Write);
     REQUIRE(effectiveAutomationMode((int) AutomationMode::Read, AutomationMode::Write) == AutomationMode::Read);
     REQUIRE(effectiveAutomationMode(17, AutomationMode::Touch) == AutomationMode::Touch); // unknown: the mix's
+}
+
+TEST_CASE("An angle lane turns the shorter way round, as the engine plays it", "[model][automation]")
+{
+    using soundsplice::engine::shortestTurn;
+    using soundsplice::model::CurveShape;
+
+    // Never more than half a circle; exactly half goes by the left.
+    REQUIRE(shortestTurn(170.0, -170.0) == Approx(20.0));
+    REQUIRE(shortestTurn(-170.0, 170.0) == Approx(-20.0));
+    REQUIRE(shortestTurn(30.0, 110.0) == Approx(80.0));
+    REQUIRE(shortestTurn(-90.0, 90.0) == Approx(-180.0));
+    REQUIRE(shortestTurn(180.0, -180.0) == Approx(0.0).margin(1.0e-9));
+
+    AutomationLane lane;
+    lane.addPoint(0.0, 150.0f);
+    lane.addPoint(4.0, -150.0f, CurveShape::SCurve);
+    lane.addPoint(8.0, -60.0f);
+    REQUIRE(lane.angleAt(2.0) == Approx(180.0f)); // behind...
+    REQUIRE(lane.valueAt(2.0) == Approx(0.0f));   // ...where a plain lane would be ahead
+    REQUIRE(lane.angleAt(1.0) == Approx(165.0f));
+    REQUIRE(shortestTurn(lane.angleAt(4.0), -150.0) == Approx(0.0).margin(1.0e-4)); // 210: -150, a turn on
+    REQUIRE(lane.angleAt(-1.0) == Approx(150.0f));
+    REQUIRE(lane.angleAt(9.0) == Approx(-60.0f));
+    REQUIRE(AutomationLane {}.angleAt(1.0, 45.0f) == 45.0f);
+
+    // The same angle the engine's curve gives, shapes and all, so what the
+    // pane draws is what plays.
+    soundsplice::engine::AutomationCurve curve;
+    for (const auto& point : lane.points())
+        curve.addPoint(point.beat, point.value, point.shape);
+    for (double beat = -0.5; beat <= 8.5; beat += 0.25)
+        REQUIRE(lane.angleAt(beat) == Approx(curve.angleAt(beat, 0.0f)));
 }

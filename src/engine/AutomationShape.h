@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 
 namespace soundsplice::engine
 {
@@ -39,6 +40,18 @@ inline double shapedFraction(CurveShape shape, double t) noexcept
         case CurveShape::SCurve:    return t * t * (3.0 - 2.0 * t);
     }
     return t;
+}
+
+/** The turn in degrees from @p from to @p to the shorter way round, from
+    -180 up to 180: exactly half a turn goes by the left (negative). Shared by
+    the engine's angle curves and the lanes that draw them, so a lane's line
+    goes the way the sound does. */
+inline double shortestTurn(double from, double to) noexcept
+{
+    double turn = std::fmod(to - from + 180.0, 360.0);
+    if (turn < 0.0)
+        turn += 360.0;
+    return turn - 180.0;
 }
 
 } // namespace soundsplice::engine

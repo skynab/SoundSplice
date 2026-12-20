@@ -457,29 +457,67 @@ private:
         path.startNewSubPath((float) lane.getX(), yFor(points.front().value));
         started = true;
 
+        // A lane of angles turns the shorter way round between points, as it
+        // plays (AutomationLane::angleAt): its values come unwrapped, and a
+        // turn on past 180 runs off the top and comes back on at the bottom.
+        const bool wraps       = automationWraps(target());
+        const auto lineBetween = [&](float fromX, double from, float x, double to)
+        {
+            if (! wraps)
+            {
+                path.lineTo(x, yFor((float) to));
+                return;
+            }
+            for (const auto& piece : automation_.wrappedLines(fromX, from, x, to, range, (float) lane.getY(),
+                                                              (float) lane.getHeight()))
+            {
+                if (path.getCurrentPosition().getDistanceFrom({ piece.x0, piece.y0 }) > 0.01f)
+                    path.startNewSubPath(piece.x0, piece.y0);
+                path.lineTo(piece.x1, piece.y1);
+            }
+        };
+
         // A shaped segment is drawn from the lane's own valueAt, sampled a few
         // pixels apart, so the line on screen is the one that plays.
         for (size_t i = 0; i < points.size(); ++i)
         {
             const auto& point = points[i];
             const float x     = timeline_.xForBeat(point.beat);
-
-            if (i > 0 && points[i - 1].shape == model::CurveShape::Hold)
+            if (i == 0)
             {
-                path.lineTo(x, yFor(points[i - 1].value));
+                path.lineTo(x, yFor(point.value));
+                continue;
             }
-            else if (i > 0 && points[i - 1].shape != model::CurveShape::Linear)
+
+            const auto&  from  = points[i - 1];
+            const float  fromX = timeline_.xForBeat(from.beat);
+            const double end   = wraps ? from.value + engine::shortestTurn(from.value, point.value) : point.value;
+            if (from.shape == model::CurveShape::Hold)
             {
-                const auto& from  = points[i - 1];
-                const float fromX = timeline_.xForBeat(from.beat);
-                const int   steps = juce::jlimit(2, 256, (int) ((x - fromX) / 3.0f));
+                // A step, not a turn: the value jumps at the point.
+                path.lineTo(x, yFor(from.value));
+                path.lineTo(x, yFor(point.value));
+            }
+            else if (from.shape != model::CurveShape::Linear)
+            {
+                const int steps = juce::jlimit(2, 256, (int) ((x - fromX) / 3.0f));
+                float     lastX = fromX;
+                double    last  = from.value;
                 for (int k = 1; k < steps; ++k)
                 {
-                    const double beat = from.beat + (point.beat - from.beat) * k / steps;
-                    path.lineTo(timeline_.xForBeat(beat), yFor(lane_.valueAt(beat)));
+                    const double beat  = from.beat + (point.beat - from.beat) * k / steps;
+                    const float  beatX = timeline_.xForBeat(beat);
+                    const double value = wraps ? lane_.angleAt(beat) : lane_.valueAt(beat);
+                    lineBetween(lastX, last, beatX, value);
+                    lastX = beatX;
+                    last  = value;
                 }
+                lineBetween(lastX, last, x, end);
             }
-            path.lineTo(x, yFor(point.value));
+            else
+            {
+                lineBetween(fromX, from.value, x, end);
+            }
         }
 
         path.lineTo((float) lane.getRight(), yFor(points.back().value));

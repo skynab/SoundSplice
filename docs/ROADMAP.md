@@ -417,8 +417,9 @@ voice, podcast and restoration work:
     Panner (its settings menu) puts it anywhere round the listener - its mono or stereo source, panned after
     its fader between the two speakers either side at constant power (BS.775's and BS.2051's speaker
     angles), a stereo one's channels as far apart as its Width, some of it to the LFE if asked; its effects
-    run on the source, and its angle can be automated, turning the shorter way round between points
-    (`app/SurroundPanner.h`, `MixerTrack::renderPanned`, `AutomationCurve::angleAt`).
+    run on the source, and its angle can be automated, turning the shorter way round between points - and
+    its lane draws it so, a turn across the back going off the top and back on at the bottom
+    (`app/SurroundPanner.h`, `MixerTrack::renderPanned`, `AutomationCurve::angleAt`, `AutomationGeometry::wrappedLines`).
     ✅ **Ambisonic mixes**: Edit > Mix Format has first-, second- and third-order ambisonics (AmbiX: ACN order,
     SN3D; `model::Song::mixAmbisonicOrder`). Every clip is encoded at where it's for - a track's speakers, a
     5.1 bed's speakers, an AmbiX file in place - and a panned track wherever its panner puts it, with a Height

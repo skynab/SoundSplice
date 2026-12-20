@@ -95,10 +95,7 @@ public:
         if (span <= 0.0)
             return lower.value;
 
-        double turn = std::fmod((double) upper.value - lower.value + 180.0, 360.0);
-        if (turn < 0.0)
-            turn += 360.0;
-        turn -= 180.0;
+        const double turn = shortestTurn(lower.value, upper.value);
         return (float) (lower.value + turn * shapedFraction(lower.shape, (beat - lower.beat) / span));
     }
 

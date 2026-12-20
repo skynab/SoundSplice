@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "model/EffectParams.h"
 #include "model/Track.h"
@@ -81,6 +82,14 @@ struct AutomationTarget
         return { model::TrackParam::Gain, slot, kind, std::move(paramId) };
     }
 };
+
+/** True if @p target's lane wraps round: a surround panner's angle, whose
+    top and bottom (180 and -180) are the same place behind the listener,
+    and which turns the shorter way round between points. */
+inline bool automationWraps(const AutomationTarget& target)
+{
+    return ! target.isEffect() && target.trackParam == model::TrackParam::SurroundAngle;
+}
 
 namespace automationdetail
 {
@@ -177,6 +186,63 @@ struct AutomationGeometry
         const float t      = std::clamp(1.0f - (y - laneTop - verticalMargin) / usable, 0.0f, 1.0f);
 
         return range.minValue + t * (range.maxValue - range.minValue);
+    }
+
+    /** A straight piece of a lane's line, in pixels. */
+    struct Line
+    {
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+    };
+
+    /**
+        The line from (@p x0, @p from) to (@p x1, @p to) in a lane that wraps
+        round (automationWraps), as the pieces it's drawn in. The values are
+        unwrapped, as model::AutomationLane::angleAt gives them, so a line
+        turning on past the top runs off it and comes back on at the bottom,
+        as an angle turns past 180 to -180 - and past the bottom, back on at
+        the top. A line that stays inside the range is one piece.
+    */
+    std::vector<Line> wrappedLines(float x0, double from, float x1, double to, const AutomationRange& range,
+                                   float laneTop, float laneHeight) const
+    {
+        const double min  = range.minValue;
+        const double span = (double) range.maxValue - min;
+        const auto   yFor = [&](double value) { return yForValue((float) value, range, laneTop, laneHeight); };
+        if (span <= 0.0)
+            return { { x0, yFor(from), x1, yFor(to) } };
+
+        // Its ends, and the edges it crosses between them: a whole turn on
+        // from the bottom, strictly inside, in the order it reaches them.
+        std::vector<double> stops { from };
+        const double low  = std::min(from, to);
+        const double high = std::max(from, to);
+        for (double turns = std::ceil((low - min) / span); min + turns * span < high; ++turns)
+            if (min + turns * span > low)
+                stops.push_back(min + turns * span);
+        if (to < from)
+            std::reverse(stops.begin() + 1, stops.end());
+        stops.push_back(to);
+
+        const auto xAt = [&](size_t i)
+        {
+            if (i == 0)
+                return x0;
+            if (i + 1 == stops.size())
+                return x1;
+            return x0 + (x1 - x0) * (float) ((stops[i] - from) / (to - from));
+        };
+
+        std::vector<Line> lines;
+        for (size_t i = 1; i < stops.size(); ++i)
+        {
+            // Drawn a whole number of turns back into the range; a piece
+            // already in it (one ending on an edge included) stays put.
+            const double middle = 0.5 * (stops[i - 1] + stops[i]);
+            const double shift  = middle >= min && middle <= range.maxValue ? 0.0
+                                                                            : std::floor((middle - min) / span) * span;
+            lines.push_back({ xAt(i - 1), yFor(stops[i - 1] - shift), xAt(i), yFor(stops[i] - shift) });
+        }
+        return lines;
     }
 
     /** True if (@p pointX, @p pointY) is within grabRadius of (@p x, @p y). */
