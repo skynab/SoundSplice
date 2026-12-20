@@ -22,7 +22,7 @@ struct ClipData
     int    numChannels      = 0;
     int    lengthSamples    = 0;
 
-    /** The speakers the file's channels are for (speakers::layoutOfReader),
+    /** The speakers the file's channels are for (audioformats::channelLayoutOf),
         from which a clip's routes into the mix are worked out. Empty: the
         default for numChannels. */
     juce::AudioChannelSet layout;

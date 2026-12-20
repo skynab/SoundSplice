@@ -547,3 +547,31 @@ TEST_CASE("Stereo, and a WAV that already says, aren't marked", "[engine][pcmcon
     Bytes junk(96, 0x42);
     REQUIRE_FALSE(discreteChannelPatch(readerOf(junk), junk.size()));
 }
+
+TEST_CASE("A CAF file's chan chunk is kept for its reader", "[engine][pcmcontainer]")
+{
+    // Six channels, with a chan chunk before the samples, as Core Audio
+    // writes one: a bitmap of 5.1 with side surrounds.
+    auto file = cafWith("lpcm", 0, 12, 6, 16, Bytes(24, 0));
+    Bytes chan;
+    put(chan, "chan");
+    putBE(chan, 12, 8);
+    Bytes layout;
+    putBE(layout, 1u << 16, 4); // UseChannelBitmap
+    putBE(layout, 0x60f, 4);
+    putBE(layout, 0, 4);
+    chan.insert(chan.end(), layout.begin(), layout.end());
+    const char* data = "data";
+    const auto  at   = std::search(file.begin(), file.end(), data, data + 4);
+    REQUIRE(at != file.end());
+    file.insert(at, chan.begin(), chan.end());
+
+    const auto parsed = parseCaf(readerOf(file), file.size());
+    REQUIRE(parsed);
+    CHECK(parsed->coreAudioLayout == layout);
+    CHECK(parsed->frames == 2);
+
+    // Without one, nothing.
+    const auto plain = cafWith("lpcm", 0, 12, 6, 16, Bytes(24, 0));
+    CHECK(parseCaf(readerOf(plain), plain.size())->coreAudioLayout.empty());
+}

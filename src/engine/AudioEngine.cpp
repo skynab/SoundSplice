@@ -1,4 +1,5 @@
 #include "engine/AudioEngine.h"
+#include "engine/AudioFormats.h"
 #include "engine/HqStretch.h"
 
 #include "engine/SequenceAudioFormat.h"
@@ -127,7 +128,7 @@ std::unique_ptr<ClipData> AudioEngine::decodeAudioFile(const juce::File& file)
     clip->sourceSampleRate = reader->sampleRate;
     clip->numChannels      = numChannels;
     clip->lengthSamples    = length;
-    clip->layout           = speakers::layoutOfReader(*reader);
+    clip->layout           = audioformats::channelLayoutOf(*reader, file);
     return clip;
 }
 
@@ -205,7 +206,7 @@ std::shared_ptr<ClipData> AudioEngine::openStreamedClip(const juce::File& file)
     clip->numChannels      = juce::jmax(1, (int) reader->numChannels);
     clip->lengthSamples    = (int) juce::jmin<juce::int64>(reader->lengthInSamples,
                                                            (juce::int64) std::numeric_limits<int>::max());
-    clip->layout           = speakers::layoutOfReader(*reader);
+    clip->layout           = audioformats::channelLayoutOf(*reader, file);
     clip->stream           = streamer_.open(std::move(reader));
     return clip;
 }

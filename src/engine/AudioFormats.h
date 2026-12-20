@@ -48,11 +48,26 @@ namespace audioformats
         leaving the file as it was, if it isn't laid out as JUCE lays one out. */
     bool convertToBw64(const juce::File& file);
 
-    /** Which speaker each of @p file's channels is for, as its header says
-        (a WAV's or Wave64's channel mask), or as WAV has it for that many
-        channels when it doesn't say. Empty if it can't be read. See
-        engine/SpeakerLayout.h. */
+    /** Which speaker each of @p file's channels is for, as it says (a WAV's
+        or Wave64's channel mask, a FLAC's Vorbis comment, an AIFF's or CAF's
+        channel layout), or as its format has it for that many channels when
+        it doesn't say. Empty if it can't be read. See engine/SpeakerLayout.h. */
     juce::AudioChannelSet channelLayoutOf(const juce::File& file);
+
+    /** channelLayoutOf for @p file, open already in @p reader: what the
+        reader says, and for FLAC and AIFF, whose JUCE readers don't, what the
+        file does (engine/ChannelLayoutTags.h). Unsaid, a FLAC file's seven
+        channels are its 6.1, not WAV's 7.0. */
+    juce::AudioChannelSet channelLayoutOf(juce::AudioFormatReader& reader, const juce::File& file);
+
+    /** Makes the FLAC or AIFF file of more than two channels that JUCE's
+        writer left at @p file, with only their count, say they're for
+        @p layout's speakers - or for none, numbered channels, AmbiX's among
+        them: a Vorbis comment in a FLAC, a CHAN chunk on an AIFF. Nothing to
+        do, and true, for a FLAC laid out as FLAC's own for that many. False,
+        leaving the file as it was, for any other file, or a speaker neither
+        format can name. */
+    bool sayChannelLayout(const juce::File& file, const juce::AudioChannelSet& layout);
 
     /** Makes the WAV of more than two channels that JUCE's writer left at
         @p file, with no speakers given, say its channels are for no speaker

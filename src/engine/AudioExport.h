@@ -491,7 +491,9 @@ inline bool writeAudioFile (const juce::File& file,
     // More than two channels are said to be for their speakers, where the
     // format can say: given only a count, JUCE's WAV writer would choose
     // speakers of its own (its 7.1 isn't the one a WAV holds). Numbered
-    // channels are marked so after the write (markDiscreteChannels).
+    // channels are marked so after the write (markDiscreteChannels), and
+    // FLAC's and AIFF's channels, which their writers take only a count of,
+    // too (sayChannelLayout).
     const int  channels   = buffer.getNumChannels();
     // Ambisonics has no WAV speakers to say: AmbiX in a WAV is its channels,
     // numbered, in ACN order.
@@ -565,6 +567,11 @@ inline bool writeAudioFile (const juce::File& file,
     // The tags the writer had no way to take: FLAC's blocks and MP3's ID3.
     const bool tagged = made && tags::finishFile (file, options.format == ExportFormat::Flac,
                                                   options.format == ExportFormat::Mp3, options.tags);
+
+    // After the tags, which replace a FLAC's comments with theirs. Not a
+    // failure if it can't: the file still holds every channel.
+    if (tagged && channels > 2 && (options.format == ExportFormat::Flac || options.format == ExportFormat::Aiff))
+        audioformats::sayChannelLayout (file, layout);
 
     if (! made || ! tagged)
         file.deleteFile();

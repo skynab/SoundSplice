@@ -13,6 +13,7 @@ add_executable(soundsplice_tests
   engine/MetronomeMathTests.cpp
   engine/RawPcmTests.cpp
   engine/PcmContainersTests.cpp
+  engine/ChannelLayoutTagsTests.cpp
   engine/Mp4TagsTests.cpp
   engine/VarispeedTests.cpp
   engine/ResampleTests.cpp

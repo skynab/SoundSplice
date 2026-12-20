@@ -10,6 +10,7 @@
 #include <opusfile.h>
 #include <wavpack.h>
 
+#include "engine/ChannelLayoutTags.h"
 #include "engine/Dither.h"
 #include "engine/Resample.h"
 
@@ -35,6 +36,39 @@ namespace soundsplice::engine
 {
 namespace
 {
+    /** A file's channels as layouttags reads what it says about them. A
+        file saying it's AmbiX reads as numbered channels, as a WAV of AmbiX
+        does: whether to hear them as ambisonics is the clip's mark
+        (model::Clip::ambisonic), which Edit > Channels Are Ambisonics sets. */
+    juce::AudioChannelSet layoutStated(const layouttags::Stated& stated, int channels)
+    {
+        if (stated.mask == 0)
+            return juce::AudioChannelSet::discreteChannels(channels);
+        return speakers::layoutFromMask(stated.mask, channels);
+    }
+
+    /** Reads @p in at an offset, as pcmcontainer and layouttags read. */
+    pcmcontainer::ReadAt readerOver(juce::InputStream& in)
+    {
+        return [&in](std::uint64_t offset, std::uint8_t* destination, std::size_t count)
+        {
+            return in.setPosition((juce::int64) offset) && in.read(destination, (int) count) == (int) count;
+        };
+    }
+
+    /** Writes @p patches over @p file in place, nothing else changing. */
+    bool applyPatches(const juce::File& file, const std::vector<pcmcontainer::Patch>& patches)
+    {
+        juce::FileOutputStream out(file); // opened for writing without being emptied
+        if (out.failedToOpen())
+            return false;
+        for (const auto& patch : patches)
+            if (! out.setPosition((juce::int64) patch.offset) || ! out.write(patch.bytes.data(), patch.bytes.size()))
+                return false;
+        out.flush();
+        return out.getStatus().wasOk();
+    }
+
     /** Zeros @p numSamples of each destination channel from @p offset. */
     void clearDestination(int* const* destChannels, int numDestChannels, int offset, int numSamples)
     {
@@ -101,7 +135,13 @@ namespace
         juce::AudioChannelSet getChannelLayout() override
         {
             const int channels = container_.format.channels;
-            if (! container_.channelMask || channels <= 2)
+            if (channels <= 2)
+                return speakers::defaultLayout(channels);
+            if (! container_.coreAudioLayout.empty())
+                if (const auto stated = layouttags::parseCoreAudioLayout(container_.coreAudioLayout.data(),
+                                                                         container_.coreAudioLayout.size(), channels))
+                    return layoutStated(*stated, channels);
+            if (! container_.channelMask)
                 return speakers::defaultLayout(channels);
             return speakers::layoutFromMask(*container_.channelMask, channels);
         }
@@ -952,7 +992,86 @@ namespace audioformats
         std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
         if (reader == nullptr || reader->numChannels == 0)
             return {};
-        return speakers::layoutOfReader(*reader);
+        return channelLayoutOf(*reader, file);
+    }
+
+    juce::AudioChannelSet channelLayoutOf(juce::AudioFormatReader& reader, const juce::File& file)
+    {
+        const auto fromReader = speakers::layoutOfReader(reader);
+        const int  channels   = fromReader.size();
+        const auto format     = reader.getFormatName();
+        const bool flac       = format == "FLAC file";
+        if (channels <= 2 || (! flac && format != "AIFF file"))
+            return fromReader;
+
+        juce::FileInputStream in(file);
+        if (in.failedToOpen())
+            return fromReader;
+        const auto read   = readerOver(in);
+        const auto length = (std::uint64_t) in.getTotalLength();
+
+        if (flac)
+        {
+            if (const auto mask = layouttags::flacChannelMask(read, length))
+                return layoutStated({ *mask, 0 }, channels);
+            if (const auto mask = layouttags::flacDefaultMask(channels); mask != 0)
+                return speakers::layoutFromMask(mask, channels);
+            return fromReader;
+        }
+
+        if (const auto body = layouttags::aiffChannelLayout(read, length))
+            if (const auto stated = layouttags::parseCoreAudioLayout(body->data(), body->size(), channels))
+                return layoutStated(*stated, channels);
+        return fromReader;
+    }
+
+    bool sayChannelLayout(const juce::File& file, const juce::AudioChannelSet& layout)
+    {
+        const int  channels = layout.size();
+        const bool numbered = layout.isDiscreteLayout() || layout.getAmbisonicOrder() > 0;
+        const auto mask     = numbered ? 0u : speakers::maskFor(layout);
+        if (channels <= 2 || (! numbered && mask == 0))
+            return false;
+
+        std::vector<std::uint8_t>                       flac;
+        std::optional<std::vector<pcmcontainer::Patch>> patches;
+        {
+            juce::FileInputStream in(file);
+            std::uint8_t          magic[4] {};
+            if (in.failedToOpen() || in.read(magic, sizeof magic) != (int) sizeof magic)
+                return false;
+
+            if (std::memcmp(magic, "fLaC", 4) == 0)
+            {
+                // Laid out as FLAC's own for that many, nothing needs saying,
+                // unless the file says something else already.
+                const auto length = (std::uint64_t) in.getTotalLength();
+                if (! numbered && mask == layouttags::flacDefaultMask(channels)
+                    && layouttags::flacChannelMask(readerOver(in), length).value_or(mask) == mask)
+                    return true;
+
+                // Its blocks come first, so the whole file is rewritten behind them.
+                flac.resize((std::size_t) in.getTotalLength());
+                if (! in.setPosition(0))
+                    return false;
+                for (std::size_t at = 0; at < flac.size();)
+                {
+                    const int chunk = (int) std::min<std::size_t>(flac.size() - at, 1u << 24);
+                    if (in.read(flac.data() + at, chunk) != chunk)
+                        return false;
+                    at += (std::size_t) chunk;
+                }
+            }
+            else
+            {
+                patches = layouttags::aiffChannelPatches(readerOver(in), (std::uint64_t) in.getTotalLength(),
+                                                         layouttags::coreAudioLayout({ mask, 0 }, channels));
+            }
+        }
+
+        if (! flac.empty())
+            return layouttags::setFlacChannelMask(flac, mask) && file.replaceWithData(flac.data(), flac.size());
+        return patches && applyPatches(file, *patches);
     }
 
     bool writeWavPack(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate, int bits,

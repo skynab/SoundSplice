@@ -38,6 +38,10 @@ struct PcmContainer
         particular. Nothing when the header doesn't say, as a plain
         WAVEFORMATEX doesn't. */
     std::optional<std::uint32_t> channelMask;
+
+    /** A CAF file's chan chunk as it is: Core Audio's AudioChannelLayout,
+        which layouttags::parseCoreAudioLayout reads. Empty if it has none. */
+    std::vector<std::uint8_t> coreAudioLayout;
 };
 
 namespace pcmcontainer
@@ -506,6 +510,12 @@ namespace pcmcontainer
                 if (! out.format.isValid() || bytes != (std::uint64_t) out.format.frameBytes())
                     return std::nullopt;
                 haveFormat = true;
+            }
+            else if (std::memcmp(chunk, "chan", 4) == 0 && size >= 12 && size <= 65536)
+            {
+                out.coreAudioLayout.resize((std::size_t) size);
+                if (! read(at + 12, out.coreAudioLayout.data(), out.coreAudioLayout.size()))
+                    out.coreAudioLayout.clear();
             }
             else if (std::memcmp(chunk, "data", 4) == 0)
             {

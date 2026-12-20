@@ -1037,3 +1037,58 @@ TEST_CASE("Listening on headphones hears a 5.1 mix binaurally, and only then", "
     CHECK(left > right);
     CHECK(right > 0.01f * levelOf(0));
 }
+
+TEST_CASE("A 7.0 mix exported as FLAC or AIFF keeps its speakers, and plays them in place", "[gui][multichannel]")
+{
+    JuceFixture fixture;
+    // L R C Ls Rs Lss Rss, as a WAV holds it - where a FLAC that doesn't say
+    // is FLAC's 6.1, and an AIFF that doesn't is anyone's guess.
+    const auto seven = engine::speakers::defaultLayout(7);
+
+    juce::AudioBuffer<float> audio(7, (int) (kRate * 4.0));
+    for (int i = 0; i < audio.getNumSamples(); ++i)
+    {
+        const auto v = (float) std::sin(2.0 * juce::MathConstants<double>::pi * 220.0 * i / kRate);
+        for (int ch = 0; ch < 7; ++ch)
+            audio.setSample(ch, i, levelOf(ch) * v);
+    }
+
+    for (const auto format : { engine::ExportFormat::Flac, engine::ExportFormat::Aiff })
+    {
+        const bool flac = format == engine::ExportFormat::Flac;
+        INFO((flac ? "FLAC" : "AIFF"));
+        const juce::TemporaryFile temp(flac ? ".flac" : ".aiff");
+        engine::ExportOptions     options;
+        options.format        = format;
+        options.sampleRate    = kRate;
+        options.bitsPerSample = 24;
+        options.channelLayout = seven;
+        options.tags.title    = "Seven";
+        REQUIRE(engine::writeAudioFile(temp.getFile(), audio, options));
+        CHECK(engine::audioformats::channelLayoutOf(temp.getFile()) == seven);
+
+        // A FLAC's tags and its speakers, side by side in its comments.
+        if (flac)
+        {
+            juce::MemoryBlock data;
+            REQUIRE(temp.getFile().loadFileAsData(data));
+            const std::string text(static_cast<const char*>(data.getData()), data.getSize());
+            CHECK(text.find("TITLE=Seven") != std::string::npos);
+            CHECK(text.find("WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x0637") != std::string::npos);
+        }
+
+        engine::AudioEngine engine(false);
+        engine.setMixChannels(7);
+        REQUIRE(engine.mixLayout() == seven);
+        playFile(engine, temp.getFile());
+        engine.setActiveTrackCount(1);
+
+        const auto rendered = render(engine);
+        REQUIRE(rendered.getNumChannels() == 7);
+        for (int ch = 0; ch < 7; ++ch)
+        {
+            INFO(ch);
+            CHECK_THAT(middlePeak(rendered, ch), WithinAbs(levelOf(ch), 0.003));
+        }
+    }
+}

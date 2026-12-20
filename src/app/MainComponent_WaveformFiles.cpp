@@ -335,6 +335,10 @@ bool MainComponent::writeOpenFileTo(const juce::File& target)
     // Not a failure if it can't: the file still holds every channel.
     if (markNumbered)
         engine::audioformats::markDiscreteChannels(temp.getFile());
+    // FLAC's and AIFF's writers take only a count, so the file says what
+    // its channels are for after.
+    if (buffer.getNumChannels() > 2 && target.hasFileExtension("flac;aif;aiff"))
+        engine::audioformats::sayChannelLayout(temp.getFile(), layout);
 
     // A BW64 file stays one: written as a WAV, then its header made BW64's.
     if (isBw64(target) && ! engine::audioformats::convertToBw64(temp.getFile()))

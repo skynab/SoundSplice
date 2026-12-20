@@ -416,3 +416,107 @@ TEST_CASE("A WAV of channels for no speaker reads back as that once it's marked"
     CHECK_FALSE(audioformats::markDiscreteChannels(surround));
     CHECK(audioformats::channelLayoutOf(surround) == juce::AudioChannelSet::create5point1());
 }
+
+TEST_CASE("FLAC and AIFF files say what their channels are for, once told", "[gui][audioformats][speakers]")
+{
+    using S = juce::AudioChannelSet;
+    TempFolder            temp;
+    juce::FlacAudioFormat flac;
+    juce::AiffAudioFormat aiff;
+
+    // JUCE's writers take only a count; told after, the file says, and every
+    // sample stays as it was.
+    const S layouts[] { speakers::defaultLayout(8), speakers::defaultLayout(7), S::create5point1(),
+                        speakers::layoutFromMask(0x60f, 6), S::discreteChannels(6) };
+    for (auto* format : { static_cast<juce::AudioFormat*>(&flac), static_cast<juce::AudioFormat*>(&aiff) })
+        for (const auto& layout : layouts)
+        {
+            INFO(format->getFormatName().toStdString() << ": " << layout.getDescription().toStdString());
+            const auto file = writeChannels(*format, temp.root.getNonexistentChildFile("mix", format == &flac ? ".flac" : ".aiff"),
+                                            layout, false);
+            const auto before = readAll(*open(file));
+            REQUIRE(audioformats::sayChannelLayout(file, layout));
+            CHECK(audioformats::channelLayoutOf(file) == layout);
+
+            const auto after = readAll(*open(file));
+            REQUIRE(after.getNumChannels() == before.getNumChannels());
+            REQUIRE(after.getNumSamples() == before.getNumSamples());
+            for (int ch = 0; ch < after.getNumChannels(); ++ch)
+                for (int i = 0; i < after.getNumSamples(); ++i)
+                    REQUIRE(after.getSample(ch, i) == before.getSample(ch, i));
+        }
+
+    // Unsaid, a FLAC's seven channels are FLAC's 6.1, and its eight WAV's 7.1:
+    // laid out as FLAC's own, nothing needs saying, and nothing is changed.
+    const auto seven = writeChannels(flac, temp.root.getChildFile("seven.flac"), speakers::defaultLayout(7), false);
+    CHECK(audioformats::channelLayoutOf(seven) == speakers::layoutFromMask(0x70f, 7));
+    const auto eight = writeChannels(flac, temp.root.getChildFile("eight.flac"), speakers::defaultLayout(8), false);
+    const auto bytes = eight.getSize();
+    REQUIRE(audioformats::sayChannelLayout(eight, speakers::defaultLayout(8)));
+    CHECK(eight.getSize() == bytes);
+    CHECK(audioformats::channelLayoutOf(eight) == speakers::defaultLayout(8));
+    // One that says otherwise is told again.
+    REQUIRE(audioformats::sayChannelLayout(eight, S::discreteChannels(8)));
+    CHECK(audioformats::channelLayoutOf(eight) == S::discreteChannels(8));
+    REQUIRE(audioformats::sayChannelLayout(eight, speakers::defaultLayout(8)));
+    CHECK(audioformats::channelLayoutOf(eight) == speakers::defaultLayout(8));
+
+    // AmbiX is said as numbered channels, as in a WAV; an AIFF says once.
+    const auto ambix = writeChannels(aiff, temp.root.getChildFile("ambix.aiff"), S::discreteChannels(4), false);
+    REQUIRE(audioformats::sayChannelLayout(ambix, S::ambisonic(1)));
+    CHECK(audioformats::channelLayoutOf(ambix) == S::discreteChannels(4));
+    CHECK_FALSE(audioformats::sayChannelLayout(ambix, S::quadraphonic()));
+
+    // Neither can name JUCE's own 7.1's rear speakers, and a WAV is neither.
+    const auto rears = writeChannels(aiff, temp.root.getChildFile("rears.aiff"), S::create7point1(), false);
+    CHECK_FALSE(audioformats::sayChannelLayout(rears, S::create7point1()));
+    juce::WavAudioFormat wav;
+    const auto wave = writeChannels(wav, temp.root.getChildFile("mix.wav"), S::create5point1(), true);
+    CHECK_FALSE(audioformats::sayChannelLayout(wave, S::create5point1()));
+}
+
+TEST_CASE("A CAF file's channel layout is read from its chan chunk", "[gui][audioformats][speakers]")
+{
+    TempFolder temp;
+
+    // Six channels of big-endian 16-bit PCM, with a chan chunk before the
+    // samples as Core Audio writes one: a bitmap, 5.1 with side surrounds.
+    const auto caf = [](bool withChan)
+    {
+        juce::MemoryOutputStream out;
+        out.write("caff", 4);
+        out.writeShortBigEndian(1);
+        out.writeShortBigEndian(0);
+        out.write("desc", 4);
+        out.writeInt64BigEndian(32);
+        out.writeDoubleBigEndian(48000.0);
+        out.write("lpcm", 4);
+        out.writeIntBigEndian(0);  // integer, big-endian
+        out.writeIntBigEndian(12); // bytes per packet
+        out.writeIntBigEndian(1);  // frames per packet
+        out.writeIntBigEndian(6);
+        out.writeIntBigEndian(16);
+        if (withChan)
+        {
+            out.write("chan", 4);
+            out.writeInt64BigEndian(12);
+            out.writeIntBigEndian(1 << 16); // UseChannelBitmap
+            out.writeIntBigEndian(0x60f);
+            out.writeIntBigEndian(0);
+        }
+        out.write("data", 4);
+        out.writeInt64BigEndian(4 + 12 * 4);
+        out.writeIntBigEndian(0);
+        for (int i = 0; i < 12 * 4; ++i)
+            out.writeByte(0);
+        return out.getMemoryBlock();
+    };
+
+    const auto said = temp.root.getChildFile("said.caf");
+    REQUIRE(said.replaceWithData(caf(true).getData(), caf(true).getSize()));
+    CHECK(audioformats::channelLayoutOf(said) == speakers::layoutFromMask(0x60f, 6));
+
+    const auto unsaid = temp.root.getChildFile("unsaid.caf");
+    REQUIRE(unsaid.replaceWithData(caf(false).getData(), caf(false).getSize()));
+    CHECK(audioformats::channelLayoutOf(unsaid) == speakers::defaultLayout(6));
+}

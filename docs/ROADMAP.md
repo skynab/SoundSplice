@@ -435,8 +435,14 @@ voice, podcast and restoration work:
     as speakers round the listener would sound - Brown and Duda's spherical head, no measured HRTF to license:
     each ear late by the way round the head and through its shadow, a little less treble from behind;
     ambisonics decoded first onto eighteen virtual speakers all round, max-rE (`engine/Binaural.h`). Exports
-    are as they were. ⬜ Height a sphere can't give, which measured HRTFs would · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ BW64's ADM metadata ·
-    ⬜ FLAC and AIFF don't keep a speaker layout (JUCE's writers have no say in it)
+    are as they were. ✅ **FLAC, AIFF and CAF keep their speakers**: JUCE's FLAC and AIFF writers take only a
+    channel count, so an export or a save says what more than two channels are for after - in a FLAC the
+    WAVEFORMATEXTENSIBLE_CHANNEL_MASK comment the reference encoder writes (only where its channels aren't
+    FLAC's own for the count: its seven are 6.1, not WAV's 7.0), on an AIFF a CHAN chunk, Core Audio's
+    channel layout - and reading one back, or a CAF's chan chunk, gives the speakers it says
+    (`engine/ChannelLayoutTags.h`, `audioformats::sayChannelLayout`). A Core Audio layout in another order than
+    WAV's (its film orders, its 7.1) isn't read: its channels would have to move. ⬜ Height a sphere can't give,
+    which measured HRTFs would · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ BW64's ADM metadata
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane
