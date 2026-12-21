@@ -6,6 +6,7 @@
 #include "AppFixture.h"
 #include "CommandTable.h"
 #include "ExportChoice.h"
+#include "StemNaming.h"
 #include "engine/AudioExport.h"
 #include "engine/AudioFormats.h"
 #include "engine/ClipRouting.h"
@@ -266,4 +267,58 @@ TEST_CASE("An AmbiX clip marked as ambisonics is decoded into a 5.1 mix", "[app]
     CHECK(middlePeak(out, 2) > 0.2f);
     CHECK(middlePeak(out, 3) < 1.0e-3f);                 // ambisonics has no LFE
     CHECK_THAT(middlePeak(out, 0), WithinAbs(middlePeak(out, 1), 0.002)); // and no side
+}
+
+TEST_CASE("A track of its own channel count: mono in a stereo mix, its stem one channel, and undone", "[app][multitrack][multichannel][trackchannels]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    const auto source = writeChannels(app, "stereo take", 2);
+    T::open(*app, source);
+    const int track = trackFor(app, source);
+
+    // Channels > Mono: kept with the project, and heard as one channel in
+    // the middle of the pair.
+    T::setTrackChannels(*app, track, 1);
+    REQUIRE(T::history(*app).current().tracks[(size_t) track].channels == 1);
+    CHECK(T::engine(*app).trackLayout(track) == S::mono());
+    const float mono = 0.5f * (levelOf(0) + levelOf(1));
+    const auto  mix  = readAll(exportAs(app, "mono mix", engine::ExportFormat::Wav));
+    REQUIRE(mix.getNumChannels() == 2);
+    CHECK_THAT(middlePeak(mix, 0), WithinAbs(mono, 0.003));
+    CHECK_THAT(middlePeak(mix, 1), WithinAbs(mono, 0.003));
+
+    // A stem of it is one channel.
+    app::ExportChoice choice;
+    choice.options.format        = engine::ExportFormat::Wav;
+    choice.options.sampleRate    = kRate;
+    choice.options.bitsPerSample = 24;
+    choice.options.dither        = false;
+    choice.options.contents      = engine::ExportContents::StemsOnly;
+    choice.tagging               = app::ExportTagging::None;
+    const auto master            = app.folder.getChildFile("stems only.wav");
+    T::exportTo(*app, master, choice);
+    REQUIRE(T::finishJob(*app));
+    const auto stems = app::stemFolderFor(master).findChildFiles(juce::File::findFiles, false, "*.wav");
+    juce::File ours;
+    for (const auto& file : stems)
+        if (file.getFileName().contains(juce::String(T::history(*app).current().tracks[(size_t) track].name)))
+            ours = file;
+    INFO(stems.size() << " stems");
+    REQUIRE(ours.existsAsFile());
+    const auto stem = readAll(ours);
+    REQUIRE(stem.getNumChannels() == 1);
+    CHECK_THAT(middlePeak(stem, 0), WithinAbs(mono, 0.003));
+
+    const auto project = app.folder.getChildFile("mono track.splice");
+    REQUIRE(T::saveProjectTo(*app, project));
+    CHECK(project.loadFileAsString().contains("TRACKCHANNELS 1"));
+
+    // Undone, it's as wide as the mix again.
+    REQUIRE(T::run(*app, commands::undo));
+    CHECK(T::history(*app).current().tracks[(size_t) track].channels == 0);
+    CHECK(T::engine(*app).trackLayout(track) == S::stereo());
+    const auto again = readAll(exportAs(app, "stereo mix", engine::ExportFormat::Wav));
+    CHECK_THAT(middlePeak(again, 0), WithinAbs(levelOf(0), 0.003));
+    CHECK_THAT(middlePeak(again, 1), WithinAbs(levelOf(1), 0.003));
 }

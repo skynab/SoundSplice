@@ -443,6 +443,25 @@ public:
         thread. */
     bool setTrackSpeakers(int index, TrackSpeakers speakers);
 
+    /** Gives track @p index a channel count of its own (model::Track::
+        channels): 0 for as wide as the mix, else 1, 2 or a mix format's 4
+        to 8. Its clips and effects are that wide, it reaches the mix speaker
+        by speaker, and a stem of it is that wide. A track panned around is as
+        wide as the mix whatever this says; buses always are, so the app gives
+        them 0. Reaches its clips at their next submission. True if its effect
+        chain was built again, so a plugin editor open on it has to close.
+        Message thread. */
+    bool setTrackChannels(int index, int channels);
+
+    /** The speakers track @p index renders on: its own channel count's, or
+        the mix's. */
+    juce::AudioChannelSet trackLayout(int index) const;
+
+    /** What renderOffline of @p soloTrack comes out as: a stem of a track of
+        its own channel count is that track's speakers, anything else the
+        mix's. */
+    juce::AudioChannelSet renderLayout(int soloTrack) const;
+
     /** Where a track panned around a surround mix (TrackSpeakers::Panned)
         is: @p angleDegrees around the listener (0 ahead, negative left, 180
         behind), a stereo source's two channels @p widthDegrees apart (0-180),
@@ -899,6 +918,8 @@ private:
     void mixForDevice(const juce::AudioBuffer<float>& mix, juce::AudioBuffer<float>& device, int numSamples) noexcept;
 
     std::array<TrackSpeakers, kMaxTracks> trackSpeakers_ {};
+    std::array<int, kMaxTracks>           trackChannels_ {}; // setTrackChannels's: 0 as the mix
+    std::array<std::pair<int, int>, kMaxTracks> routesKey_ {};  // what each track's routes were made for
 
     /** Whether track @p index is panned around the mix: on Panned, in a
         mix wider than stereo. */
@@ -906,6 +927,16 @@ private:
 
     /** Sets track @p index's pan pair from its speakers in this mix. */
     void updatePanPair(int index) noexcept;
+
+    /** Hands track @p index how its channels reach the mix's: none for a
+        track as wide as it, which goes in place. Only when that's changed,
+        through its queue; or with @p now, at once, which is only for while
+        the audio thread isn't running (when tracks are prepared). */
+    void pushTrackRoutes(int index, bool now = false);
+
+    /** Prepares track @p index for the channel count trackLayout now gives
+        it, with the callback out: its chain and its clips' built again. */
+    void setTrackChannelsNow(int index);
 
     /** Adds @p mix folded down (foldGains_) into @p device's first two
         channels. Audio thread. */
@@ -915,9 +946,10 @@ private:
     /** Folds @p block down into its own first two channels. Audio thread. */
     void foldInPlace(juce::AudioBuffer<float>& block, int numSamples) const noexcept;
 
-    /** makeSlotNode for a chain in this mix: a built-in made wide
-        (WideNode) for a mix of more than one channel group. */
-    std::unique_ptr<EffectProcessor> makeChainNode(const EffectSlotSpec& spec);
+    /** makeSlotNode for a chain of @p groups (speakers::channelGroups): a
+        built-in made wide (WideNode) for more than one. */
+    std::unique_ptr<EffectProcessor> makeChainNode(const EffectSlotSpec& spec,
+                                                   const std::vector<std::pair<int, int>>& groups);
 
     juce::String loadedClipName_;
     double       loadedClipSeconds_ = 0.0;

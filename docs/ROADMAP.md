@@ -452,7 +452,15 @@ voice, podcast and restoration work:
     HOA, each speaker where the mix puts it - but quad and 7.0, which BS.2094 has no pack for: those get a
     pack of their own, of its speakers (`engine/Adm.h`). A WAV's or BW64's chna is read back too, and says more
     than its header, as ADM files' masks are often 0. ⬜ A measured HRTF, for the height and the sense of in
-    front a model gives only roughly · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ ADM objects, and reading an axml
+    front a model gives only roughly · ✅ **Tracks of their own channel count**, as REAPER has them: a track's
+    settings menu > Channels makes it mono, stereo or any of the mix formats rather than as wide as the mix
+    (`model::Track::channels`). Its clips come in as they would to a mix of its speakers, its effects and its
+    clips' run at its width - a plugin on a stereo track in a 5.1 mix gets the track's pair, not the mix's front
+    one - and then it reaches the mix speaker by speaker, by the same rules a clip does (`routeClip`): a mono or
+    stereo track on its speakers, pan balancing them, a wider one in place, to the nearest speaker or folded down;
+    its output, its sends and its key alike (`MixerTrack::renderMapped`). A stem of it is as wide as it is
+    (`AudioEngine::renderLayout`). Buses stay as wide as the mix, and so does a track panned around ·
+    ⬜ ADM objects, and reading an axml
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane
@@ -482,8 +490,7 @@ The first five pull requests, all done:
 5. ✅ Loudness meter plus loudness normalization, sharing one EBU R128 implementation (Phase 2)
 
 What's left as of 0.8.0 (December 2026): CLAP hosting (Phase 5); M4A export on Linux, which waits on a
-BSD-licensed AAC encoder (Phase 8); and in 9.10, tracks of their own channel count, ADM objects and reading an
-axml, and a measured HRTF.
+BSD-licensed AAC encoder (Phase 8); and in 9.10, ADM objects and reading an axml, and a measured HRTF.
 
 Each effect in Phase 2 follows one checklist: DSP header in `src/engine/` → a Catch2 test pinning
 its response → `Processor` descriptor → presets → an entry in the effect menu. Most need no UI code.

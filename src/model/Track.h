@@ -110,6 +110,14 @@ struct Track
     // for the front pair. Pan moves the track between that pair.
     int                    speakers = 0;
 
+    // How many channels the track itself has, as REAPER's tracks do: 0 for
+    // as many as the mix, or 1 (mono), 2 (stereo) or a mix format's 4 to 8
+    // (engine::speakers::mixLayoutFor). Its clips, its effects and a stem of
+    // it are that wide, and it reaches the mix speaker by speaker, a mono or
+    // stereo one on its speakers above. Audio tracks only: a bus is always
+    // as wide as the mix, and so is a track panned around.
+    int                    channels = 0;
+
     // Panned around a surround mix (speakers 5, engine::TrackSpeakers::Panned):
     // where it is, in degrees around the listener (0 ahead, negative to the
     // left, 180 behind), how far apart a stereo source's two channels are,

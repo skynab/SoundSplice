@@ -58,6 +58,8 @@ struct MainComponentTestAccess
     /** Edit > Mix Format, and a track's Speakers in its settings menu. */
     static void setMixChannels(MainComponent& m, int channels)          { m.setMixChannels(channels); }
     static void setTrackSpeakers(MainComponent& m, int track, int speakers) { m.setTrackSpeakers(track, speakers); }
+    /** A track's settings menu > Channels. */
+    static void setTrackChannels(MainComponent& m, int track, int channels) { m.setTrackChannels(track, channels); }
     /** The surround panner moved, as a value typed into it does: one edit. */
     static void setSurroundPan(MainComponent& m, int track, float angle, float width, float lfe, float elevation = 0.0f)
     {

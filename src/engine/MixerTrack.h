@@ -8,6 +8,7 @@
 
 #include "engine/AudioFilePlayerNode.h"
 #include "engine/AutomationCurve.h"
+#include "engine/ClipRouting.h"
 #include "engine/EffectChain.h"
 #include "engine/MixRouting.h"
 #include "engine/ProcessContext.h"
@@ -95,6 +96,10 @@ struct MixerTrack
         // Whether another track listens to this one: if so its output is kept
         // in keyOutput for them.
         bool                                                           keepKey = false;
+
+        // A stem of a track of its own channel count: its own channels into
+        // output, as they are, rather than mapped into the mix's.
+        bool                                                           inPlace = false;
     };
 
     AudioFilePlayerNode      audioPlayer;
@@ -158,6 +163,15 @@ struct MixerTrack
     std::array<float, speakers::kMaxMixChannels>        ringAngles_ = speakers::ringAngles(juce::AudioChannelSet::stereo());
     int                                                 lfeChannel_ = -1;
     int                                                 ambisonicOrder_ = 0; // an ambisonic mix's, or 0
+    int                                                 mixChannels_ = 2;    // the mix's, as wide as the key is
+
+    // A track of its own channel count (model::Track::channels): how its
+    // channels reach the mix's - its output, its sends and its key - speaker
+    // by speaker (routeClip). Null for a track as wide as the mix, which goes
+    // in place. Handed over like the automation; the audio thread's own.
+    ClipRoutes*                     routes_ = nullptr;
+    rt::SpscRingBuffer<ClipRoutes*> routesInbox_   { 8 };
+    rt::SpscRingBuffer<ClipRoutes*> routesReclaim_ { 16 };
 
     TrackAutomation*                     automation_ = nullptr; // audio-thread owned
 
@@ -185,7 +199,44 @@ struct MixerTrack
         EffectChain* chainStraggler = nullptr;
         while (effectChainInbox_.pop(chainStraggler))
             delete chainStraggler;
+
+        collectRetiredRoutes();
+        delete routes_;
+        ClipRoutes* routesStraggler = nullptr;
+        while (routesInbox_.pop(routesStraggler))
+            delete routesStraggler;
     }
+
+    /** Hands the audio thread how this track's channels reach the mix's, or
+        null for in place: a track as wide as the mix. */
+    void setRoutes(ClipRoutes* routes)
+    {
+        if (! routesInbox_.push(routes))
+            delete routes;
+    }
+
+    void collectRetiredRoutes()
+    {
+        ClipRoutes* retired = nullptr;
+        while (routesReclaim_.pop(retired))
+            delete retired;
+    }
+
+    /** As setRoutes, at once: only while the audio thread isn't running, as
+        when tracks are prepared. Whatever was on its way is dropped. */
+    void setRoutesNow(ClipRoutes* routes)
+    {
+        ClipRoutes* pending = nullptr;
+        while (routesInbox_.pop(pending))
+            delete pending;
+        collectRetiredRoutes();
+        delete routes_;
+        routes_ = routes;
+    }
+
+    /** Whether the track has a channel count of its own, other than the
+        mix's (set in prepare). */
+    bool ownLayout() const noexcept { return channels_ != mixChannels_; }
 
     /** Hands ownership of a rebuilt chain to the audio thread. Structural
         changes only — parameters are set on the live nodes' atomics. */
@@ -220,21 +271,24 @@ struct MixerTrack
             delete retired;
     }
 
-    /** For a mix of @p mix's shape (stereo by default): every buffer the
-        track renders through is that wide. */
-    void prepare(double sampleRate, int blockSize, const MixShape& mix = {})
+    /** For a track of @p shape (stereo by default): every buffer the track
+        renders through is that wide, but for its key, which is as wide as
+        the mix - @p mixChannels, or the track's own if 0. A track of its own
+        channel count is mapped into the mix's (setRoutes). */
+    void prepare(double sampleRate, int blockSize, const MixShape& shape = {}, int mixChannels = 0)
     {
-        channels_   = juce::jlimit(1, speakers::kMaxMixChannels, mix.channels);
-        meterSides_ = mix.sides;
-        ringAngles_ = mix.angles;
-        lfeChannel_ = mix.lfe;
-        ambisonicOrder_ = mix.ambisonicOrder;
+        channels_   = juce::jlimit(1, speakers::kMaxMixChannels, shape.channels);
+        meterSides_ = shape.sides;
+        ringAngles_ = shape.angles;
+        lfeChannel_ = shape.lfe;
+        ambisonicOrder_ = shape.ambisonicOrder;
+        mixChannels_    = mixChannels > 0 ? juce::jlimit(1, speakers::kMaxMixChannels, mixChannels) : channels_;
 
         audioPlayer.prepare(sampleRate, blockSize);
         scratch.setSize(channels_, juce::jmax(1, blockSize));
         busInput.setSize(channels_, juce::jmax(1, blockSize));
         busInput.clear();
-        keyOutput.setSize(channels_, juce::jmax(1, blockSize));
+        keyOutput.setSize(mixChannels_, juce::jmax(1, blockSize));
         keyOutput.clear();
         compensation_.setSize(channels_, kMaxCompensation);
         compensation_.clear();
@@ -406,6 +460,91 @@ private:
         }
     }
 
+    /** renderRouted's end for a track of its own channel count: each of the
+        mix's channels takes what routes_ sends it of the track's, at the
+        fader and pan, pan balancing the pair of the mix the track's speakers
+        are (panFirst), into the output, the sends and the key. A stem of it
+        (inPlace) is the track's own channels as they are, a stereo one
+        balanced by pan. The meters show the track's own channels. */
+    void renderMapped(const Destinations& to, int numSamples, float gainStart, float gainEnd,
+                      float panStart, float panEnd) noexcept
+    {
+        const auto& routes = *routes_;
+        const int   pairA  = panFirst.load(std::memory_order_relaxed);
+        const int   pairB  = panSecond.load(std::memory_order_relaxed);
+
+        // Into @p target, every mix channel's share of the track's, at the
+        // fader's ramp times @p scale, panned if @p withPan.
+        const auto addMapped = [&](juce::AudioBuffer<float>& target, float start, float end, bool withPan)
+        {
+            for (int o = 0; o < juce::jmin(routes.outputs, target.getNumChannels()); ++o)
+            {
+                const float atStart = start * (withPan ? panGainBetween(o, pairA, pairB, panStart) : 1.0f);
+                const float atEnd   = end * (withPan ? panGainBetween(o, pairA, pairB, panEnd) : 1.0f);
+                for (int t = 0; t < routes.count[(size_t) o]; ++t)
+                {
+                    const auto& term = routes.terms[(size_t) o][(size_t) t];
+                    if (term.source < 0 || term.source >= scratch.getNumChannels())
+                        continue;
+                    const float a = atStart * term.gain, b = atEnd * term.gain;
+                    if (a == b)
+                        target.addFrom(o, 0, scratch, term.source, 0, numSamples, a);
+                    else
+                        target.addFromWithRamp(o, 0, scratch.getReadPointer(term.source), numSamples, a, b);
+                }
+            }
+        };
+
+        if (to.inPlace)
+        {
+            if (to.output != nullptr)
+                for (int ch = 0; ch < juce::jmin(channels_, to.output->getNumChannels()); ++ch)
+                {
+                    const float a = gainStart * (channels_ == 2 ? panGainFor(ch, panStart) : 1.0f);
+                    const float b = gainEnd * (channels_ == 2 ? panGainFor(ch, panEnd) : 1.0f);
+                    if (a == b)
+                        to.output->addFrom(ch, 0, scratch, ch, 0, numSamples, a);
+                    else
+                        to.output->addFromWithRamp(ch, 0, scratch.getReadPointer(ch), numSamples, a, b);
+                }
+        }
+        else
+        {
+            // Pre-fader sends: what the effects made, at the send's level.
+            for (int s = 0; s < to.sendCount; ++s)
+                if (auto* target = to.sends[(size_t) s]; target != nullptr && to.sendPreFader[(size_t) s])
+                    addMapped(*target, to.sendGains[(size_t) s], to.sendGains[(size_t) s], false);
+
+            if (to.output != nullptr)
+                addMapped(*to.output, gainStart, gainEnd, true);
+
+            for (int s = 0; s < to.sendCount; ++s)
+                if (auto* target = to.sends[(size_t) s]; target != nullptr && ! to.sendPreFader[(size_t) s])
+                    addMapped(*target, gainStart * to.sendGains[(size_t) s], gainEnd * to.sendGains[(size_t) s], true);
+        }
+
+        if (to.keepKey)
+        {
+            keyOutput.clear(0, numSamples);
+            addMapped(keyOutput, gainStart, gainEnd, true);
+        }
+
+        const float peakGain = std::max(std::abs(gainStart), std::abs(gainEnd));
+        float       peaks[2] { 0.0f, 0.0f };
+        for (int ch = 0; ch < scratch.getNumChannels(); ++ch)
+        {
+            float        peak = 0.0f;
+            const float* data = scratch.getReadPointer(ch);
+            for (int i = 0; i < numSamples; ++i)
+                peak = std::max(peak, std::abs(data[i]) * peakGain);
+            const auto side = ch < speakers::kMaxMixChannels ? meterSides_[(size_t) ch] : 3;
+            if (side & 1) peaks[0] = std::max(peaks[0], peak);
+            if (side & 2) peaks[1] = std::max(peaks[1], peak);
+        }
+        channelPeak_[0].store(peaks[0], std::memory_order_relaxed);
+        channelPeak_[1].store(peaks[1], std::memory_order_relaxed);
+    }
+
     static float decibelsAt(const AutomationCurve* curve, double beat, float staticDb)
     {
         return juce::Decibels::decibelsToGain(curve != nullptr ? curve->valueAt(beat, staticDb) : staticDb);
@@ -509,6 +648,14 @@ public:
             automation_ = incoming;
         }
 
+        ClipRoutes* incomingRoutes = nullptr;
+        while (routesInbox_.pop(incomingRoutes))
+        {
+            if (routes_ != nullptr)
+                routesReclaim_.push(routes_);
+            routes_ = incomingRoutes;
+        }
+
         const bool audible = ! muted.load(std::memory_order_relaxed) && to.audible;
 
         if (! audible)
@@ -557,6 +704,20 @@ public:
         // A track panned around a surround mix places its source after the
         // fader, sends and all (renderPanned).
         const bool panned = channels_ > 2 && surroundPanned.load(std::memory_order_relaxed);
+
+        // One of its own channel count is mapped into the mix's (renderMapped).
+        if (routes_ != nullptr && ! panned)
+        {
+            const double startBeat = context.transport.ppqPosition;
+            const double endBeat   = startBeat + beatsPerBlock(context);
+            const float  dB        = gainDb.load(std::memory_order_relaxed);
+            const float  centre    = pan.load(std::memory_order_relaxed);
+            const auto*  panCurve  = automationPan();
+            renderMapped(to, numSamples, decibelsAt(automationGain(), startBeat, dB), decibelsAt(automationGain(), endBeat, dB),
+                         panCurve != nullptr ? panCurve->valueAt(startBeat, centre) : centre,
+                         panCurve != nullptr ? panCurve->valueAt(endBeat, centre) : centre);
+            return;
+        }
 
         // Pre-fader sends: what the effects made, at the send's level.
         for (int s = 0; s < to.sendCount && ! panned; ++s)

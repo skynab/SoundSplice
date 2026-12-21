@@ -531,7 +531,7 @@ MainComponent::TaskOutcome MainComponent::renderAndWrite(const ExportTask& task,
     // is folded down to stereo for one that can't - before its loudness is
     // measured, so the measurement is of what's written.
     auto write          = task.write;
-    write.channelLayout = engine_.mixLayout();
+    write.channelLayout = engine_.renderLayout(task.render.soloTrack);
     if (! engine::keepsChannels(write.format, buffer.getNumChannels()))
         buffer = engine::speakers::foldToStereo(buffer, write.channelLayout);
 

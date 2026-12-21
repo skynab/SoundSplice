@@ -193,6 +193,7 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/MacrosTests.cpp
     gui/ScriptingTests.cpp
     gui/OfflineRenderTests.cpp
+    gui/TrackChannelsTests.cpp
     gui/PreferencesDialogTests.cpp
     gui/ThemeTests.cpp
     gui/ScreensetsTests.cpp

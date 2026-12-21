@@ -515,6 +515,10 @@ inline std::string serialize(const Song& song)
         // panner only if it's been moved.
         if (track.speakers != 0)
             out << "TRACKSPEAKERS " << track.speakers << "\n";
+
+        // Only for a track of its own channel count.
+        if (track.channels != 0)
+            out << "TRACKCHANNELS " << track.channels << "\n";
         if (track.surroundAngle != 0.0f || track.surroundWidth != 60.0f || track.surroundLfe != 0.0f
             || track.surroundElevation != 0.0f)
         {
@@ -1162,6 +1166,12 @@ inline bool deserialize(const std::string& text, Song& out, std::string* errorOu
         {
             const int speakers = std::atoi(rest.c_str());
             track.speakers     = speakers >= 0 && speakers <= 5 ? speakers : 0;
+        }
+
+        if (readTagged("TRACKCHANNELS", rest))
+        {
+            const int channels = std::atoi(rest.c_str());
+            track.channels     = channels == 1 || channels == 2 || (channels >= 4 && channels <= 8) ? channels : 0;
         }
 
         if (readTagged("TRACKSURROUND", rest))

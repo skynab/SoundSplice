@@ -808,11 +808,22 @@ void MainComponent::showTrackSettingsMenu(int trackIndex)
                          surround && engine::mixHasSpeakers(mix, choice), track.speakers == s);
     }
 
+    // How many channels the track has of its own (model::Track::channels):
+    // an audio track's, and not while it's panned around, which is the
+    // mix's. Each says its speakers.
+    juce::PopupMenu channels;
+    const bool      ownChannels = track.type == model::TrackType::Audio
+                               && ! (surround && track.speakers == (int) engine::TrackSpeakers::Panned);
+    channels.addItem(kFirstChannelsMenuId, "As the Mix (" + mixFormatName(mix) + ")", ownChannels, track.channels == 0);
+    for (const int count : { 1, 2, 4, 5, 6, 7, 8 })
+        channels.addItem(kFirstChannelsMenuId + count, trackChannelsName(count), ownChannels, track.channels == count);
+
     juce::PopupMenu menu;
     menu.addSectionHeader(track.name.empty() ? ("Track " + juce::String(trackIndex + 1))
                                              : juce::String(track.name));
     menu.addSubMenu("Colour", colours);
     menu.addSubMenu("Edit Group", groups);
+    menu.addSubMenu("Channels", channels, track.type == model::TrackType::Audio);
     menu.addSubMenu(surround ? "Speakers" : "Speakers (in a surround mix)", speakers);
     menu.addItem(kSurroundPannerMenuId, "Surround Panner...", surround);
     if (model::folderedit::parentIndexOf(song, trackIndex) >= 0)
@@ -874,6 +885,12 @@ void MainComponent::showTrackSettingsMenu(int trackIndex)
         if (const int choice = result - kFirstSpeakersMenuId; choice >= 0 && choice < engine::kNumTrackSpeakers)
         {
             self->setTrackSpeakers(trackIndex, choice);
+            return;
+        }
+
+        if (const int count = result - kFirstChannelsMenuId; count >= 0 && count <= 8)
+        {
+            self->setTrackChannels(trackIndex, count);
             return;
         }
 
@@ -1288,6 +1305,26 @@ void MainComponent::setTrackEditGroup(int trackIndex, int group)
 /** Colour is document state, so it's an undoable edit rather than a live
     tweak — unlike mute, which is a performance control you flip while
     listening and would not want filling the undo stack. */
+/** Gives audio track @p trackIndex @p channels of its own (model::Track::
+    channels), or 0 for as many as the mix. */
+void MainComponent::setTrackChannels(int trackIndex, int channels)
+{
+    const auto& song = history_.current();
+    if (trackIndex < 0 || trackIndex >= (int) song.tracks.size()
+        || song.tracks[(size_t) trackIndex].type != model::TrackType::Audio
+        || song.tracks[(size_t) trackIndex].channels == channels)
+        return;
+
+    const int trackId = song.tracks[(size_t) trackIndex].id;
+    history_.edit("Track channels", [trackId, channels](model::Song& s)
+    {
+        if (auto* track = model::findTrack(s, trackId))
+            track->channels = channels;
+    });
+    refreshAfterArrangementEdit();
+    showStatus(channels == 0 ? juce::String("Channels: as the mix") : "Channels: " + trackChannelsName(channels));
+}
+
 /** Puts track @p trackIndex's mono and stereo audio on @p speakers (an
     engine::TrackSpeakers) in a surround mix. */
 void MainComponent::setTrackSpeakers(int trackIndex, int speakers)
@@ -1919,6 +1956,8 @@ void MainComponent::syncEngineTracks()
     {
         const auto& track = song.tracks[(size_t) i];
         if (engine_.setTrackSpeakers(i, engine::trackSpeakersFrom(track.speakers)))
+            closePluginEditors();
+        if (engine_.setTrackChannels(i, track.type == model::TrackType::Audio ? track.channels : 0))
             closePluginEditors();
         engine_.setTrackSurroundPan(i, track.surroundAngle, track.surroundWidth, track.surroundLfe, track.surroundElevation);
 

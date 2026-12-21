@@ -831,6 +831,7 @@ private:
     juce::Component::SafePointer<RenderQueueDialog> renderQueueDialog_;
     CommandSpy                     commandSpy_;
     void                   setTrackEditGroup(int trackIndex, int group);
+    void                   setTrackChannels(int trackIndex, int channels);
     void                   addBusTrack();
     void                   toggleClipWarp(int trackIndex, int clipId);
     void                   detectClipTempo(int trackIndex, int clipId);
