@@ -11,6 +11,7 @@
 #include <wavpack.h>
 
 #include "engine/Adm.h"
+#include "engine/AdmRead.h"
 #include "engine/ChannelLayoutTags.h"
 #include "engine/Dither.h"
 #include "engine/Resample.h"
@@ -1015,11 +1016,20 @@ namespace audioformats
         if (wave)
         {
             // ADM's chna, where there is one, says more than the header can:
-            // an ADM file's mask is often 0, or missing.
+            // an ADM file's mask is often 0, or missing. Its common
+            // definitions are known; what the file defines for itself, its
+            // axml says (adm::read).
             if (const auto chna = adm::waveChunk(read, length, "chna"))
                 if (const auto tracks = adm::parseChna(chna->data(), chna->size()))
+                {
                     if (const auto stated = adm::statedBy(*tracks, channels))
                         return layoutStated(*stated, channels);
+                    const auto axml = adm::waveChunk(read, length, "axml");
+                    const auto text = axml ? std::string(axml->begin(), axml->end()) : std::string();
+                    if (const auto reading = adm::read(*tracks, text, channels))
+                        if (const auto stated = adm::statedBy(*reading))
+                            return layoutStated(*stated, channels);
+                }
             return fromReader;
         }
 
@@ -1090,6 +1100,34 @@ namespace audioformats
     bool writeAdm(const juce::File& file, const juce::AudioChannelSet& layout, double sampleRate, int bitDepth,
                   const juce::String& name)
     {
+        return writeAdm(file, layout, sampleRate, bitDepth, name, {});
+    }
+
+    std::optional<adm::Reading> admReadingOf(const juce::File& file)
+    {
+        juce::FileInputStream in(file);
+        if (in.failedToOpen())
+            return std::nullopt;
+        const auto read   = readerOver(in);
+        const auto length = (std::uint64_t) in.getTotalLength();
+        const auto chna   = adm::waveChunk(read, length, "chna");
+        if (! chna)
+            return std::nullopt;
+        const auto tracks = adm::parseChna(chna->data(), chna->size());
+        if (! tracks)
+            return std::nullopt;
+
+        // As many channels as it lists, the most the chna names.
+        int channels = 0;
+        for (const auto& track : *tracks)
+            channels = std::max(channels, track.index);
+        const auto axml = adm::waveChunk(read, length, "axml");
+        return adm::read(*tracks, axml ? std::string(axml->begin(), axml->end()) : std::string(), channels);
+    }
+
+    bool writeAdm(const juce::File& file, const juce::AudioChannelSet& layout, double sampleRate, int bitDepth,
+                  const juce::String& name, const std::vector<adm::Object>& objects)
+    {
         const int  channels = layout.size();
         const int  order    = layout.getAmbisonicOrder();
         const auto admed    = adm::layoutFor(order > 0 ? 0u : speakers::maskFor(layout), channels, order);
@@ -1100,14 +1138,14 @@ namespace audioformats
         const auto packName = channels >= 4 && channels <= 8 ? speakers::mixFormatName(channels)
                                                              : juce::String(channels) + " speakers";
         const auto xml      = adm::axml(*admed, name.toStdString(), packName.toStdString(),
-                                        (int) std::lround(sampleRate), bitDepth);
+                                        (int) std::lround(sampleRate), bitDepth, objects);
         std::optional<std::vector<pcmcontainer::Patch>> patches;
         {
             juce::FileInputStream in(file);
             if (in.failedToOpen())
                 return false;
             patches = adm::appendPatches(readerOver(in), (std::uint64_t) in.getTotalLength(),
-                                         { { "chna", adm::chnaBody(*admed) },
+                                         { { "chna", adm::chnaBody(*admed, objects) },
                                            { "axml", std::vector<std::uint8_t>(xml.begin(), xml.end()) } });
         }
         return patches && applyPatches(file, *patches);

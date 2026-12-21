@@ -1293,3 +1293,90 @@ TEST_CASE("A BW64 export says what its channels are for as ADM", "[gui][multicha
     CHECK(engine::audioformats::channelLayoutOf(wav.getFile()) == fivePointOne);
     CHECK_FALSE(engine::audioformats::writeAdm(wav.getFile(), fivePointOne, kRate, 32, "Bed"));
 }
+
+TEST_CASE("A render with objects puts a track panned around after the mix, its source as it leaves its fader", "[gui][multichannel][adm][objects]")
+{
+    JuceFixture               fixture;
+    const juce::TemporaryFile mono(".wav"), stereo(".wav");
+    engine::AudioEngine       engine(false);
+    engine.setMixChannels(6);
+
+    // A mono track panned around, turned down 6 dB, and a stereo one on the
+    // front pair in the bed.
+    engine.setTrackSpeakers(0, engine::TrackSpeakers::Panned);
+    engine.setTrackSurroundPan(0, -110.0f, 60.0f, 0.0f);
+    engine.setTrackGainDb(0, -6.0f);
+    playFile(engine, writeChannels(mono.getFile(), 1), 0, 1);
+    playFile(engine, writeChannels(stereo.getFile(), 2), 1, 2);
+    engine.setActiveTrackCount(2);
+    REQUIRE(engine.objectTracks() == std::vector<engine::AudioEngine::ObjectTrack> { { 0, 1 } });
+
+    engine::AudioEngine::OfflineRenderOptions options;
+    options.lengthBeats = 8.0;
+    options.sampleRate  = kRate;
+    options.objects     = true;
+    const auto rendered = engine.renderOffline(options);
+    REQUIRE(rendered.getNumChannels() == 7);
+
+    // The bed has the stereo track and nothing of the panned one: its Ls,
+    // where it would have been, is empty.
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(levelOf(0), 0.003));
+    CHECK_THAT(middlePeak(rendered, 1), WithinAbs(levelOf(1), 0.003));
+    CHECK(middlePeak(rendered, 4) < 1.0e-4f);
+    CHECK_THAT(middlePeak(rendered, 6), WithinAbs(levelOf(0) * juce::Decibels::decibelsToGain(-6.0f), 0.003));
+
+    // Without objects, it's panned into the bed as ever, and nothing after.
+    options.objects = false;
+    const auto mixed = engine.renderOffline(options);
+    REQUIRE(mixed.getNumChannels() == 6);
+    CHECK(middlePeak(mixed, 4) > 0.01f);
+
+    // Routed to a bus, or as a stem, it's no object.
+    options.objects = true;
+    engine.setTrackRouting(0, false, 2, {});
+    engine.setTrackRouting(2, true, -1, {});
+    engine.setTrackAudioClips(2, {});
+    engine.setActiveTrackCount(3);
+    CHECK(engine.objectTracks().empty());
+    CHECK(engine.renderOffline(options).getNumChannels() == 6);
+}
+
+TEST_CASE("A BW64 with objects says where each is, and reads back as its bed and its objects", "[gui][multichannel][adm][objects]")
+{
+    JuceFixture               fixture;
+    const juce::TemporaryFile temp(".wav");
+    juce::AudioBuffer<float>  audio(8, 4800); // 5.1, then a stereo object
+    for (int ch = 0; ch < 8; ++ch)
+        juce::FloatVectorOperations::fill(audio.getWritePointer(ch), 0.01f * (float) (ch + 1), audio.getNumSamples());
+
+    engine::ExportOptions options;
+    options.format        = engine::ExportFormat::Bw64;
+    options.sampleRate    = kRate;
+    options.bitsPerSample = 32;
+    options.channelLayout = fivePointOne;
+    options.admObjects    = { { "Pad", { { { 0.0, 0.1, 30.0, 0.0, 1.0 } }, { { 0.0, 0.1, -30.0, 0.0, 1.0 } } } } };
+    REQUIRE(engine::writeAudioFile(temp.getFile(), audio, options));
+
+    // All eight channels, the bed's speakers said by the ADM, not the header.
+    juce::AudioFormatManager formats;
+    engine::audioformats::registerAll(formats);
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(temp.getFile()));
+    REQUIRE(reader != nullptr);
+    CHECK(reader->numChannels == 8);
+
+    const auto reading = engine::audioformats::admReadingOf(temp.getFile());
+    REQUIRE(reading);
+    REQUIRE(reading->channels.size() == 8);
+    const auto [mask, bed] = engine::adm::bedOf(*reading);
+    CHECK(mask == 0x3fu);
+    CHECK(bed.size() == 6);
+    REQUIRE(reading->objects.size() == 1);
+    CHECK(reading->objects[0].name == "Pad");
+    CHECK(reading->objectChannels[0] == std::vector<int> { 6, 7 });
+    CHECK(reading->objects[0].channels[1][0].azimuth == Catch::Approx(-30.0));
+
+    // The file's samples are where they were written.
+    juce::AudioBuffer<float> back(8, 4800);
+    reader->read(&back, 0, 4800, 0, true, true);
+    CHECK_THAT(back.getSample(7, 100), WithinAbs(0.08f, 1.0e-6));
+}

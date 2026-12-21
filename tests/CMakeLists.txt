@@ -125,7 +125,8 @@ add_executable(soundsplice_tests
   app/SnapTargetsTests.cpp
   app/OpenFilesTests.cpp
   app/TakeLanesTests.cpp
-  app/LoudnessMatchTests.cpp)
+  app/LoudnessMatchTests.cpp
+  app/AdmObjectsTests.cpp)
 
 target_link_libraries(soundsplice_tests
   PRIVATE

@@ -462,6 +462,22 @@ public:
         mix's. */
     juce::AudioChannelSet renderLayout(int soloTrack) const;
 
+    /** A track a render with OfflineRenderOptions::objects puts after the
+        mix, and how many channels its source is: one, or a stereo pair. */
+    struct ObjectTrack
+    {
+        int track    = 0;
+        int channels = 1;
+
+        bool operator==(const ObjectTrack&) const = default;
+    };
+
+    /** The tracks that render as objects, in the order their channels come
+        after the mix: each panned around a surround or ambisonic mix,
+        sounding, and going straight to the master rather than a bus.
+        Message thread. */
+    std::vector<ObjectTrack> objectTracks() const;
+
     /** Where a track panned around a surround mix (TrackSpeakers::Panned)
         is: @p angleDegrees around the listener (0 ahead, negative left, 180
         behind), a stereo source's two channels @p widthDegrees apart (0-180),
@@ -622,6 +638,13 @@ public:
             summing to something quite unlike the mix — stems are pre-master by
             definition, and the master file is where that processing belongs. */
         bool applyMasterBus = true;
+
+        /** For a mix: the tracks panned around that go straight to the master
+            (objectTracks) left out of it and put after it instead, each its
+            source as it leaves its fader - one channel or two - as ADM objects
+            carry them. They skip the master bus; their sends still feed the
+            buses. Nothing changes when no track is one. */
+        bool objects = false;
 
         /** Called periodically from whichever thread is rendering, with
             progress in 0..1. Return false to cancel.
@@ -919,6 +942,12 @@ private:
 
     std::array<TrackSpeakers, kMaxTracks> trackSpeakers_ {};
     std::array<int, kMaxTracks>           trackChannels_ {}; // setTrackChannels's: 0 as the mix
+
+    // Rendering objects (OfflineRenderOptions::objects): where each track's
+    // channels start in objectBlock_ (-1 for one that isn't an object), set
+    // only while a render has the callback out.
+    std::array<int, kMaxTracks> objectChannel_ = [] { std::array<int, kMaxTracks> a {}; a.fill(-1); return a; }();
+    juce::AudioBuffer<float>    objectBlock_;
     std::array<std::pair<int, int>, kMaxTracks> routesKey_ {};  // what each track's routes were made for
 
     /** Whether track @p index is panned around the mix: on Panned, in a

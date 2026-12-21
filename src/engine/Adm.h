@@ -44,6 +44,33 @@ namespace adm
         std::vector<std::uint32_t> channels;        // in the file's order
     };
 
+    /** Where an object is for one stretch of time - an audioBlockFormat: from
+        @p start seconds for @p duration (0: to the end of the file), at
+        @p azimuth degrees (ADM's: 0 ahead, positive to the left), @p elevation
+        degrees up, and @p distance (0 to 1). */
+    struct ObjectBlock
+    {
+        double start     = 0.0;
+        double duration  = 0.0;
+        double azimuth   = 0.0;
+        double elevation = 0.0;
+        double distance  = 1.0;
+
+        bool operator==(const ObjectBlock&) const = default;
+    };
+
+    /** An object (an audioObject of an Objects pack): its name, and for each
+        of its channels - one, or a stereo source's two - where it is over
+        time, in order. Its channels follow the bed's in the file, in the
+        order the objects are given. */
+    struct Object
+    {
+        std::string                           name;
+        std::vector<std::vector<ObjectBlock>> channels;
+
+        bool operator==(const Object&) const = default;
+    };
+
     namespace detail
     {
         inline std::string hex8(std::uint32_t value)
@@ -173,6 +200,32 @@ namespace adm
     /** The track UID of the file's @p index'th channel, from 0: ATU_00000001. */
     inline std::string trackUid(int index) { return "ATU_" + detail::hex8((std::uint32_t) index + 1); }
 
+    /** The channel formats of the objects' channels, numbered across them all
+        from 0: 0x00031001, the first of the IDs a file defines for itself. */
+    inline std::uint32_t objectChannel(int index) { return 0x00031001u + (std::uint32_t) index; }
+
+    /** Object @p index's pack, from 0: AP_00031001. */
+    inline std::string objectPackId(int index) { return "AP_" + detail::hex8(0x00031001u + (std::uint32_t) index); }
+
+    /** Object @p index's audioObject, from 0, after the bed's AO_1001. */
+    inline std::string objectId(int index)
+    {
+        char text[16];
+        std::snprintf(text, sizeof text, "AO_%04x", 0x1002 + index);
+        return text;
+    }
+
+    /** @p seconds as ADM writes a time: hh:mm:ss.zzzzz. */
+    inline std::string timeText(double seconds)
+    {
+        seconds            = std::max(0.0, seconds);
+        const auto hundred = (long long) std::llround(seconds * 100000.0); // 10 us
+        char       text[32];
+        std::snprintf(text, sizeof text, "%02lld:%02lld:%02lld.%05lld", hundred / 360000000LL,
+                      (hundred / 6000000LL) % 60, (hundred / 100000LL) % 60, hundred % 100000LL);
+        return text;
+    }
+
     /**
         The ADM layout of @p channels channels for @p mask's speakers (WAV's
         channel mask, in its order), or, @p ambisonic above 0, AmbiX of that
@@ -232,24 +285,34 @@ namespace adm
     }
 
     /** The chna chunk's body: a track for each channel, its UID, its track
-        format and its pack. 40 bytes a track, after the two counts. */
-    inline std::vector<std::uint8_t> chnaBody(const Layout& layout)
+        format and its pack - the bed's, then each of @p objects' channels.
+        40 bytes a track, after the two counts. */
+    inline std::vector<std::uint8_t> chnaBody(const Layout& layout, const std::vector<Object>& objects = {})
     {
+        // (track format, pack) for every channel of the file, in order.
+        std::vector<std::pair<std::uint32_t, std::string>> tracks;
+        for (const auto channel : layout.channels)
+            tracks.emplace_back(channel, layout.packId);
+        int objectChannels = 0;
+        for (int o = 0; o < (int) objects.size(); ++o)
+            for (std::size_t c = 0; c < objects[(std::size_t) o].channels.size(); ++c)
+                tracks.emplace_back(objectChannel(objectChannels++), objectPackId(o));
+
         std::vector<std::uint8_t> out;
-        const auto count = (std::uint16_t) layout.channels.size();
+        const auto count = (std::uint16_t) tracks.size();
         for (int i = 0; i < 2; ++i) // tracks, then UIDs: one each
         {
             out.push_back((std::uint8_t) count);
             out.push_back((std::uint8_t) (count >> 8));
         }
-        for (int i = 0; i < (int) layout.channels.size(); ++i)
+        for (int i = 0; i < (int) tracks.size(); ++i)
         {
             const auto index = (std::uint16_t) (i + 1);
             out.push_back((std::uint8_t) index);
             out.push_back((std::uint8_t) (index >> 8));
             for (const auto& [text, length] : { std::pair { trackUid(i), 12 },
-                                                std::pair { trackFormatId(layout.channels[(std::size_t) i]), 14 },
-                                                std::pair { layout.packId, 11 } })
+                                                std::pair { trackFormatId(tracks[(std::size_t) i].first), 14 },
+                                                std::pair { tracks[(std::size_t) i].second, 11 } })
             {
                 auto field = text;
                 field.resize((std::size_t) length, '\0');
@@ -260,12 +323,14 @@ namespace adm
         return out;
     }
 
-    /** The axml chunk's body: one programme of one content of one object,
-        named @p name, playing every track as @p layout's pack; that pack
-        defined, if it's one of its own, as @p ownPackName, of BS.2094's
-        speakers. */
+    /** The axml chunk's body: one programme of one content, named @p name,
+        of one object playing the bed's tracks as @p layout's pack - that
+        pack defined, if it's one of its own, as @p ownPackName, of BS.2094's
+        speakers - and then each of @p objects, its channels' positions over
+        time as their block formats say, with the stream and track formats
+        their PCM needs. */
     inline std::string axml(const Layout& layout, const std::string& name, const std::string& ownPackName,
-                            int sampleRate, int bitDepth)
+                            int sampleRate, int bitDepth, const std::vector<Object>& objects = {})
     {
         const auto title = detail::escaped(name.empty() ? std::string("Mix") : name);
         std::string x;
@@ -276,7 +341,10 @@ namespace adm
         x += "        <audioProgramme audioProgrammeID=\"APR_1001\" audioProgrammeName=\"" + title + "\">\n";
         x += "          <audioContentIDRef>ACO_1001</audioContentIDRef>\n        </audioProgramme>\n";
         x += "        <audioContent audioContentID=\"ACO_1001\" audioContentName=\"" + title + "\">\n";
-        x += "          <audioObjectIDRef>AO_1001</audioObjectIDRef>\n        </audioContent>\n";
+        x += "          <audioObjectIDRef>AO_1001</audioObjectIDRef>\n";
+        for (int o = 0; o < (int) objects.size(); ++o)
+            x += "          <audioObjectIDRef>" + objectId(o) + "</audioObjectIDRef>\n";
+        x += "        </audioContent>\n";
         x += "        <audioObject audioObjectID=\"AO_1001\" audioObjectName=\"" + title + "\">\n";
         x += "          <audioPackFormatIDRef>" + layout.packId + "</audioPackFormatIDRef>\n";
         for (int i = 0; i < (int) layout.channels.size(); ++i)
@@ -290,14 +358,81 @@ namespace adm
                 x += "          <audioChannelFormatIDRef>" + channelFormatId(channel) + "</audioChannelFormatIDRef>\n";
             x += "        </audioPackFormat>\n";
         }
-        for (int i = 0; i < (int) layout.channels.size(); ++i)
+        const auto trackUidText = [&](int i, std::uint32_t channel, const std::string& pack)
         {
             x += "        <audioTrackUID UID=\"" + trackUid(i) + "\" sampleRate=\"" + std::to_string(sampleRate)
                + "\" bitDepth=\"" + std::to_string(bitDepth) + "\">\n";
-            x += "          <audioTrackFormatIDRef>" + trackFormatId(layout.channels[(std::size_t) i])
-               + "</audioTrackFormatIDRef>\n";
-            x += "          <audioPackFormatIDRef>" + layout.packId + "</audioPackFormatIDRef>\n";
+            x += "          <audioTrackFormatIDRef>" + trackFormatId(channel) + "</audioTrackFormatIDRef>\n";
+            x += "          <audioPackFormatIDRef>" + pack + "</audioPackFormatIDRef>\n";
             x += "        </audioTrackUID>\n";
+        };
+        for (int i = 0; i < (int) layout.channels.size(); ++i)
+            trackUidText(i, layout.channels[(std::size_t) i], layout.packId);
+
+        // The objects: each its audioObject and pack, each channel of it its
+        // channel format of block formats, and the stream and track formats
+        // that carry it as PCM.
+        int next = (int) layout.channels.size(); // the file's channel, from 0
+        int made = 0;                            // object channels so far
+        for (int o = 0; o < (int) objects.size(); ++o)
+        {
+            const auto& object = objects[(std::size_t) o];
+            const auto  label  = detail::escaped(object.name.empty() ? "Object " + std::to_string(o + 1) : object.name);
+            const auto  pack   = objectPackId(o);
+
+            x += "        <audioObject audioObjectID=\"" + objectId(o) + "\" audioObjectName=\"" + label + "\">\n";
+            x += "          <audioPackFormatIDRef>" + pack + "</audioPackFormatIDRef>\n";
+            for (std::size_t c = 0; c < object.channels.size(); ++c)
+                x += "          <audioTrackUIDRef>" + trackUid(next + (int) c) + "</audioTrackUIDRef>\n";
+            x += "        </audioObject>\n";
+
+            x += "        <audioPackFormat audioPackFormatID=\"" + pack + "\" audioPackFormatName=\"" + label
+               + "\" typeLabel=\"0003\" typeDefinition=\"Objects\">\n";
+            for (std::size_t c = 0; c < object.channels.size(); ++c)
+                x += "          <audioChannelFormatIDRef>" + channelFormatId(objectChannel(made + (int) c))
+                   + "</audioChannelFormatIDRef>\n";
+            x += "        </audioPackFormat>\n";
+
+            for (std::size_t c = 0; c < object.channels.size(); ++c)
+            {
+                const auto channel = objectChannel(made);
+                const auto suffix  = detail::hex8(channel);
+                const auto named   = object.channels.size() > 1 ? label + (c == 0 ? " L" : " R") : label;
+                x += "        <audioChannelFormat audioChannelFormatID=\"" + channelFormatId(channel)
+                   + "\" audioChannelFormatName=\"" + named + "\" typeLabel=\"0003\" typeDefinition=\"Objects\">\n";
+                const auto& blocks = object.channels[c];
+                for (std::size_t b = 0; b < blocks.size(); ++b)
+                {
+                    const auto& block = blocks[b];
+                    char        id[40];
+                    std::snprintf(id, sizeof id, "AB_%s_%08x", suffix.c_str(), (unsigned) b + 1);
+                    char position[200];
+                    std::snprintf(position, sizeof position,
+                                  "            <position coordinate=\"azimuth\">%.4f</position>\n"
+                                  "            <position coordinate=\"elevation\">%.4f</position>\n"
+                                  "            <position coordinate=\"distance\">%.4f</position>\n",
+                                  block.azimuth, block.elevation, block.distance);
+                    x += std::string("          <audioBlockFormat audioBlockFormatID=\"") + id + "\" rtime=\""
+                       + timeText(block.start) + "\"";
+                    if (block.duration > 0.0)
+                        x += " duration=\"" + timeText(block.duration) + "\"";
+                    x += ">\n" + std::string(position) + "          </audioBlockFormat>\n";
+                }
+                x += "        </audioChannelFormat>\n";
+
+                x += "        <audioStreamFormat audioStreamFormatID=\"AS_" + suffix + "\" audioStreamFormatName=\"PCM_"
+                   + named + "\" formatLabel=\"0001\" formatDefinition=\"PCM\">\n";
+                x += "          <audioChannelFormatIDRef>" + channelFormatId(channel) + "</audioChannelFormatIDRef>\n";
+                x += "          <audioTrackFormatIDRef>" + trackFormatId(channel) + "</audioTrackFormatIDRef>\n";
+                x += "        </audioStreamFormat>\n";
+                x += "        <audioTrackFormat audioTrackFormatID=\"" + trackFormatId(channel) + "\" audioTrackFormatName=\"PCM_"
+                   + named + "\" formatLabel=\"0001\" formatDefinition=\"PCM\">\n";
+                x += "          <audioStreamFormatIDRef>AS_" + suffix + "</audioStreamFormatIDRef>\n";
+                x += "        </audioTrackFormat>\n";
+
+                trackUidText(next++, channel, pack);
+                ++made;
+            }
         }
         x += "      </audioFormatExtended>\n    </format>\n  </coreMetadata>\n</ebuCoreMain>\n";
         return x;
@@ -435,12 +570,15 @@ namespace adm
         return std::vector<pcmcontainer::Patch> { sizePatch, added };
     }
 
-    /** One track a chna chunk lists: its index (from 1), its track format and its pack. */
+    /** One track a chna chunk lists: its index (from 1), its track format
+        (or, as BS.2076-2 allows, its channel format), its pack and its UID,
+        all in lower case. */
     struct Track
     {
         int         index = 0;
         std::string trackFormat;
         std::string pack;
+        std::string uid;
     };
 
     /** The tracks a chna chunk's body lists. Nothing if it's cut short. */
@@ -462,7 +600,7 @@ namespace adm
                 field.resize(std::strlen(field.c_str()));
                 return detail::lower(field);
             };
-            tracks.push_back({ entry[0] | (entry[1] << 8), text(14, 14), text(28, 11) });
+            tracks.push_back({ entry[0] | (entry[1] << 8), text(14, 14), text(28, 11), text(2, 12) });
         }
         return tracks;
     }

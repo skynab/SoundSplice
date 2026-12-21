@@ -925,6 +925,20 @@ juce::AudioChannelSet AudioEngine::renderLayout(int soloTrack) const
     return soloTrack >= 0 && soloTrack < kMaxTracks ? trackLayout(soloTrack) : mixLayout_;
 }
 
+std::vector<AudioEngine::ObjectTrack> AudioEngine::objectTracks() const
+{
+    std::vector<ObjectTrack> objects;
+    for (int i = 0; i < kMaxTracks; ++i)
+    {
+        const auto& track = tracks_[(size_t) i];
+        if (! isPanned(i) || track.isBus.load(std::memory_order_relaxed)
+            || track.outputBus.load(std::memory_order_relaxed) >= 0 || ! trackContributesToMix(i))
+            continue;
+        objects.push_back({ i, track.pannedMono.load(std::memory_order_relaxed) ? 1 : 2 });
+    }
+    return objects;
+}
+
 bool AudioEngine::setTrackChannels(int index, int channels)
 {
     if (index < 0 || index >= kMaxTracks)
@@ -1638,6 +1652,12 @@ void AudioEngine::processBlock(juce::AudioBuffer<float>& output, const ProcessCo
             ++to.keyCount;
         }
 
+        if (soloTrack < 0 && objectChannel_[(size_t) i] >= 0)
+        {
+            to.objectOutput  = &objectBlock_;
+            to.objectChannel = objectChannel_[(size_t) i];
+        }
+
         tracks_[(size_t) i].renderRouted(context, to);
         rendered[(size_t) i] = true;
     }
@@ -1674,8 +1694,13 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
     const double bpm         = transport_.tempoMap().tempo();
 
     // As many channels as the mix has (setMixChannels), or a stem of a track
-    // of its own channel count as many as that.
-    const int                channels = renderLayout(options.soloTrack).size();
+    // of its own channel count as many as that; with objects, theirs after.
+    const auto objects        = options.objects && options.soloTrack < 0 ? objectTracks() : std::vector<ObjectTrack> {};
+    const int  bedChannels    = renderLayout(options.soloTrack).size();
+    int        objectChannels = 0;
+    for (const auto& object : objects)
+        objectChannels += object.channels;
+    const int                channels = bedChannels + objectChannels;
     juce::AudioBuffer<float> output(channels, 0);
     if (sampleRate <= 0.0 || bpm <= 0.0 || lengthBeats <= 0.0)
         return output;
@@ -1734,6 +1759,14 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
     // std::function call out of the inner loop.
     constexpr int kBlocksPerProgressReport = 16;
 
+    // Where each object's channels start among them, for processBlock; put
+    // back to none once the render's done.
+    for (int ch = 0; const auto& object : objects)
+    {
+        objectChannel_[(size_t) object.track] = ch;
+        ch += object.channels;
+    }
+
     bool cancelled = false;
     int  blockIndex = 0;
 
@@ -1752,8 +1785,15 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
         context.streamEpoch = streamer_.beginBlock();
         context.offline     = true;
 
-        juce::AudioBuffer<float> view(output.getArrayOfWritePointers(), channels, pos, n);
+        juce::AudioBuffer<float> view(output.getArrayOfWritePointers(), bedChannels, pos, n);
+        if (objectChannels > 0)
+        {
+            objectBlock_.setSize(objectChannels, n, false, false, true);
+            objectBlock_.clear();
+        }
         processBlock(view, context, options.soloTrack, options.applyMasterBus);
+        for (int ch = 0; ch < objectChannels; ++ch)
+            output.copyFrom(bedChannels + ch, pos, objectBlock_, ch, 0, n);
 
         if (options.onProgress != nullptr && blockIndex % kBlocksPerProgressReport == 0)
         {
@@ -1764,6 +1804,8 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
             }
         }
     }
+
+    objectChannel_.fill(-1);
 
     // Back to the *device* rate, not the render rate: everything above was
     // prepared for the export, and leaving it that way would have live

@@ -4,6 +4,7 @@
 #include "engine/Transcriber.h"
 #include "model/TextEdit.h"
 #include "model/TranscriptExport.h"
+#include "AdmObjects.h"
 #include "ExportNaming.h"
 #include "ExportPlan.h"
 #include "RenderReport.h"
@@ -209,6 +210,160 @@ void MainComponent::importAudioToNewTrack()
     AudioFilePlayerNode) the moment it has more than one. Any other drop
     target (empty space, or a bus) creates a brand-new Audio track instead,
     as it always has. */
+namespace
+{
+    /** Copies @p groups of @p source's channels - each a list of its
+        channels - into a WAV each, @p files, for @p layouts' speakers, a
+        block at a time however long it is. False if any can't be written. */
+    bool splitChannels(juce::AudioFormatReader& source, const std::vector<std::vector<int>>& groups,
+                       const std::vector<juce::File>& files, const std::vector<juce::AudioChannelSet>& layouts)
+    {
+        juce::WavAudioFormat                              wav;
+        std::vector<std::unique_ptr<juce::AudioFormatWriter>> writers;
+        for (size_t g = 0; g < groups.size(); ++g)
+        {
+            files[g].deleteFile();
+            std::unique_ptr<juce::OutputStream> stream(files[g].createOutputStream());
+            if (stream == nullptr)
+                return false;
+            auto options = juce::AudioFormatWriterOptions {}
+                               .withSampleRate(source.sampleRate)
+                               .withNumChannels((int) groups[g].size())
+                               .withBitsPerSample(32)
+                               .withSampleFormat(juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
+            if (layouts[g].size() == (int) groups[g].size() && wav.isChannelLayoutSupported(layouts[g]))
+                options = options.withChannelLayout(layouts[g]);
+            auto writer = wav.createWriterFor(stream, options);
+            if (writer == nullptr)
+                return false;
+            writers.push_back(std::move(writer));
+        }
+
+        constexpr int            kBlock = 1 << 16;
+        juce::AudioBuffer<float> block((int) source.numChannels, kBlock);
+        for (juce::int64 at = 0; at < source.lengthInSamples; at += kBlock)
+        {
+            const int n = (int) juce::jmin<juce::int64>(kBlock, source.lengthInSamples - at);
+            if (! source.read(&block, 0, n, at, true, true))
+                return false;
+            for (size_t g = 0; g < groups.size(); ++g)
+            {
+                std::vector<float*> channels;
+                for (const int ch : groups[g])
+                    channels.push_back(block.getWritePointer(juce::jlimit(0, block.getNumChannels() - 1, ch)));
+                const juce::AudioBuffer<float> view(channels.data(), (int) channels.size(), n);
+                if (! writers[g]->writeFromAudioSampleBuffer(view, 0, n))
+                    return false;
+            }
+        }
+        return true;
+    }
+}
+
+/** A BW64 (or WAV) with ADM objects (engine/AdmRead.h) brought into the
+    Multitrack at @p startBeats: its bed - the channels that are speakers -
+    on a track of its own, and each object on a track panned around, where
+    the object is and, if it moves, its angle automated as it does
+    (app/AdmObjects.h). Each is a file of its channels, written to the
+    edits folder. One undo step. False, having done nothing, for a file with
+    no objects. */
+bool MainComponent::importAdmObjects(const juce::File& file, double startBeats)
+{
+    const auto reading = engine::audioformats::admReadingOf(file);
+    if (! reading || reading->objects.empty())
+        return false;
+
+    juce::AudioFormatManager formats;
+    engine::audioformats::registerAll(formats);
+    std::unique_ptr<juce::AudioFormatReader> source(formats.createReaderFor(file));
+    if (source == nullptr || source->sampleRate <= 0.0 || (int) source->numChannels < (int) reading->channels.size())
+        return false;
+
+    const int tracksNeeded = (int) reading->objects.size() + 1;
+    if (trackCount() + tracksNeeded > engine_.maxTracks())
+    {
+        showError("Not enough tracks left for " + file.getFileName() + "'s bed and objects");
+        return true;
+    }
+
+    // The bed, in WAV's order if it's in it, and each object's channels.
+    const auto [bedMask, bedChannels] = engine::adm::bedOf(*reading);
+    std::vector<std::vector<int>>     groups;
+    std::vector<juce::File>           files;
+    std::vector<juce::AudioChannelSet> layouts;
+    const auto folder = audioDirectoryFor(editsDirectory());
+    const auto stem   = file.getFileNameWithoutExtension();
+    if (! bedChannels.empty())
+    {
+        groups.push_back(bedChannels);
+        files.push_back(folder.getNonexistentChildFile(stem + " bed", ".wav", false));
+        layouts.push_back(bedMask != 0 ? engine::speakers::layoutFromMask(bedMask, (int) bedChannels.size())
+                                       : juce::AudioChannelSet::discreteChannels((int) bedChannels.size()));
+    }
+    for (size_t o = 0; o < reading->objects.size(); ++o)
+    {
+        const auto& channels = reading->objectChannels[o];
+        groups.push_back(channels);
+        const auto name = juce::File::createLegalFileName(juce::String(reading->objects[o].name).trim());
+        files.push_back(folder.getNonexistentChildFile(stem + " " + (name.isEmpty() ? "object " + juce::String((int) o + 1) : name),
+                                                       ".wav", false));
+        layouts.push_back(channels.size() == 1 ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo());
+    }
+    if (! splitChannels(*source, groups, files, layouts))
+    {
+        showError("Could not import " + file.getFileName() + ": its objects couldn't be written to the edits folder");
+        return true;
+    }
+
+    const double seconds = (double) source->lengthInSamples / source->sampleRate;
+    const auto&  song    = history_.current();
+    const double length  = model::clockFor(song).beatsAfter(startBeats, seconds);
+    std::vector<app::admobjects::Placement> placements;
+    for (const auto& object : reading->objects)
+        placements.push_back(app::admobjects::placementOf(song, object, startBeats));
+
+    const bool hasBed = ! bedChannels.empty();
+    history_.edit("Import ADM objects", [&](model::Song& s)
+    {
+        const auto addClipTrack = [&](const juce::String& name, const juce::File& audio) -> model::Track&
+        {
+            model::addTrack(s, model::TrackType::Audio, name.toStdString());
+            model::Clip clip;
+            clip.id          = model::allocateId(s);
+            clip.startBeats  = startBeats;
+            clip.lengthBeats = length > 0.0 ? length : 4.0;
+            clip.audioFile   = audio.getFullPathName().toStdString();
+            s.tracks.back().clips.push_back(clip);
+            return s.tracks.back();
+        };
+
+        size_t next = 0;
+        if (hasBed)
+            addClipTrack(stem + " bed", files[next++]);
+        for (size_t o = 0; o < reading->objects.size(); ++o)
+        {
+            const auto& object    = reading->objects[o];
+            const auto& placement = placements[o];
+            auto&       track     = addClipTrack(object.name.empty() ? "Object " + juce::String((int) o + 1)
+                                                                     : juce::String(object.name),
+                                                 files[next++]);
+            track.speakers          = (int) engine::TrackSpeakers::Panned;
+            track.surroundAngle     = placement.angle;
+            track.surroundWidth     = placement.width;
+            track.surroundElevation = placement.elevation;
+            for (const auto& [beat, angle] : placement.angles)
+                track.laneFor(model::TrackParam::SurroundAngle).addPoint(beat, angle);
+        }
+    });
+
+    refreshAfterArrangementEdit();
+    const auto objects = juce::String((int) reading->objects.size()) + ((int) reading->objects.size() == 1 ? " object" : " objects");
+    showStatus("Imported " + file.getFileName() + ": " + (hasBed ? "its bed and " : juce::String()) + objects
+               + ", each on a track panned around"
+               + (isSurroundMix(history_.current()) ? juce::String() : " - choose a surround Mix Format to hear them placed"));
+    return true;
+}
+
 void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBeats,
                                           int targetTrackIndex, std::optional<bool> waveformOnly)
 {
@@ -233,6 +388,11 @@ void MainComponent::importAudioFileAtBeat(const juce::File& file, double startBe
                 return;
             }
     }
+
+    // A file of ADM objects comes into the Multitrack as its bed and a track
+    // panned around for each object, wherever it was dropped.
+    if (! forWaveform && importAdmObjects(file, juce::jmax(0.0, startBeats)))
+        return;
 
     const auto& song = history_.current();
     const bool  addToExistingTrack = targetTrackIndex >= 0 && targetTrackIndex < (int) song.tracks.size()
@@ -750,6 +910,16 @@ MainComponent::buildExportTasks(const juce::File& masterFile,
         task.render.startBeats  = startBeats;
         task.render.lengthBeats = lengthBeats;
         task.render.sampleRate  = options.sampleRate;
+
+        // A BW64's tracks panned around, as ADM objects after the bed.
+        if (options.pannedAsObjects && options.format == engine::ExportFormat::Bw64)
+        {
+            std::vector<app::admobjects::ObjectTrack> objects;
+            for (const auto& object : engine_.objectTracks())
+                objects.push_back({ object.track, object.channels });
+            task.write.admObjects = app::admobjects::objectsFor(history_.current(), objects, startBeats, lengthBeats);
+            task.render.objects   = ! task.write.admObjects.empty();
+        }
         tasks.push_back(std::move(task));
     }
 

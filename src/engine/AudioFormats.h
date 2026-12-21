@@ -4,6 +4,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "engine/AdmRead.h"
 #include "engine/ExportTags.h"
 
 namespace soundsplice::engine
@@ -78,6 +79,17 @@ namespace audioformats
         can't say, a file that isn't such a WAVE file, or one with ADM already. */
     bool writeAdm(const juce::File& file, const juce::AudioChannelSet& layout, double sampleRate, int bitDepth,
                   const juce::String& name);
+
+    /** As writeAdm, with @p objects after the bed - the file's channels past
+        @p layout's, each object's one or two, in order - as ADM objects
+        with where they are over time (adm::Object). */
+    bool writeAdm(const juce::File& file, const juce::AudioChannelSet& layout, double sampleRate, int bitDepth,
+                  const juce::String& name, const std::vector<adm::Object>& objects);
+
+    /** What the WAV-family file at @p file's channels are, as its ADM says
+        (engine/AdmRead.h), objects and all: nothing for a file with no chna,
+        or one whose chna doesn't give each channel a track. */
+    std::optional<adm::Reading> admReadingOf(const juce::File& file);
 
     /** Makes the WAV of more than two channels that JUCE's writer left at
         @p file, with no speakers given, say its channels are for no speaker

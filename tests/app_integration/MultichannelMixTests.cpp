@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -321,4 +322,82 @@ TEST_CASE("A track of its own channel count: mono in a stereo mix, its stem one 
     const auto again = readAll(exportAs(app, "stereo mix", engine::ExportFormat::Wav));
     CHECK_THAT(middlePeak(again, 0), WithinAbs(levelOf(0), 0.003));
     CHECK_THAT(middlePeak(again, 1), WithinAbs(levelOf(1), 0.003));
+}
+
+TEST_CASE("Tracks panned around export as ADM objects, and import back onto tracks panned the same", "[app][multitrack][multichannel][adm][objects]")
+{
+    juce::File exported;
+    {
+        AppFixture app;
+        T::workspace(*app, layouts::Workspace::MusicCreation);
+        T::setMixChannels(*app, 6);
+        const auto bed   = writeChannels(app, "bed", 2);
+        const auto voice = writeChannels(app, "voice", 1);
+        T::open(*app, bed);
+        T::open(*app, voice);
+        const int voiceTrack = trackFor(app, voice);
+
+        // The voice panned around, from 80 degrees left at the start to 80
+        // right two beats (a second) in, past the front.
+        T::setTrackSpeakers(*app, voiceTrack, (int) engine::TrackSpeakers::Panned);
+        T::history(*app).edit("Move the voice", [voiceTrack](model::Song& s)
+        {
+            auto& lane = s.tracks[(size_t) voiceTrack].laneFor(model::TrackParam::SurroundAngle);
+            lane.addPoint(0.0, -80.0f);
+            lane.addPoint(2.0, 80.0f);
+        });
+        T::syncEngine(*app);
+
+        app::ExportChoice choice;
+        choice.options.format          = engine::ExportFormat::Bw64;
+        choice.options.sampleRate      = kRate;
+        choice.options.bitsPerSample   = 24;
+        choice.options.dither          = false;
+        choice.options.pannedAsObjects = true;
+        choice.tagging                 = app::ExportTagging::None;
+        exported                       = app.folder.getParentDirectory().getChildFile("objects export.wav");
+        T::exportTo(*app, exported, choice);
+        REQUIRE(T::finishJob(*app));
+        REQUIRE(exported.existsAsFile());
+
+        // The bed's six and the voice's one; the voice where it is, as ADM
+        // has it - from 80 to the left to 80 to the right - not in the bed.
+        const auto mix = readAll(exported);
+        REQUIRE(mix.getNumChannels() == 7);
+        CHECK_THAT(middlePeak(mix, 6), WithinAbs(levelOf(0), 0.003));
+        CHECK(middlePeak(mix, 4) < 1.0e-4f);
+        const auto reading = engine::audioformats::admReadingOf(exported);
+        REQUIRE(reading);
+        REQUIRE(reading->objects.size() == 1);
+        const auto& blocks = reading->objects[0].channels[0];
+        REQUIRE(blocks.size() > 5);
+        CHECK(blocks.front().azimuth == Catch::Approx(80.0));
+        CHECK(blocks.back().azimuth == Catch::Approx(-80.0));
+    }
+
+    // Brought into another project: the bed on a track, the voice on one
+    // panned around, its angle automated as it was.
+    AppFixture other;
+    T::workspace(*other, layouts::Workspace::MusicCreation);
+    T::setMixChannels(*other, 6);
+    const int before = (int) T::history(*other).current().tracks.size();
+    T::open(*other, exported);
+    const auto& tracks = T::history(*other).current().tracks;
+    REQUIRE((int) tracks.size() == before + 2);
+    const auto& bedTrack   = tracks[(size_t) before];
+    const auto& voiceTrack = tracks[(size_t) before + 1];
+    CHECK(bedTrack.speakers == 0);
+    REQUIRE(bedTrack.clips.size() == 1);
+    CHECK(AppFixture::secondsIn(juce::File(juce::String::fromUTF8(bedTrack.clips[0].audioFile.c_str()))) > 1.0);
+    CHECK(voiceTrack.speakers == (int) engine::TrackSpeakers::Panned);
+    CHECK(voiceTrack.surroundAngle == Catch::Approx(-80.0).margin(0.5));
+    const auto* lane = voiceTrack.lane(model::TrackParam::SurroundAngle);
+    REQUIRE(lane != nullptr);
+    CHECK(lane->valueAt(1.0) == Catch::Approx(0.0).margin(2.0));
+    CHECK(lane->valueAt(3.0) == Catch::Approx(80.0).margin(0.5));
+
+    // One undo takes it all back.
+    REQUIRE(T::run(*other, commands::undo));
+    CHECK((int) T::history(*other).current().tracks.size() == before);
+    exported.deleteFile();
 }

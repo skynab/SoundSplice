@@ -98,6 +98,7 @@ public:
             window.getComboBoxComponent ("quality")->setSelectedItemIndex (o.qualityIndex, juce::dontSendNotification);
         window.getComboBoxComponent ("dither")->setSelectedItemIndex (! o.dither ? 2 : o.noiseShaping ? 1 : 0, juce::dontSendNotification);
         refreshDitherEnablement (window);
+        window.getComboBoxComponent ("objects")->setSelectedItemIndex (o.pannedAsObjects ? 1 : 0, juce::dontSendNotification);
         window.getComboBoxComponent ("contents")->setSelectedItemIndex ((int) o.contents, juce::dontSendNotification);
 
         // A target the list hasn't got (a delivery spec's, say) is added to
@@ -159,6 +160,9 @@ public:
         window.addComboBox ("bits", {}, "Bit depth:");
         window.addComboBox ("quality", {}, "Quality:");
         window.addComboBox ("dither", { "On (TPDF)", "Noise-shaped (best for 16-bit)", "Off" }, "Dither:");
+        window.addComboBox ("objects", { "Panned into the mix", "As ADM objects after the mix (BW64)" },
+                            "Tracks panned around:");
+        window.getComboBoxComponent ("objects")->setSelectedItemIndex (0, juce::dontSendNotification);
 
         juce::StringArray loudnessNames;
         for (const auto& target : kExportLoudnessTargets)
@@ -263,6 +267,10 @@ public:
             options.contents = (engine::ExportContents)
                                    juce::jlimit (0, engine::kNumExportContents - 1,
                                                  contentsBox->getSelectedItemIndex());
+
+        // Objects only where ADM can carry them.
+        if (auto* objectsBox = window.getComboBoxComponent ("objects"))
+            options.pannedAsObjects = options.format == engine::ExportFormat::Bw64 && objectsBox->getSelectedItemIndex() == 1;
 
         return options;
     }
@@ -369,6 +377,10 @@ public:
                                                            bitsBox->getSelectedItemIndex())];
 
         ditherBox->setEnabled (! depths.isEmpty() && selectedDepth < 32);
+
+        // And ADM objects only mean anything in a BW64.
+        if (auto* objectsBox = window.getComboBoxComponent ("objects"))
+            objectsBox->setEnabled (format == engine::ExportFormat::Bw64);
     }
 
 private:

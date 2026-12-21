@@ -100,6 +100,12 @@ struct MixerTrack
         // A stem of a track of its own channel count: its own channels into
         // output, as they are, rather than mapped into the mix's.
         bool                                                           inPlace = false;
+
+        // A track panned around rendered as an ADM object: its source, as it
+        // leaves its fader, into objectOutput's channels from objectChannel,
+        // in place of being panned into output. Its sends are as ever.
+        juce::AudioBuffer<float>*                                      objectOutput  = nullptr;
+        int                                                            objectChannel = 0;
     };
 
     AudioFilePlayerNode      audioPlayer;
@@ -434,7 +440,19 @@ private:
             if (auto* target = to.sends[(size_t) s]; target != nullptr && to.sendPreFader[(size_t) s])
                 addPanned(*target, to.sendGains[(size_t) s], to.sendGains[(size_t) s]);
 
-        if (to.output != nullptr)
+        if (to.objectOutput != nullptr)
+        {
+            // As an object: its source, faded, where the object's channels are.
+            for (int s = 0; s < sources; ++s)
+                if (const int ch = to.objectChannel + s; ch >= 0 && ch < to.objectOutput->getNumChannels())
+                {
+                    if (gainStart == gainEnd)
+                        to.objectOutput->addFrom(ch, 0, scratch, s, 0, numSamples, gainStart);
+                    else
+                        to.objectOutput->addFromWithRamp(ch, 0, scratch.getReadPointer(s), numSamples, gainStart, gainEnd);
+                }
+        }
+        else if (to.output != nullptr)
             addPanned(*to.output, gainStart, gainEnd);
 
         if (to.keepKey)

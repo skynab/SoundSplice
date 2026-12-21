@@ -460,7 +460,20 @@ voice, podcast and restoration work:
     stereo track on its speakers, pan balancing them, a wider one in place, to the nearest speaker or folded down;
     its output, its sends and its key alike (`MixerTrack::renderMapped`). A stem of it is as wide as it is
     (`AudioEngine::renderLayout`). Buses stay as wide as the mix, and so does a track panned around ·
-    ⬜ ADM objects, and reading an axml
+    ✅ **ADM objects**: Export Audio's "Tracks panned around: As ADM objects after the mix (BW64)" leaves each
+    track panned around that goes straight to the master out of the bed and puts its source after it, as it
+    leaves its fader (`OfflineRenderOptions::objects`), an audioObject of an Objects pack whose channels'
+    block formats say where it is every tenth of a second its angle is automated - a moment's block where it
+    starts, then each ending where it's got to, as ADM moves an object - or one block while it's still, its
+    height in an ambisonic mix, with the stream and track formats its PCM needs (`app/AdmObjects.h`,
+    `adm::axml`). Importing a BW64 with objects into the Multitrack puts its bed on a track and each object on
+    a track panned around where it is, its angle automated as it moves, each a file of its channels in the
+    edits folder, one undo step (`MainComponent::importAdmObjects`) · ✅ **Reading an axml**: a chna track
+    that isn't one of BS.2094's common definitions is followed through the axml - track format, stream
+    format, channel format, or a channel format named in the chna as BS.2076-2 allows - to a speaker by its
+    label (M+030, or its URN), where it is, or an LFE's low-pass; an ambisonic component by its order and
+    degree, AmbiX only if SN3D; or an object, with its block formats' positions, polar or cartesian, and
+    their times (`engine/AdmRead.h`, on a small XML reader of its own, `engine/AdmXml.h`)
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane
@@ -490,7 +503,7 @@ The first five pull requests, all done:
 5. ✅ Loudness meter plus loudness normalization, sharing one EBU R128 implementation (Phase 2)
 
 What's left as of 0.8.0 (December 2026): CLAP hosting (Phase 5); M4A export on Linux, which waits on a
-BSD-licensed AAC encoder (Phase 8); and in 9.10, ADM objects and reading an axml, and a measured HRTF.
+BSD-licensed AAC encoder (Phase 8); and in 9.10, a measured HRTF.
 
 Each effect in Phase 2 follows one checklist: DSP header in `src/engine/` → a Catch2 test pinning
 its response → `Processor` descriptor → presets → an entry in the effect menu. Most need no UI code.

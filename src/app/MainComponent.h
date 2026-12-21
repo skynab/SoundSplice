@@ -614,6 +614,7 @@ private:
 
     /** Where destructive edits write their output. */
     juce::File             editsDirectory() const;
+    bool                   importAdmObjects(const juce::File& file, double startBeats);
 
     /** The selected clip's audio as a sample sequence (engine/SampleSequence.h)
         and the samples of it the clip plays. Opening one reads no samples. */
