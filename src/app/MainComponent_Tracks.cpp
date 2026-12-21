@@ -79,9 +79,9 @@ void MainComponent::pasteClip()
             return;
         auto& track  = s.tracks[(size_t) trackIdx];
 
-        auto clip       = pasted;
-        clip.id         = model::allocateId(s); // a paste is a new clip, not the same one twice
-        clip.startBeats = juce::jmax(0.0, dropBeat);
+        auto clip = pasted;
+        clip.id   = model::allocateId(s); // a paste is a new clip, not the same one twice
+        model::warpedit::moveClip(s, clip, juce::jmax(0.0, dropBeat));
         track.clips.push_back(std::move(clip));
         newIndex = (int) track.clips.size() - 1;
     });
@@ -1488,7 +1488,7 @@ void MainComponent::moveClipToTrack(int srcTrackIndex, int clipIndex, int destTr
 
         model::Clip clip = source->clips[(size_t) clipIndex]; // copied before erase invalidates the reference
         source->clips.erase(source->clips.begin() + clipIndex);
-        clip.startBeats = juce::jmax(0.0, newStartBeats);
+        model::warpedit::moveClip(s, clip, juce::jmax(0.0, newStartBeats));
 
         if (model::addClip(s, destTrackId, clip) != nullptr)
         {
@@ -1559,9 +1559,9 @@ void MainComponent::duplicateClip()
     {
         auto& track = s.tracks[(size_t) trackIdx];
 
-        auto clip       = source;
-        clip.id         = model::allocateId(s);
-        clip.startBeats = source.startBeats + source.lengthBeats;
+        auto clip = source;
+        clip.id   = model::allocateId(s);
+        model::warpedit::moveClip(s, clip, source.startBeats + source.lengthBeats);
         track.clips.push_back(std::move(clip));
         newIndex = (int) track.clips.size() - 1;
     });
@@ -1947,7 +1947,7 @@ void MainComponent::syncEngineTracks()
             spec.ambisonic           = clip.ambisonic;
             spec.envelope            = clip.envelope;
             spec.clipId              = clip.id;
-            spec.stretch             = model::warpedit::factorFor(song, clip);
+            spec.warp                = model::warpedit::curveFor(song, clip);
             for (const auto& slot : clip.effects)
             {
                 spec.effects.push_back(model::effectParamValues(slot));

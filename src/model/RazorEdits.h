@@ -50,6 +50,7 @@ struct RazorClipboard
     };
 
     std::vector<Entry> entries;
+    double             fromBeats = 0.0; // where the earliest area was, so a warped clip keeps its audio
 
     bool isEmpty() const { return entries.empty(); }
 };
@@ -137,6 +138,7 @@ namespace razoredit
             earliest = topTrack < 0 ? area.startBeats : std::min(earliest, area.startBeats);
             topTrack = topTrack < 0 ? index : std::min(topTrack, index);
         }
+        clipboard.fromBeats = earliest;
 
         for (const auto& area : areas)
         {
@@ -202,7 +204,8 @@ namespace razoredit
 
             for (auto clip : entry.clips)
             {
-                clip.startBeats += start;
+                warpedit::moveClipFrom(song, clip, clipboard.fromBeats + entry.startOffset + clip.startBeats,
+                                       start + clip.startBeats);
                 addClip(song, trackId, std::move(clip));
             }
             landed = addArea(song, std::move(landed), { trackId, start, end });

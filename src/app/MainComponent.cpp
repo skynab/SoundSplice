@@ -547,9 +547,13 @@ MainComponent::MainComponent(bool headless)
             const double to      = juce::jmax(0.0, newStartBeats);
             const double delta   = to - clips[(size_t) clipIndex].startBeats;
             const auto   aligned = model::groupedit::alignedClips(s, trackIndex, clipIndex);
-            clips[(size_t) clipIndex].startBeats = to;
+            // A warped clip moved to another tempo is restretched to it.
+            model::warpedit::moveClip(s, clips[(size_t) clipIndex], to);
             for (const auto& [t, c] : aligned)
-                s.tracks[(size_t) t].clips[(size_t) c].startBeats += delta;
+            {
+                auto& other = s.tracks[(size_t) t].clips[(size_t) c];
+                model::warpedit::moveClip(s, other, other.startBeats + delta);
+            }
 
             if (crossfade)
             {

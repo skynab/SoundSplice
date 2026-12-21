@@ -86,11 +86,11 @@ namespace tempoedit
 
             for (auto& clip : track.clips)
             {
-                // A warped clip follows the beat instead, restretched to the
-                // tempo it now starts at (model/Warp.h).
+                // A warped clip follows the beat instead, restretched to
+                // every tempo it now spans (model/Warp.h).
                 if (clip.warp && clip.sourceBpm > 0.0)
                 {
-                    warpedit::rescale(clip, warpedit::factorUnder(after, clip) / warpedit::factorUnder(before, clip));
+                    warpedit::keepAudio(clip, warpedit::stateOf(before, clip), warpedit::stateOf(after, clip));
                     continue;
                 }
 

@@ -122,9 +122,16 @@ void MainComponent::editTempoChangeAt(double beat)
                 showError("A tempo between 10 and 999 BPM, please");
                 return;
             }
-            history_.edit("Tempo change", [beat, bpm](model::Song& s) { model::tempoedit::setTempo(s, beat, bpm); });
-            afterTempoEdit();
+            setTempoChangeAt(beat, bpm);
         });
+}
+
+/** Sets the tempo at @p beat to @p bpm, adding a change there if there isn't
+    one: the Add or Edit Tempo Change dialog's OK. One undo step. */
+void MainComponent::setTempoChangeAt(double beat, double bpm)
+{
+    history_.edit("Tempo change", [beat, bpm](model::Song& s) { model::tempoedit::setTempo(s, beat, bpm); });
+    afterTempoEdit();
 }
 
 void MainComponent::removeTempoChangeAt(double beat)

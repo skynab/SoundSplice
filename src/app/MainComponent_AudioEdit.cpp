@@ -868,16 +868,18 @@ bool MainComponent::openSelectedClipAudio(ClipAudio& out) const
 bool MainComponent::openClipAudio(const model::Clip& clipIn, ClipAudio& out) const
 {
     // A warped clip measures its offset and window in the stretched time it
-    // plays in: in the file they're that divided by the stretch.
-    auto       mapped  = clipIn;
-    const auto stretch = model::warpedit::factorFor(history_.current(), clipIn);
+    // plays in: in the file they're where its curve puts them.
+    auto        mapped = clipIn;
+    const auto  curve  = model::warpedit::curveFor(history_.current(), clipIn);
     const auto* clip   = &mapped;
-    if (stretch != 1.0)
+    if (curve.warped())
     {
-        const auto clock     = model::clockFor(history_.current());
-        const double seconds = clock.secondsBetween(clipIn.startBeats, clipIn.startBeats + clipIn.lengthBeats) / stretch;
-        mapped.sourceOffsetSeconds = clipIn.sourceOffsetSeconds / stretch;
-        mapped.lengthBeats         = clock.beatsAfter(clipIn.startBeats, seconds);
+        const auto   clock   = model::clockFor(history_.current());
+        const double seconds = clock.secondsBetween(clipIn.startBeats, clipIn.startBeats + clipIn.lengthBeats);
+        const double from    = curve.fileSeconds(clipIn.sourceOffsetSeconds);
+        const double to      = curve.fileSeconds(clipIn.sourceOffsetSeconds + seconds);
+        mapped.sourceOffsetSeconds = from;
+        mapped.lengthBeats         = clock.beatsAfter(clipIn.startBeats, to - from);
     }
 
     out.file      = juce::File(clip->audioFile);

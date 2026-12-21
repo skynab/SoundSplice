@@ -64,6 +64,12 @@ struct MainComponentTestAccess
         m.moveSurroundPan(m.history_.current().tracks[(size_t) track].id, { angle, width, lfe, elevation });
     }
     static void setMixAmbisonic(MainComponent& m, int order) { m.setMixAmbisonic(order); }
+    /** A clip's menu > Warp to Song Tempo (or off again). */
+    static void toggleWarp(MainComponent& m, int track, int clipId) { m.toggleClipWarp(track, clipId); }
+    /** The ruler's Add or Edit Tempo Change, once its tempo is typed in. */
+    static void setTempoChangeAt(MainComponent& m, double beat, double bpm) { m.setTempoChangeAt(beat, bpm); }
+    /** The ruler's tempo flag menu > Ramp. */
+    static void toggleTempoRamp(MainComponent& m, double beat) { m.toggleTempoRamp(beat); }
     static void setProjectFile(MainComponent& m, const juce::File& f) { m.projectFile_ = f; }
     static void syncEngine(MainComponent& m)                     { m.syncEngineTracks(); }
     static double songEndBeats(MainComponent& m)                 { return m.songEndBeats(); }

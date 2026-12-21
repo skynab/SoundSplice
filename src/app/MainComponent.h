@@ -839,6 +839,7 @@ private:
     double                 tempoAtPlayhead() const;
     void                   afterTempoEdit();
     void                   editTempoChangeAt(double beat);
+    void                   setTempoChangeAt(double beat, double bpm);
     void                   removeTempoChangeAt(double beat);
     void                   toggleTempoRamp(double beat);
     void                   moveTempoChange(double from, double to);

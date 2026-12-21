@@ -228,9 +228,10 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
   edit, ramp or remove one, drag its flag to move it; the tempo control edits the tempo in force at the
   playhead; audio keeps its time and instrument parts their beats; clip edits, fades, the seconds grid,
   snapping to it (`app::secondsGrid`) and label import/export measure through the map, `model::BeatClock`) · ✅ **warp** (right-click an audio clip: Detect Clip Tempo or Set Clip Tempo, then Warp
-  to Song Tempo; the clip keeps its beats and its audio is stretched, pitch kept, by Signalsmith Stretch, again
-  whenever the tempo where it starts changes; one stretch per clip, so a clip that spans a tempo change follows
-  the first tempo throughout ⬜; `src/model/Warp.h`, `src/engine/TempoDetect.h`)
+  to Song Tempo; the clip keeps its beats and its audio is stretched, pitch kept, by Signalsmith Stretch: its file
+  is laid on the song's beats, so it follows every tempo change and ramp it spans, and it's restretched whenever
+  the tempo under it changes, or it's moved, pasted or razor-moved to another; one stretch is shared by every clip
+  with the same tempo under its file; `src/model/Warp.h`, `src/engine/WarpCurve.h`, `src/engine/TempoDetect.h`)
 
 ### Phase 6 — Audition's "finishing" workflows
 
@@ -480,9 +481,9 @@ The first five pull requests, all done:
 4. ✅ Label tracks, with selection by label (Phase 1)
 5. ✅ Loudness meter plus loudness normalization, sharing one EBU R128 implementation (Phase 2)
 
-What's left as of 0.8.0 (December 2026): CLAP hosting, and a warped clip following each tempo it spans
-(Phase 5); M4A export on Linux, which waits on a BSD-licensed AAC encoder (Phase 8); and in 9.10, tracks of
-their own channel count, ADM objects and reading an axml, and a measured HRTF.
+What's left as of 0.8.0 (December 2026): CLAP hosting (Phase 5); M4A export on Linux, which waits on a
+BSD-licensed AAC encoder (Phase 8); and in 9.10, tracks of their own channel count, ADM objects and reading an
+axml, and a measured HRTF.
 
 Each effect in Phase 2 follows one checklist: DSP header in `src/engine/` → a Catch2 test pinning
 its response → `Processor` descriptor → presets → an entry in the effect menu. Most need no UI code.

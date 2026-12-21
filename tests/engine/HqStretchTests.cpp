@@ -44,6 +44,34 @@ namespace
         return ((double) best + 0.5 * (a - c) / (a - 2.0 * b + c)) * kRate / 16384.0;
     }
 
+    /** A 10 ms burst of 1 kHz, faded in and out, every half second for
+        four seconds: a click on each beat of a 120 bpm loop. */
+    std::vector<float> clicks()
+    {
+        std::vector<float> out((size_t) (4.0 * kRate), 0.0f);
+        for (int beat = 0; beat < 8; ++beat)
+            for (int i = 0; i < 480; ++i)
+                out[(size_t) (beat * 0.5 * kRate) + (size_t) i] =
+                    (float) (0.8 * (0.5 - 0.5 * std::cos(2.0 * kPi * i / 480.0)) * std::sin(2.0 * kPi * 1000.0 * i / kRate));
+        return out;
+    }
+
+    /** The sample where the energy of @p audio within @p radius of
+        @p around is centred. */
+    double energyCentre(const std::vector<float>& audio, double around, double radius)
+    {
+        const auto from = (size_t) std::max(0.0, around - radius);
+        const auto to   = std::min(audio.size(), (size_t) (around + radius));
+        double     sum = 0.0, weighted = 0.0;
+        for (size_t i = from; i < to; ++i)
+        {
+            const double power = (double) audio[i] * audio[i];
+            sum += power;
+            weighted += power * (double) i;
+        }
+        return sum > 0.0 ? weighted / sum : -1.0;
+    }
+
     /** Where the energy between 300 Hz and 3 kHz is centred: moves with a
         voice's formants. */
     double centroidHz(const std::vector<float>& audio, size_t from)
@@ -149,4 +177,28 @@ TEST_CASE("A sliding stretch speeds up and bends pitch across the sound", "[engi
 
     // Too short to take in: nothing.
     REQUIRE(hqstretch::slide({ std::vector<float>(64, 0.1f) }, kRate, rising).empty());
+}
+
+TEST_CASE("A stretch along a curve puts each moment where the curve says", "[engine][stretch][warp]")
+{
+    // A 120 bpm click played as it is for two seconds, then at half speed:
+    // a warped loop through a drop from 120 to 60.
+    const auto   audio    = clicks();
+    const double knee     = 2.0 * kRate;
+    const auto   outputAt = [knee](double i) { return i <= knee ? i : knee + 2.0 * (i - knee); };
+    const auto   out      = hqstretch::along({ audio }, kRate, outputAt);
+    REQUIRE(out.size() == 1);
+    REQUIRE_THAT((double) out[0].size(), WithinAbs(outputAt((double) audio.size()), 1.0)); // 6 s
+
+    // Each click comes out where its middle is sent: half a second apart,
+    // then a second.
+    for (int beat = 1; beat < 8; ++beat)
+    {
+        INFO(beat);
+        const double expected = outputAt(beat * 0.5 * kRate + 240.0);
+        REQUIRE_THAT(energyCentre(out[0], expected, 0.2 * kRate), WithinAbs(expected, 0.01 * kRate));
+    }
+
+    // Too short to take in: nothing.
+    REQUIRE(hqstretch::along({ std::vector<float>(64, 0.1f) }, kRate, outputAt).empty());
 }

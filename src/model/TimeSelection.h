@@ -7,6 +7,7 @@
 
 #include "model/Song.h"
 #include "model/TempoChanges.h"
+#include "model/Warp.h"
 
 namespace soundsplice::model
 {
@@ -66,6 +67,7 @@ inline TimeSelection selectionFromDrag(const Song& song, double anchorBeat, doub
 struct RangeClipboard
 {
     double                         lengthBeats = 0.0;
+    double                         fromBeats   = 0.0; // where the copy began, so a warped clip keeps its audio
     std::vector<std::vector<Clip>> tracks;     // one entry per selected track, top to bottom
 
     bool isEmpty() const { return tracks.empty() || lengthBeats <= 0.0; }
@@ -128,6 +130,7 @@ namespace rangeedit
     {
         RangeClipboard clipboard;
         clipboard.lengthBeats = selection.lengthBeats();
+        clipboard.fromBeats   = selection.startBeats;
         if (selection.isEmpty())
             return clipboard;
 
@@ -184,7 +187,7 @@ namespace rangeedit
                 {
                     auto moved = clip;
                     if (closeGap)
-                        moved.startBeats -= length;
+                        warpedit::moveClip(song, moved, moved.startBeats - length);
                     kept.push_back(moved);
                     continue;
                 }
@@ -245,7 +248,7 @@ namespace rangeedit
                 else if (start >= at - kEpsilonBeats)
                 {
                     auto moved = clip;
-                    moved.startBeats += length;
+                    warpedit::moveClip(song, moved, moved.startBeats + length);
                     placed.push_back(moved);
                 }
                 else
@@ -257,7 +260,7 @@ namespace rangeedit
                         placed.push_back(*before);
                     if (after)
                     {
-                        after->startBeats += length;
+                        warpedit::moveClip(song, *after, after->startBeats + length);
                         after->id = allocateId(song);
                         placed.push_back(*after);
                     }
@@ -266,7 +269,7 @@ namespace rangeedit
 
             for (auto clip : clipboard.tracks[next])
             {
-                clip.startBeats += at;
+                warpedit::moveClipFrom(song, clip, clipboard.fromBeats + clip.startBeats, at + clip.startBeats);
                 clip.id = allocateId(song);
                 placed.push_back(clip);
             }

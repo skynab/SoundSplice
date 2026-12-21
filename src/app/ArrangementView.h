@@ -879,15 +879,21 @@ private:
         // split clip starts partway into its recording.
         // The clip's seconds per beat, on average over it: through the tempo
         // map, so a clip after a tempo change is drawn as long as it plays.
-        // A warped clip's file is drawn stretched as it plays: its offset is
-        // in that time, the file's own is that divided by the stretch.
-        const double stretch        = model::warpedit::factorFor(song_, clip);
-        const double fileSeconds    = thumbnail->getTotalLength() * stretch - clip.sourceOffsetSeconds;
+        // A warped clip's file is drawn stretched as it plays: its offset and
+        // window are in that time, and the file's own come back through its
+        // curve (model/Warp.h). Laid on the beats, its file runs straight
+        // across the clip, however the tempo moves under it.
+        const auto   curve          = model::warpedit::curveFor(song_, clip);
+        const double fileSeconds    = curve.stretchedSeconds(thumbnail->getTotalLength()) - clip.sourceOffsetSeconds;
         const double secondsPerBeat = clipSecondsFor(clip) / juce::jmax(1.0e-9, clip.lengthBeats);
-        const double fraction       = audioClipDrawnFraction(fileSeconds, clip.lengthBeats, secondsPerBeat);
+        double       fraction       = audioClipDrawnFraction(fileSeconds, clip.lengthBeats, secondsPerBeat);
         const double seconds        = audioClipAudibleSeconds(fileSeconds, clip.lengthBeats, secondsPerBeat);
+        if (curve.warped() && fraction > 0.0)
+            fraction = juce::jmin(1.0, clock_.beatsAfter(clip.startBeats, fileSeconds) / clip.lengthBeats);
         if (fraction <= 0.0 || seconds <= 0.0)
             return;
+        const double fileFrom = curve.fileSeconds(clip.sourceOffsetSeconds);
+        const double fileTo   = curve.fileSeconds(clip.sourceOffsetSeconds + seconds);
 
         auto area = bounds.reduced(2.0f, insetY);
         area.setWidth((float) (area.getWidth() * fraction));
@@ -901,8 +907,8 @@ private:
             if (const auto* picture = spectrograms_.find(juce::File(clip.audioFile)); picture != nullptr && picture->isReady())
             {
                 const double firstAt    = picture->windowSeconds * 0.5;
-                const double columnFrom = (clip.sourceOffsetSeconds / stretch - firstAt) / picture->secondsPerColumn;
-                const double columnTo   = ((clip.sourceOffsetSeconds + seconds) / stretch - firstAt) / picture->secondsPerColumn;
+                const double columnFrom = (fileFrom - firstAt) / picture->secondsPerColumn;
+                const double columnTo   = (fileTo - firstAt) / picture->secondsPerColumn;
                 const auto   source     = juce::Rectangle<float>((float) columnFrom, 0.0f, (float) (columnTo - columnFrom),
                                                                  (float) picture->image.getHeight());
 
@@ -924,9 +930,7 @@ private:
         g.setColour(theme::colour(*this, theme::textId).withAlpha(0.10f));
         g.fillRect(area.getX(), area.getCentreY(), area.getWidth(), 1.0f);
         g.setColour(clipInk_.withAlpha(0.9f));
-        thumbnail->drawChannels(g, area.toNearestInt(),
-                                clip.sourceOffsetSeconds / stretch, (clip.sourceOffsetSeconds + seconds) / stretch,
-                                juce::Decibels::decibelsToGain(clip.gainDb));
+        thumbnail->drawChannels(g, area.toNearestInt(), fileFrom, fileTo, juce::Decibels::decibelsToGain(clip.gainDb));
     }
 
     /** Pixels per second of audio at the current zoom and the tempo at
@@ -953,7 +957,7 @@ private:
     double fileSecondsFor(const model::Clip& clip) const
     {
         if (auto* thumbnail = waveforms_.find(juce::File(clip.audioFile)); thumbnail != nullptr)
-            return juce::jmax(0.0, thumbnail->getTotalLength()) * model::warpedit::factorFor(song_, clip);
+            return juce::jmax(0.0, model::warpedit::curveFor(song_, clip).stretchedSeconds(thumbnail->getTotalLength()));
         return 0.0;
     }
 
@@ -966,7 +970,7 @@ private:
 
         if (auto* thumbnail = waveforms_.find(juce::File(clip.audioFile));
             thumbnail != nullptr && thumbnail->getTotalLength() > 0.0)
-            return juce::jlimit(0.0, window, thumbnail->getTotalLength() * model::warpedit::factorFor(song_, clip)
+            return juce::jlimit(0.0, window, model::warpedit::curveFor(song_, clip).stretchedSeconds(thumbnail->getTotalLength())
                                                  - clip.sourceOffsetSeconds);
 
         return window;

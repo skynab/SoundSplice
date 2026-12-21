@@ -66,6 +66,7 @@ add_executable(soundsplice_tests
   engine/MixRoutingTests.cpp
   engine/DiagnosticsTests.cpp
   engine/TempoDetectTests.cpp
+  engine/WarpCurveTests.cpp
   model/HistoryTests.cpp
   model/SongTests.cpp
   model/SerializationTests.cpp
@@ -269,6 +270,7 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/StemSeparationTests.cpp
     app_integration/MultichannelFileTests.cpp
     app_integration/MultichannelMixTests.cpp
+    app_integration/WarpTempoTests.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)

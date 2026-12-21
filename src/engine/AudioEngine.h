@@ -35,6 +35,7 @@
 #include "engine/RetroRecorder.h"
 #include "engine/LatencyProbe.h"
 #include "engine/Transport.h"
+#include "engine/WarpCurve.h"
 
 #include "model/Effects.h"
 
@@ -62,10 +63,11 @@ struct AudioClipSpec
     int                            clipId = 0;
     std::vector<EffectParamValues> effects;
 
-    /** A warped clip's time stretch (model::warpFactor): its file played
-        this many times as long, pitch kept. 1 for an ordinary clip. Its
+    /** A warped clip's stretch (model/Warp.h): its file laid along the
+        song's tempo map from the beat its start falls on, pitch kept, so it
+        follows every tempo it spans. Not warped for an ordinary clip. Its
         offset, fades and curve are already in the stretched time. */
-    double stretch = 1.0;
+    WarpCurve warp;
 
     /** Each slot's shape, in the same order as @c effects: its kind and, for
         a plugin, which one and its saved state, from which the chain is
@@ -808,18 +810,23 @@ private:
     // (it's muted, left out of a stem, or caught in a loop): silence.
     juce::AudioBuffer<float> silentKey_;
 
-    /** @p file decoded and stretched by @p stretch, pitch kept, for a warped
+    /** @p file decoded and stretched along @p warp, pitch kept, for a warped
         clip: made once per file and stretch and cached, since stretching a
-        file is far too slow to repeat on every edit. A stretch of (almost) 1
-        is the file as decoded. */
-    std::shared_ptr<ClipData> warpedOrGetCached(const juce::File& file, double stretch);
+        file is far too slow to repeat on every edit. What it depends on is
+        the tempo under the file (WarpCurve::profile), so moving a clip or
+        changing the tempo elsewhere reuses it. One tempo throughout that
+        stretches by (almost) 1 is the file as decoded. */
+    std::shared_ptr<ClipData> warpedOrGetCached(const juce::File& file, const WarpCurve& warp);
 
     struct WarpedClip
     {
-        double                    stretch = 1.0;
+        double                    stretch = 1.0;  // under one tempo; 0 under several
+        double                    sourceBpm = 0.0; // under several, with their profile
+        std::vector<TempoChange>  profile;
         std::shared_ptr<ClipData> data;
     };
     std::map<juce::String, std::vector<WarpedClip>> warpCache_; // by path, a few stretches each
+    std::map<juce::String, double>                  warpFileSeconds_; // by path: how long a warped file is
 
     // Tempo maps on their way to the audio thread, and back to be freed.
     rt::SpscRingBuffer<TempoMap*> tempoInbox_   { 8 };

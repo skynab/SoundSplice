@@ -215,6 +215,7 @@ void AudioEngine::forgetCachedAudio(const juce::File& file)
 {
     audioDecodeCache_.erase(file.getFullPathName());
     warpCache_.erase(file.getFullPathName());
+    warpFileSeconds_.erase(file.getFullPathName());
 }
 
 std::shared_ptr<ClipData> AudioEngine::decodeOrGetCached(const juce::File& file)
@@ -238,16 +239,37 @@ std::shared_ptr<ClipData> AudioEngine::decodeOrGetCached(const juce::File& file)
     return shared;
 }
 
-std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file, double stretch)
+std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file, const WarpCurve& warp)
 {
-    // Not warped, or by so little that stretching would only cost quality.
-    if (std::abs(stretch - 1.0) < 1.0e-4)
+    if (! warp.warped())
         return decodeOrGetCached(file);
 
-    auto& versions = warpCache_[file.getFullPathName()];
+    // The tempo under the file is what its stretch depends on: its length,
+    // from its header (read once), says how far that reaches.
+    const auto path   = file.getFullPathName();
+    auto       length = warpFileSeconds_.find(path);
+    if (length == warpFileSeconds_.end())
+        length = warpFileSeconds_.emplace(path, probeDurationSeconds(file)).first;
+    if (! (length->second > 0.0))
+        return decodeOrGetCached(file);
+    const auto profile = warp.profile(length->second);
+
+    // One tempo throughout is one stretch, shared by any clip that has it.
+    // Not warped, or by so little that stretching would only cost quality.
+    const bool   uniform = profile.size() == 1;
+    const double stretch = uniform ? warp.sourceBpm() / profile.front().bpm : 0.0;
+    if (uniform && std::abs(stretch - 1.0) < 1.0e-4)
+        return decodeOrGetCached(file);
+
+    auto& versions = warpCache_[path];
     for (const auto& version : versions)
-        if (std::abs(version.stretch - stretch) < 1.0e-9 && version.data != nullptr)
+    {
+        const bool same = uniform ? std::abs(version.stretch - stretch) < 1.0e-9
+                                  : version.stretch == 0.0 && version.sourceBpm == warp.sourceBpm()
+                                        && warpcurve::sameProfile(version.profile, profile);
+        if (same && version.data != nullptr)
             return version.data;
+    }
 
     // The whole file, in memory: a stretch needs all of it, so even a clip
     // long enough to stream from disk is decoded here.
@@ -263,9 +285,21 @@ std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file,
         channels[(size_t) c].assign(read, read + source->lengthSamples);
     }
 
-    hqstretch::Settings settings;
-    settings.lengthFactor = stretch;
-    auto stretched = hqstretch::process(channels, source->sourceSampleRate, settings);
+    std::vector<std::vector<float>> stretched;
+    if (uniform)
+    {
+        hqstretch::Settings settings;
+        settings.lengthFactor = stretch;
+        stretched = hqstretch::process(channels, source->sourceSampleRate, settings);
+    }
+    else
+    {
+        // Laid along the tempo under it: each input sample comes out at the
+        // song's seconds since the file's start, at its own beat.
+        const double                  rate = source->sourceSampleRate;
+        const warpcurve::ProfileClock clock(profile, warp.sourceBpm());
+        stretched = hqstretch::along(channels, rate, [&](double sample) { return clock.stretchedSeconds(sample / rate) * rate; });
+    }
     if (stretched.empty())
         return decodeOrGetCached(file); // too short for the stretcher: play it as it is
 
@@ -281,7 +315,7 @@ std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file,
     // A few stretches per file are kept: dragging the tempo makes many.
     if (versions.size() >= 4)
         versions.erase(versions.begin());
-    versions.push_back({ stretch, warped });
+    versions.push_back({ stretch, uniform ? 0.0 : warp.sourceBpm(), uniform ? std::vector<TempoChange> {} : profile, warped });
     return warped;
 }
 
@@ -329,7 +363,7 @@ bool AudioEngine::setTrackAudioClips(int index, const std::vector<AudioClipSpec>
     decoded.reserve(clips.size());
     for (const auto& spec : clips)
     {
-        decoded.push_back(warpedOrGetCached(spec.file, spec.stretch));
+        decoded.push_back(warpedOrGetCached(spec.file, spec.warp));
         allOk = allOk && decoded.back() != nullptr; // a clip that can't be read is skipped; the others still load
     }
 
