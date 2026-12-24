@@ -72,6 +72,8 @@ every feature, and what's still to come.
 - **JUCE 8** for audio I/O, plugin hosting and GUI
 - **LAME** for MP3 export; **libopus/opusfile** and **WavPack** for Opus and WavPack
 - **Signalsmith Stretch** for time and pitch, **Lua 5.4** for scripting
+- **MIT's KEMAR measurements** (Bill Gardner and Keith Martin, MIT Media Lab, 1994) for the ears
+  binaural listening hears with
 - **whisper.cpp** for transcription, **RNNoise** for speech enhancement, and Microsoft's prebuilt
   **ONNX Runtime** for stem separation (opened at run time; no models are bundled, you pick them in
   Preferences)

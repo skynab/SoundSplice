@@ -431,6 +431,12 @@ public:
         speakers. Only what's heard: an export is as it was. */
     void setBinauralMonitoring(bool on) noexcept { binauralMonitoring_.store(on, std::memory_order_relaxed); }
     bool binauralMonitoring() const noexcept { return binauralMonitoring_.load(std::memory_order_relaxed); }
+
+    /** Which head that's heard with (binaural::Head): MIT's measured KEMAR,
+        the default, or Brown and Duda's model. The renderer is made again
+        for it, with the callback out. Message thread. */
+    void setBinauralHead(binaural::Head head);
+    binaural::Head binauralHead() const noexcept { return binauralHead_; }
     int  mixChannels() const noexcept { return mixChannels_; }
     const juce::AudioChannelSet& mixLayout() const noexcept { return mixLayout_; }
 
@@ -932,6 +938,7 @@ private:
     // played at speed. binauralWasOn_ is the audio thread's, to start the
     // renderer from silence when it's switched on.
     std::atomic<bool>        binauralMonitoring_ { false };
+    binaural::Head           binauralHead_ = binaural::Head::Measured; // the message thread's
     BinauralRenderer         binaural_;
     juce::AudioBuffer<float> binauralScratch_;
     bool                     binauralWasOn_ = false;

@@ -51,6 +51,7 @@ set(SOUNDSPLICE_APP_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Transport.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_WaveformFiles.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/KemarHrtf.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp

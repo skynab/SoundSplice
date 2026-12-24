@@ -433,7 +433,8 @@ voice, podcast and restoration work:
     not quad; in Multitrack it goes into an ambisonic mix in place and onto speakers decoded, a cardioid at
     each (`speakers::ambisonicDecode`, first order). ✅ **Listening on headphones**: File > Listen on Headphones
     (Binaural) hears a surround or ambisonic mix, and a file of more than two channels in the Waveform editor,
-    as speakers round the listener would sound - Brown and Duda's spherical head, no measured HRTF to license:
+    as speakers round the listener would sound - through MIT's measured KEMAR head by default (below), or
+    Brown and Duda's spherical head (Preferences > Devices > Headphones):
     each ear late by the way round the head and through its shadow, a little less treble from behind,
     and their pinna for height - the sound and five echoes off the outer ear, sooner the higher it comes
     from, so its notches rise with it (about 9.9 kHz from 30 degrees below to 12.7 kHz from 30 above), the
@@ -451,8 +452,15 @@ voice, podcast and restoration work:
     playing them, all of it ITU-R BS.2094's common definitions - mono, stereo, 3.0, 5.0, 5.1, 7.1 and AmbiX's
     HOA, each speaker where the mix puts it - but quad and 7.0, which BS.2094 has no pack for: those get a
     pack of their own, of its speakers (`engine/Adm.h`). A WAV's or BW64's chna is read back too, and says more
-    than its header, as ADM files' masks are often 0. ⬜ A measured HRTF, for the height and the sense of in
-    front a model gives only roughly · ✅ **Tracks of their own channel count**, as REAPER has them: a track's
+    than its header, as ADM files' masks are often 0. ✅ **A measured HRTF**, for the height and the sense of in
+    front a model gives only roughly: MIT's KEMAR dummy head (Gardner and Martin, 1994; its diffuse-field
+    equalised set, "provided without any usage restrictions"), all 368 of its directions as a table
+    (`engine/KemarHrtf.h`, made by `tools/hrtf/kemar_to_table.py`). Each speaker is heard through the
+    measurement nearest where it stands, both ears, resampled from 44.1 kHz through a windowed sinc to the
+    mix's rate with its level kept; ambisonics folds its decode onto the eighteen virtual speakers into one
+    pair of filters an ACN channel; the LFE is heard by both ears, as before (`BinauralRenderer`). Behind
+    comes out darker above 8 kHz, and 40 degrees up brighter between 4 and 8 kHz, as the ear makes them ·
+    ✅ **Tracks of their own channel count**, as REAPER has them: a track's
     settings menu > Channels makes it mono, stereo or any of the mix formats rather than as wide as the mix
     (`model::Track::channels`). Its clips come in as they would to a mix of its speakers, its effects and its
     clips' run at its width - a plugin on a stereo track in a 5.1 mix gets the track's pair, not the mix's front
@@ -503,7 +511,7 @@ The first five pull requests, all done:
 5. ✅ Loudness meter plus loudness normalization, sharing one EBU R128 implementation (Phase 2)
 
 What's left as of 0.8.0 (December 2026): CLAP hosting (Phase 5); M4A export on Linux, which waits on a
-BSD-licensed AAC encoder (Phase 8); and in 9.10, a measured HRTF.
+BSD-licensed AAC encoder (Phase 8).
 
 Each effect in Phase 2 follows one checklist: DSP header in `src/engine/` → a Catch2 test pinning
 its response → `Processor` descriptor → presets → an entry in the effect menu. Most need no UI code.

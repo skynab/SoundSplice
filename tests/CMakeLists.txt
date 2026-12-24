@@ -214,6 +214,7 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/MediaFoundationTests.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/KemarHrtf.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/StemSeparator.cpp)

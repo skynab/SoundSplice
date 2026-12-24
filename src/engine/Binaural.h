@@ -3,11 +3,13 @@
 #include <array>
 #include <cmath>
 #include <complex>
+#include <cstring>
 #include <utility>
 #include <vector>
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include "engine/KemarHrtf.h"
 #include "engine/SpeakerLayout.h"
 
 namespace soundsplice::engine
@@ -17,9 +19,15 @@ namespace soundsplice::engine
     speakers round the listener: each speaker a virtual one where it stands,
     reaching each ear as a head would let it.
 
-    The head is Brown and Duda's spherical one ("A Structural Model for
-    Binaural Sound Synthesis", 1998) rather than a measured HRTF, so it needs
-    no data: each ear hears a speaker late by the time sound takes round a
+    The head is a measured one by default (Head::Measured): MIT's KEMAR
+    dummy head, each speaker heard through the measurement nearest where it
+    stands, both ears, resampled to the mix's rate (engine/KemarHrtf.h). It
+    has what a model only roughly does - the ear's own colouring of a sound
+    from above, below, ahead and behind.
+
+    The other head is Brown and Duda's spherical one ("A Structural Model for
+    Binaural Sound Synthesis", 1998), which needs no data: each ear hears a
+    speaker late by the time sound takes round a
     sphere the size of a head (up to about 0.66 ms, the far ear), and through
     the head's shadow - a first-order filter that lifts the treble at the
     near ear (+6 dB) and takes it away at the far one (to -20 dB, with the
@@ -40,6 +48,16 @@ namespace soundsplice::engine
 */
 namespace binaural
 {
+    /** Which head the ears are: MIT's measured KEMAR, or Brown and Duda's
+        model. Kept in the settings: append, never renumber. */
+    enum class Head
+    {
+        Measured = 0,
+        Model    = 1
+    };
+
+    inline Head headFrom(int value) { return value == 1 ? Head::Model : Head::Measured; }
+
     inline constexpr float kHeadRadius   = 0.0875f; // metres
     inline constexpr float kSpeedOfSound = 343.0f;  // metres a second
 
@@ -198,6 +216,60 @@ namespace binaural
         float elevation = 0.0f;
     };
 
+    /**
+        @p length samples of an impulse response at @p from, as they'd be at
+        @p to: read off it through a windowed sinc, its band cut to the new
+        rate's when that's lower, and its gain kept - the same level at every
+        rate. At the same rate it's what it was.
+    */
+    inline std::vector<float> resampled(const float* response, int length, double from, double to)
+    {
+        if (length <= 0 || ! (from > 0.0) || ! (to > 0.0))
+            return {};
+        if (std::abs(from - to) < 1.0e-6)
+            return std::vector<float>(response, response + length);
+
+        const double step    = from / to;                  // input samples per output sample
+        const double cutoff  = std::min(1.0, to / from);   // of the input's Nyquist
+        const double reach   = 16.0 / cutoff;              // the window's half-width, in input samples
+        const int    outputs = (int) std::ceil(length / step) + 1;
+        std::vector<float> out((size_t) outputs, 0.0f);
+        for (int n = 0; n < outputs; ++n)
+        {
+            const double at  = n * step;
+            double       sum = 0.0;
+            for (int k = std::max(0, (int) std::floor(at - reach)); k <= std::min(length - 1, (int) std::ceil(at + reach)); ++k)
+            {
+                const double x      = at - k;
+                const double window = 0.5 + 0.5 * std::cos(juce::MathConstants<double>::pi * x / reach);
+                const double t      = juce::MathConstants<double>::pi * cutoff * x;
+                const double sinc   = std::abs(t) < 1.0e-9 ? 1.0 : std::sin(t) / t;
+                sum += response[k] * cutoff * sinc * window;
+            }
+            out[(size_t) n] = (float) (sum * step);
+        }
+        return out;
+    }
+
+    /** The measured head's two ears, [left, right], for a sound from
+        @p azimuth (ours: negative to the left) and @p elevation, at
+        @p sampleRate: the nearest of KEMAR's measurements, at the level the
+        model's virtual speakers have on average. */
+    inline std::array<std::vector<float>, 2> measuredEars(float azimuth, float elevation, double sampleRate)
+    {
+        const auto                          direction = kemar::nearest(azimuth, elevation);
+        std::array<std::vector<float>, 2>   ears;
+        std::array<float, kemar::kTaps>     measured {};
+        for (int e = 0; e < 2; ++e)
+        {
+            const auto* taps = kemar::response(direction, e);
+            for (int k = 0; k < kemar::kTaps; ++k)
+                measured[(size_t) k] = (float) taps[k] * kemar::kScale;
+            ears[(size_t) e] = resampled(measured.data(), kemar::kTaps, kemar::kSampleRate, sampleRate);
+        }
+        return ears;
+    }
+
     inline const std::vector<Direction>& ambisonicSpeakers()
     {
         static const std::vector<Direction> directions = []
@@ -274,13 +346,23 @@ namespace binaural
 class BinauralRenderer
 {
 public:
-    /** For a mix of @p layout's speakers, or ambisonics. Message thread. */
-    void prepare(double sampleRate, const juce::AudioChannelSet& layout)
+    /** For a mix of @p layout's speakers, or ambisonics, heard with
+        @p head. Message thread. */
+    void prepare(double sampleRate, const juce::AudioChannelSet& layout, binaural::Head head = binaural::Head::Measured)
     {
         sources_.clear();
+        filters_.clear();
+        work_.clear();
+        taps_       = 0;
         lfeChannel_ = -1;
         if (sampleRate <= 0.0 || layout.size() <= 2)
             return;
+
+        if (head == binaural::Head::Measured)
+        {
+            prepareMeasured(sampleRate, layout);
+            return;
+        }
 
         // Every virtual speaker 3 dB down, so a sound in the middle - on both
         // ears at once - comes out about as loud as on two speakers.
@@ -337,12 +419,13 @@ public:
         reset();
     }
 
-    bool isPrepared() const noexcept { return ! sources_.empty(); }
+    bool isPrepared() const noexcept { return ! sources_.empty() || ! filters_.empty(); }
 
     /** Silence in every delay line and filter: after a jump, or switching
         it on. */
     void reset() noexcept
     {
+        std::fill(work_.begin(), work_.end(), 0.0f);
         std::fill(lines_.begin(), lines_.end(), 0.0f);
         for (auto& source : sources_)
             for (auto& ear : source.ears)
@@ -354,6 +437,11 @@ public:
         first two channels, the left ear and the right. Allocates nothing. */
     void process(const juce::AudioBuffer<float>& mix, int numSamples, juce::AudioBuffer<float>& out) noexcept
     {
+        if (! filters_.empty())
+        {
+            processMeasured(mix, numSamples, out);
+            return;
+        }
         if (sources_.empty() || out.getNumChannels() < 2 || mix.getNumChannels() < inputs_)
             return;
 
@@ -423,6 +511,103 @@ public:
     }
 
 private:
+    /** The measured head (binaural::Head::Measured): each speaker of the mix,
+        or each ambisonic channel, an input heard through a pair of filters,
+        one an ear. A speaker's are KEMAR's measurement nearest it; an
+        ambisonic channel's are every virtual speaker's, each as much as the
+        decode takes of that channel - the decode and the ears folded into
+        one filter. */
+    struct Filter
+    {
+        int                               channel = 0;
+        std::array<std::vector<float>, 2> ears;
+    };
+
+    static constexpr int kChunk = 512; // the most samples convolved at once
+
+    void prepareMeasured(double sampleRate, const juce::AudioChannelSet& layout)
+    {
+        inputs_ = juce::jmin(layout.size(), speakers::kMaxMixChannels);
+        if (const int order = layout.getAmbisonicOrder(); order > 0)
+        {
+            const auto  decode = binaural::ambisonicDecode(order);
+            const auto& placed = binaural::ambisonicSpeakers();
+            std::vector<std::array<std::vector<float>, 2>> heard;
+            for (const auto& at : placed)
+                heard.push_back(binaural::measuredEars(at.azimuth, at.elevation, sampleRate));
+            for (int acn = 0; acn < inputs_; ++acn)
+            {
+                Filter filter;
+                filter.channel = acn;
+                for (int e = 0; e < 2; ++e)
+                {
+                    auto& taps = filter.ears[(size_t) e];
+                    for (size_t s = 0; s < placed.size(); ++s)
+                    {
+                        const auto& ear = heard[s][(size_t) e];
+                        taps.resize(std::max(taps.size(), ear.size()), 0.0f);
+                        for (size_t k = 0; k < ear.size(); ++k)
+                            taps[k] += decode[s][(size_t) acn] * ear[k];
+                    }
+                }
+                filters_.push_back(std::move(filter));
+            }
+        }
+        else
+        {
+            const auto angles = speakers::ringAngles(layout);
+            for (int ch = 0; ch < inputs_; ++ch)
+                if (angles[(size_t) ch] < speakers::kOffRing)
+                    filters_.push_back({ ch, binaural::measuredEars(angles[(size_t) ch], 0.0f, sampleRate) });
+            lfeChannel_ = layout.getChannelIndexForType(juce::AudioChannelSet::LFE);
+        }
+
+        for (const auto& filter : filters_)
+            for (const auto& ear : filter.ears)
+                taps_ = juce::jmax(taps_, (int) ear.size());
+        // Each input's last taps_ - 1 samples, then room for a chunk.
+        work_.assign(filters_.size() * (size_t) (taps_ - 1 + kChunk), 0.0f);
+    }
+
+    void processMeasured(const juce::AudioBuffer<float>& mix, int numSamples, juce::AudioBuffer<float>& out) noexcept
+    {
+        if (out.getNumChannels() < 2 || mix.getNumChannels() < inputs_ || taps_ <= 0)
+            return;
+
+        const int history = taps_ - 1;
+        for (int done = 0; done < numSamples; done += kChunk)
+        {
+            const int n = juce::jmin(kChunk, numSamples - done);
+            for (size_t f = 0; f < filters_.size(); ++f)
+            {
+                const auto& filter = filters_[f];
+                float*      work   = work_.data() + f * (size_t) (history + kChunk);
+                juce::FloatVectorOperations::copy(work + history, mix.getReadPointer(filter.channel) + done, n);
+
+                // Each ear: every tap, times the input that far back, over the chunk.
+                for (int e = 0; e < 2; ++e)
+                {
+                    float*      ear  = out.getWritePointer(e) + done;
+                    const auto& taps = filter.ears[(size_t) e];
+                    for (int k = 0; k < (int) taps.size(); ++k)
+                        if (taps[(size_t) k] != 0.0f)
+                            juce::FloatVectorOperations::addWithMultiply(ear, work + history - k, taps[(size_t) k], n);
+                }
+                std::memmove(work, work + n, (size_t) history * sizeof(float));
+            }
+
+            // The LFE, heard by both ears as a subwoofer in the room would be.
+            if (lfeChannel_ >= 0)
+                for (int e = 0; e < 2; ++e)
+                    juce::FloatVectorOperations::addWithMultiply(out.getWritePointer(e) + done,
+                                                                 mix.getReadPointer(lfeChannel_) + done, 0.70710678f, n);
+        }
+    }
+
+    std::vector<Filter> filters_;
+    std::vector<float>  work_;
+    int                 taps_ = 0;
+
     struct Ear
     {
         float                delay = 0.0f; // samples
@@ -451,16 +636,16 @@ private:
 namespace binaural
 {
     /** @p audio, of @p layout's speakers (the default for its channels if
-        empty) or ambisonics, as the two ears hear it. One or two channels
-        come back as they are. Message thread. */
+        empty) or ambisonics, as the two ears of @p head hear it. One or two
+        channels come back as they are. Message thread. */
     inline juce::AudioBuffer<float> render(const juce::AudioBuffer<float>& audio, const juce::AudioChannelSet& layout,
-                                           double sampleRate)
+                                           double sampleRate, Head head = Head::Measured)
     {
         if (audio.getNumChannels() <= 2)
             return audio;
 
         BinauralRenderer renderer;
-        renderer.prepare(sampleRate, speakers::layoutFor(layout, audio.getNumChannels()));
+        renderer.prepare(sampleRate, speakers::layoutFor(layout, audio.getNumChannels()), head);
         juce::AudioBuffer<float> ears(2, audio.getNumSamples());
         ears.clear();
         renderer.process(audio, audio.getNumSamples(), ears);

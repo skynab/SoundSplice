@@ -176,7 +176,7 @@ void AudioEngine::startAudition(const juce::AudioBuffer<float>& audio, double sa
     // headphones, heard by the ears.
     auto clip = std::make_unique<ClipData>();
     if (audio.getNumChannels() > 2 && binauralMonitoring())
-        clip->audio = binaural::render(audio, layout, sampleRate);
+        clip->audio = binaural::render(audio, layout, sampleRate, binauralHead_);
     else if (audio.getNumChannels() > 2)
         clip->audio = speakers::foldToStereo(audio, layout);
     else
@@ -1013,6 +1013,21 @@ void AudioEngine::pushTrackRoutes(int index, bool now)
         track.collectRetiredRoutes();
         track.setRoutes(routes);
     }
+}
+
+void AudioEngine::setBinauralHead(binaural::Head head)
+{
+    if (head == binauralHead_)
+        return;
+
+    // The renderer is the audio thread's while the callback runs: made again
+    // with it out. With a device, putting it back prepares everything again.
+    deviceManager_.removeAudioCallback(this);
+    binauralHead_      = head;
+    const double rate  = sampleRate_.load(std::memory_order_relaxed);
+    if (deviceManager_.getCurrentAudioDevice() == nullptr && rate > 0.0)
+        binaural_.prepare(rate, mixLayout_, binauralHead_);
+    deviceManager_.addAudioCallback(this);
 }
 
 void AudioEngine::setTrackSurroundPan(int index, float angleDegrees, float widthDegrees, float lfe,
@@ -1870,7 +1885,7 @@ void AudioEngine::prepareAll(double sampleRate, int blockSize)
         pushTrackRoutes(i, true);
     }
     mixScratch_.setSize(mixChannels_ > 2 ? mixChannels_ : 0, mixChannels_ > 2 ? juce::jmax(8192, blockSize * 2) : 0);
-    binaural_.prepare(sampleRate, mixLayout_);
+    binaural_.prepare(sampleRate, mixLayout_, binauralHead_);
     binauralScratch_.setSize(2, juce::jmax(1, blockSize));
 
     // A chain must be prepared for the rate it will actually run at, and one

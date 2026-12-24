@@ -276,7 +276,7 @@ inline const std::vector<Definition>& all()
         { audioSettings,    "Audio Settings...",    "File", "Choose the audio devices.", {} },
         { keyboardShortcuts, "Keyboard Shortcuts...", "File", "Change the key for any command, and import or export a set of shortcuts.", {} },
         { followSystemOutput, "Follow System Output Device", "File", "Switch output when the system's default device changes.", {} },
-        { binauralMonitoring, "Listen on Headphones (Binaural)", "File", "Hear a surround or ambisonic mix, and a file of more than two channels, as it would sound from speakers all round you, on headphones - a model of a head, not a measured one. Exports are as they were.", {} },
+        { binauralMonitoring, "Listen on Headphones (Binaural)", "File", "Hear a surround or ambisonic mix, and a file of more than two channels, as it would sound from speakers all round you, on headphones - through the ears of MIT's KEMAR dummy head, or a model of one (Preferences > Devices > Headphones). Exports are as they were.", {} },
         { recordingFormat,  "Recording Format...",  "File", "Choose the bit depth, mono or stereo, and which inputs takes are recorded from.", {} },
         { measureLatency,   "Measure Recording Latency...", "File", "Time a click through a cable from an output to an input, so recordings line up exactly.", {} },
         { batchProcess,     "Batch Process...",     "File", "Run a chain of effects, and a loudness target if you like, over every audio file in a folder, writing new files.", {} },
