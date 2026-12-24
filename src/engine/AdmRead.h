@@ -200,7 +200,7 @@ namespace detail
             constexpr double toDegrees = 180.0 / 3.14159265358979323846;
             out.azimuth   = std::atan2(-x, y) * toDegrees;
             out.elevation = std::atan2(z, std::hypot(x, y)) * toDegrees;
-            out.distance  = std::min(1.0, std::sqrt(x * x + y * y + z * z));
+            out.distance  = (std::min)(1.0, std::sqrt(x * x + y * y + z * z));
         }
         return out;
     }

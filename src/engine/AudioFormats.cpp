@@ -1120,7 +1120,7 @@ namespace audioformats
         // As many channels as it lists, the most the chna names.
         int channels = 0;
         for (const auto& track : *tracks)
-            channels = std::max(channels, track.index);
+            channels = juce::jmax(channels, track.index); // not std::max: Windows' headers make max a macro here
         const auto axml = adm::waveChunk(read, length, "axml");
         return adm::read(*tracks, axml ? std::string(axml->begin(), axml->end()) : std::string(), channels);
     }

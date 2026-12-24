@@ -218,7 +218,7 @@ namespace adm
     /** @p seconds as ADM writes a time: hh:mm:ss.zzzzz. */
     inline std::string timeText(double seconds)
     {
-        seconds            = std::max(0.0, seconds);
+        seconds            = (std::max)(0.0, seconds); // parenthesised: Windows' max macro
         const auto hundred = (long long) std::llround(seconds * 100000.0); // 10 us
         char       text[32];
         std::snprintf(text, sizeof text, "%02lld:%02lld:%02lld.%05lld", hundred / 360000000LL,
