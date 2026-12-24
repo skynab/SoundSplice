@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "engine/ClapFormat.h"
 #include "engine/PluginModule.h"
 
 namespace soundsplice::engine
@@ -16,7 +17,7 @@ namespace soundsplice::engine
     isn't one: it keeps the boundary in one place. */
 struct PluginEntry
 {
-    std::string format;      // "VST3", "AudioUnit", "LV2"
+    std::string format;      // "VST3", "AudioUnit", "LV2", "CLAP"
     std::string identifier;  // what the format needs to find it again
     std::string name;
     bool        isInstrument = false;
@@ -60,6 +61,10 @@ public:
         // addDefaultFormats() member in favour of a free function per module;
         // PluginModule.h picks the one matching this target.
         SOUNDSPLICE_ADD_PLUGIN_FORMATS(formatManager_);
+
+        // And CLAP, which JUCE doesn't host: a format of the app's own
+        // (engine/ClapFormat.h).
+        formatManager_.addFormat(std::make_unique<ClapPluginFormat>());
     }
 
     /** Probes one plugin file or identifier somewhere safe, filling
@@ -320,9 +325,18 @@ private:
         return nullptr;
     }
 
+    /** Whether what scanning finds at @p identifier is known already: a
+        plugin of it, or for a file of several (a CLAP's, "<path>#<id>" each)
+        any of them. */
     bool isKnown(const std::string& format, const std::string& identifier) const
     {
-        return findDescription(format, identifier) != nullptr;
+        if (findDescription(format, identifier) != nullptr)
+            return true;
+        const auto prefix = juce::String(identifier) + "#";
+        for (const auto& description : descriptions_)
+            if (description.pluginFormatName == juce::String(format) && description.fileOrIdentifier.startsWith(prefix))
+                return true;
+        return false;
     }
 
     /** One string per plugin for the lists, format first: a format name

@@ -211,9 +211,20 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
   (read, touch, latch, write)
 - ✅ **Plugin delay compensation**: every track is delayed to meet the latest one (plugins and the limiter report their latency), and exports are trimmed so they start on time · ✅ latency of a clip's own effects (the clip is read ahead by it) · ✅ recorded input (Phase 4)
 - ✅ Clip-level effects (an effect chain on one clip rather than the whole track): the effects panels Track FX / Clip FX switch; played live, before the tracks chain · ✅ plugins on a clip · ✅ clip effect tails past the clip's end (eight seconds)
-- 🟡 **Hosting LV2** ✅ (JUCE's own LV2 host; its lilv is ISC-licensed) and **CLAP** ⬜ (researched: JUCE
-  8.0.14 hosts VST3, AU and LV2 only, and `clap-juce-extensions` is for *making* CLAP plugins, not hosting
-  them, so hosting CLAP means a host of our own on the MIT `clap` headers, or waiting for JUCE), plus a
+- ✅ **Hosting LV2** ✅ (JUCE's own LV2 host; its lilv is ISC-licensed) and **CLAP** ✅: JUCE 8.0.14 hosts VST3,
+  AU and LV2 only, so CLAP is a host of our own on CLAP 1.2.11's MIT headers (`cmake/clap.cmake`), a plugin
+  format JUCE's format manager takes like any other, so the scan (crash-safe), the plugin manager, effect slots,
+  automation, saved state and editors are as they are for VST3 (`engine/ClapFormat.h`). A .clap may hold several
+  plugins, each known as `<path>#<id>`; found where CLAP says and in CLAP_PATH. Each is activated for the rate
+  and block it's prepared for and plays its main ports (the others silent), a mono one in a stereo chain
+  hearing the left and playing to both; its parameters are HostedParameters, changes going to it as events
+  and its own (a meter's) coming back; its state through clap.state, its latency and tail; its GUI embedded
+  in an editor - a Win32 child window, an NSView, an X11 window by XEmbed. As a host it gives clap.log,
+  thread-check, params, state, latency, tail, audio-ports, gui, timer-support and, on Linux, posix-fd-support;
+  a request for a callback runs on the message thread, and a restart reactivates it there with the audio
+  thread kept out. Tested on a CLAP of the tests' own (`tests/clap/TestPlugins.cpp`): found, scanned, played,
+  automated, its state and latency, a track rendering through it in time, and on Windows its editor made, sized,
+  put away and made again; a Mac's and Linux's editors are built by CI but not tried here. Plus a
   **plugin manager** ✅ (File > Plugin Manager: turn plugins off, forget them, unblock them, scan) with a
   blocklist ✅ and crash-safe scanning ✅ (each plugin is probed in a copy of the app, `src/app/PluginProbe.h`;
   one that crashes, hangs or won't load is blocklisted)
@@ -513,7 +524,9 @@ The first five pull requests, all done:
 4. ✅ Label tracks, with selection by label (Phase 1)
 5. ✅ Loudness meter plus loudness normalization, sharing one EBU R128 implementation (Phase 2)
 
-What's left as of 0.8.0 (December 2026): CLAP hosting (Phase 5).
+Done since 0.8.0 (December 2026): everything that was left - a warped clip following each tempo it spans,
+tracks of their own channel count, ADM objects and reading an axml, a measured HRTF, M4A on Linux and CLAP
+hosting.
 
 Each effect in Phase 2 follows one checklist: DSP header in `src/engine/` → a Catch2 test pinning
 its response → `Processor` descriptor → presets → an entry in the effect menu. Most need no UI code.

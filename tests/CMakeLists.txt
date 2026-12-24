@@ -197,6 +197,7 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/OfflineRenderTests.cpp
     gui/TrackChannelsTests.cpp
     gui/PortableAacTests.cpp
+    gui/ClapHostingTests.cpp
     gui/PreferencesDialogTests.cpp
     gui/ThemeTests.cpp
     gui/ScreensetsTests.cpp
@@ -217,6 +218,7 @@ if (SOUNDSPLICE_BUILD_APP)
     ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/KemarHrtf.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/ClapFormat.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/StemSeparator.cpp)
@@ -262,6 +264,16 @@ if (SOUNDSPLICE_BUILD_APP)
   soundsplice_bundle_onnxruntime(soundsplice_gui_tests)
   # Everywhere, so Windows checks what it writes with the system's decoder.
   soundsplice_use_aac_encoder(soundsplice_gui_tests ALWAYS)
+  target_link_libraries(soundsplice_gui_tests PRIVATE clap::headers)
+
+  # A CLAP of the tests' own to host (gui/ClapHostingTests.cpp): two plugins
+  # in one file, built beside the tests and named to them.
+  add_library(soundsplice_test_clap MODULE clap/TestPlugins.cpp)
+  target_link_libraries(soundsplice_test_clap PRIVATE clap::headers)
+  target_compile_features(soundsplice_test_clap PRIVATE cxx_std_20)
+  set_target_properties(soundsplice_test_clap PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "SoundSpliceTestPlugins")
+  add_dependencies(soundsplice_gui_tests soundsplice_test_clap)
+  target_compile_definitions(soundsplice_gui_tests PRIVATE SOUNDSPLICE_TEST_CLAP="$<TARGET_FILE:soundsplice_test_clap>")
   catch_discover_tests(soundsplice_gui_tests)
 
   # The whole app, headless: a MainComponent built from the app's own sources
@@ -327,5 +339,6 @@ if (SOUNDSPLICE_BUILD_APP)
     <catch2/catch_test_macros.hpp>)
   soundsplice_bundle_onnxruntime(soundsplice_app_tests)
   soundsplice_use_aac_encoder(soundsplice_app_tests)
+  target_link_libraries(soundsplice_app_tests PRIVATE clap::headers)
   catch_discover_tests(soundsplice_app_tests)
 endif()

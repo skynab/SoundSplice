@@ -30,7 +30,7 @@ edit and process audio on a multi-track timeline, then export the result.
   limiter, de-esser and a drawable dynamics curve, delay, echo, reverb and convolution reverb,
   chorus, flanger, phaser, tremolo, wah, ring modulator, vocoder, drive, stereo tools and a channel
   mixer, with presets. They run live on a track, a clip or the master, or offline on a selection;
-  VST3, AU and LV2 plugins too, with a crash-safe plugin manager.
+  VST3, AU, LV2 and CLAP plugins too, with a crash-safe plugin manager.
 - **Time and pitch** — speed, pitch (keeping a voice's character), tempo, sliding stretch,
   Paulstretch and pitch correction, by Signalsmith Stretch.
 - **Generators** — tone, chirp, noise, DTMF, rhythm track, pluck, and room tone from a room you
@@ -69,7 +69,7 @@ every feature, and what's still to come.
 ## Tech stack
 
 - **C++20**, **CMake** (≥ 3.24), dependencies via **CPM.cmake**
-- **JUCE 8** for audio I/O, plugin hosting and GUI
+- **JUCE 8** for audio I/O, plugin hosting and GUI, and **CLAP**'s headers for a CLAP host of our own
 - **LAME** for MP3 export; **libopus/opusfile** and **WavPack** for Opus and WavPack; VisualOn's
   **vo-aacenc** (Apache-2.0) for M4A on Linux, where the system has no AAC encoder
 - **Signalsmith Stretch** for time and pitch, **Lua 5.4** for scripting

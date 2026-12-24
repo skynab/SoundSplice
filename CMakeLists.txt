@@ -82,6 +82,9 @@ if(SOUNDSPLICE_BUILD_APP)
   # VisualOn's AAC encoder, for M4A export on Linux - see cmake/voaacenc.cmake.
   include(cmake/voaacenc.cmake)
 
+  # CLAP's headers, for hosting CLAP plugins - see cmake/clap.cmake.
+  include(cmake/clap.cmake)
+
   # Lua, for scripting - see cmake/lua.cmake.
   include(cmake/lua.cmake)
 

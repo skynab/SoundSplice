@@ -5,6 +5,7 @@ juce_add_console_app(soundsplice_bounce PRODUCT_NAME "soundsplice-bounce")
 target_sources(soundsplice_bounce PRIVATE
   main.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/ClapFormat.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp)
 
 # Plugin hosting is enabled here too so the smoke tool can verify it against a
@@ -49,3 +50,4 @@ endif()
 
 # VisualOn's AAC encoder where M4A has no other (cmake/voaacenc.cmake).
 soundsplice_use_aac_encoder(soundsplice_bounce)
+target_link_libraries(soundsplice_bounce PRIVATE clap::headers) # CLAP hosting

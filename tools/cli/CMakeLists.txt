@@ -9,6 +9,7 @@ set_target_properties(soundsplice_cli PROPERTIES OUTPUT_NAME "soundsplice-cli")
 target_sources(soundsplice_cli PRIVATE
   main.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/ClapFormat.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp)
 
 target_include_directories(soundsplice_cli PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -44,3 +45,4 @@ soundsplice_precompile(soundsplice_cli
 
 # VisualOn's AAC encoder where M4A has no other (cmake/voaacenc.cmake).
 soundsplice_use_aac_encoder(soundsplice_cli)
+target_link_libraries(soundsplice_cli PRIVATE clap::headers) # CLAP hosting

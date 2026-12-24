@@ -52,6 +52,7 @@ set(SOUNDSPLICE_APP_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_WaveformFiles.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/KemarHrtf.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/ClapFormat.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
@@ -132,6 +133,7 @@ endif()
 # ONNX Runtime beside the app, for stem separation - see cmake/onnxruntime.cmake.
 soundsplice_bundle_onnxruntime(SoundSplice NOTICES)
 soundsplice_use_aac_encoder(SoundSplice NOTICES)
+target_link_libraries(SoundSplice PRIVATE clap::headers) # CLAP hosting: engine/ClapFormat.h
 
 # See cmake/pch.cmake.
 soundsplice_precompile(SoundSplice
