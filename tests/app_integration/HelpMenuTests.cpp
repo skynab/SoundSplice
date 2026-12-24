@@ -8,11 +8,11 @@
 using namespace soundsplice;
 using T = MainComponentTestAccess;
 
-// The Help menu: the release notes, reporting a problem, checking for an
-// update and About, as commands like any other. A headless app - these tests,
+// The Help menu: the release notes, reporting a problem, the crash reports,
+// checking for an update and About, as commands like any other. A headless app - these tests,
 // a render from the command line - never goes to the network or the browser.
 
-TEST_CASE("The Help menu comes last, with its four commands", "[app][help]")
+TEST_CASE("The Help menu comes last, with its five commands", "[app][help]")
 {
     AppFixture app;
 
@@ -25,11 +25,13 @@ TEST_CASE("The Help menu comes last, with its four commands", "[app][help]")
         if (item.getItem().commandManager != nullptr)
             ids.push_back(item.getItem().itemID);
 
-    CHECK(ids == std::vector<int> { commands::releaseNotes, commands::reportProblem, commands::checkForUpdates, commands::aboutApp });
+    CHECK(ids == std::vector<int> { commands::releaseNotes, commands::reportProblem, commands::crashReports,
+                                    commands::checkForUpdates, commands::aboutApp });
     for (const int id : ids)
     {
         INFO(commands::find(id)->name);
-        CHECK(T::active(*app, id));
+        // Crash Reports only once there's one to show (CrashReportTests.cpp).
+        CHECK(T::active(*app, id) == (id != commands::crashReports));
     }
 }
 

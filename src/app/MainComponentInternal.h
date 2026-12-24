@@ -38,6 +38,7 @@
 #include "model/TrackChannels.h"
 #include "model/MasteringPresets.h"
 #include "model/Serialization.h"
+#include "app/CrashReports.h"
 
 #include <algorithm>
 #include <cmath>

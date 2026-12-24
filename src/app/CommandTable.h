@@ -245,6 +245,7 @@ enum Id : int
     checkForUpdates,
     releaseNotes,
     reportProblem,
+    crashReports,
 };
 
 /** One command's fixed description. */
@@ -458,6 +459,7 @@ inline const std::vector<Definition>& all()
         { checkForUpdates,  "Check for Updates...", "Help", "Ask GitHub whether there's a newer release of SoundSplice. Nothing is checked unless you choose this.", {} },
         { releaseNotes,     "Release Notes",        "Help", "Open the page of SoundSplice's releases, with what changed in each.", {} },
         { reportProblem,    "Report a Problem...",  "Help", "Open a new issue on SoundSplice's GitHub page, to report a bug or ask for something.", {} },
+        { crashReports,     "Crash Reports...",     "Help", "Show the reports SoundSplice saved when it crashed, to attach to an issue. They stay on this computer; none is ever sent.", {} },
     };
 
     return table;

@@ -168,6 +168,8 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/ShortcutsTests.cpp
     gui/CommandTableTests.cpp
     gui/UpdateCheckTests.cpp
+    gui/CrashReportsTests.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/CrashReports.cpp
     gui/WaveformCacheTests.cpp
     gui/RowWrapLayoutTests.cpp
     gui/StemNamingTests.cpp
@@ -275,6 +277,15 @@ if (SOUNDSPLICE_BUILD_APP)
   set_target_properties(soundsplice_test_clap PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "SoundSpliceTestPlugins")
   add_dependencies(soundsplice_gui_tests soundsplice_test_clap)
   target_compile_definitions(soundsplice_gui_tests PRIVATE SOUNDSPLICE_TEST_CLAP="$<TARGET_FILE:soundsplice_test_clap>")
+  # A program that installs the crash reports and crashes, as it's told to
+  # (gui/CrashReportsTests.cpp): a crash has to happen in a process of its own.
+  add_executable(soundsplice_crash_probe crash/CrashProbe.cpp ${PROJECT_SOURCE_DIR}/src/app/CrashReports.cpp)
+  target_include_directories(soundsplice_crash_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_compile_definitions(soundsplice_crash_probe PRIVATE JUCE_STANDALONE_APPLICATION=1)
+  target_link_libraries(soundsplice_crash_probe PRIVATE juce::juce_core juce::juce_recommended_config_flags)
+  target_compile_features(soundsplice_crash_probe PRIVATE cxx_std_20)
+  add_dependencies(soundsplice_gui_tests soundsplice_crash_probe)
+  target_compile_definitions(soundsplice_gui_tests PRIVATE SOUNDSPLICE_CRASH_PROBE="$<TARGET_FILE:soundsplice_crash_probe>")
   catch_discover_tests(soundsplice_gui_tests)
 
   # The whole app, headless: a MainComponent built from the app's own sources
@@ -292,6 +303,7 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/MultichannelMixTests.cpp
     app_integration/WarpTempoTests.cpp
     app_integration/HelpMenuTests.cpp
+    app_integration/CrashReportTests.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)

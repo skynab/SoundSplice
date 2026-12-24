@@ -773,6 +773,8 @@ private:
     // Help: what this build is, and whether there's a newer release - asked
     // only when the user chooses Check for Updates, never on its own.
     void                   showAbout();
+    void                   offerCrashReport();
+    void                   showCrashReports();
     void                   checkForUpdates();
     void                   showUpdateOutcome(int status, const juce::String& body);
     app::updates::Fetcher  updateFetcher_;
@@ -998,6 +1000,9 @@ private:
     unsigned long long autosavedStateId_ = 0;
     double             lastAutosaveMs_   = 0.0;
     bool               recoveryPending_  = false;
+    // A crash report the last run left, to tell of once the window is up and
+    // any recovery question answered (offerCrashReport).
+    bool               crashReportToOffer_ = false;
 
     // How time is counted (bars and beats, a clock, samples or timecode) and
     // the timecode frame rate: app preferences, not project data (see the

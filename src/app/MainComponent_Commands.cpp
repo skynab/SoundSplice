@@ -441,6 +441,10 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             info.setActive(! updateFetcher_.busy());
             break;
 
+        case commands::crashReports:
+            info.setActive(! app::crashreports::reports(app::crashReportsFolder()).isEmpty());
+            break;
+
         default:
             break;
     }
@@ -481,6 +485,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::checkForUpdates:  checkForUpdates(); break;
         case commands::releaseNotes:     juce::URL(homepageUrl() + "/releases").launchInDefaultBrowser(); break;
         case commands::reportProblem:    juce::URL(homepageUrl() + "/issues/new").launchInDefaultBrowser(); break;
+        case commands::crashReports:     showCrashReports(); break;
         case commands::recordMacro:      toggleMacroRecording(); break;
         case commands::manageMacros:     showMacros(); break;
         case commands::runMacroOnFiles:  chooseMacroForFiles(); break;
@@ -1250,6 +1255,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
     {
         add(commands::releaseNotes);
         add(commands::reportProblem);
+        add(commands::crashReports);
         menu.addSeparator();
         add(commands::checkForUpdates);
         add(commands::aboutApp);
@@ -1370,6 +1376,51 @@ void MainComponent::showAbout()
             + " and other open-source libraries and data, credited in the README; their licences come with the app.\n\n"
             + homepageUrl(),
         "OK", this);
+}
+
+/** The first launch after a crash: says a report was saved, and offers to
+    show it or to report the problem with it. Told once - Help > Crash
+    Reports shows them after. */
+void MainComponent::offerCrashReport()
+{
+    const auto folder = app::crashReportsFolder();
+    const auto fresh  = app::crashreports::unseen(folder);
+    if (headless_ || fresh.isEmpty())
+        return;
+    app::crashreports::markSeen(folder);
+
+    const auto newest = fresh.getLast();
+    auto       options = juce::MessageBoxOptions()
+                       .withIconType(juce::MessageBoxIconType::WarningIcon)
+                       .withTitle("SoundSplice Quit Unexpectedly")
+                       .withMessage((fresh.size() == 1 ? juce::String("SoundSplice crashed the last time it ran. ")
+                                                       : "SoundSplice has crashed " + juce::String(fresh.size()) + " times since you were last told. ")
+                                    + "A report of where was saved on this computer; nothing has been sent.\n\n"
+                                      "To help fix it, report the problem on GitHub and attach the report.")
+                       .withButton("Show Report")
+                       .withButton("Report a Problem...")
+                       .withButton("Close")
+                       .withAssociatedComponent(this);
+
+    juce::AlertWindow::showAsync(options, [newest](int result)
+    {
+        if (result == 1 || result == 2)
+            newest.revealToUser();
+        if (result == 2)
+            juce::URL(homepageUrl() + "/issues/new").launchInDefaultBrowser();
+    });
+}
+
+/** Help > Crash Reports: the newest, picked out among the others. */
+void MainComponent::showCrashReports()
+{
+    const auto folder = app::crashReportsFolder();
+    const auto all    = app::crashreports::reports(folder);
+    if (all.isEmpty())
+        return;
+    app::crashreports::markSeen(folder);
+    if (! headless_)
+        all.getLast().revealToUser();
 }
 
 /** Check for Updates: GitHub's latest release against this build, on a thread

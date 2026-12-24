@@ -25,7 +25,10 @@ GitHub Release's notes, so write it for the people downloading it, with links in
   MIT's KEMAR dummy-head measurements, for a better sense of height and of in front and behind.
 - **M4A export on Linux**, by VisualOn's AAC encoder (Apache-2.0). Windows and macOS still use the
   system's own encoder.
-- **A Help menu**: Release Notes, Report a Problem, Check for Updates and About SoundSplice. Check for
+- **Crash reports**: if SoundSplice crashes, a report of what happened and where is saved beside its
+  settings, with a minidump for a debugger on Windows. The next launch says so and offers to show it or
+  report the problem, and Help > Crash Reports finds them later. Nothing is sent anywhere.
+- **A Help menu**: Release Notes, Report a Problem, Crash Reports, Check for Updates and About SoundSplice. Check for
   Updates asks GitHub whether there's a newer release only when you choose it; nothing is checked on its
   own. On Linux it opens the latest release's page instead.
 

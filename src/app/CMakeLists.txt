@@ -27,6 +27,7 @@ juce_add_gui_app(SoundSplice
 # Everything but the entry point, as one list: the app tests
 # (tests/app_integration) build the same MainComponent the app does.
 set(SOUNDSPLICE_APP_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/CrashReports.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/DarkTitleBar.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Analyze.cpp

@@ -31,4 +31,10 @@ inline juce::File settingsFile()
     return settingsFileOverride() != juce::File{} ? settingsFileOverride() : settingsOptions().getDefaultFile();
 }
 
+/** Where crash reports are written (app/CrashReports.h): beside the settings. */
+inline juce::File crashReportsFolder()
+{
+    return settingsFile().getSiblingFile("Crash Reports");
+}
+
 } // namespace soundsplice::app

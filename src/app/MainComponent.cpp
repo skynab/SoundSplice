@@ -971,6 +971,8 @@ MainComponent::MainComponent(bool headless)
     if (headless_)
         return;
 
+    crashReportToOffer_ = ! app::crashreports::unseen(app::crashReportsFolder()).isEmpty();
+
     applyTheme();
     startTimerHz(30);
 
@@ -1123,6 +1125,13 @@ void MainComponent::wireUndoableSlider(juce::Slider& slider, juce::String label,
 
 void MainComponent::timerCallback()
 {
+    // After the recovery question, if there was one, and nothing else asking.
+    if (crashReportToOffer_ && ! recoveryPending_ && juce::ModalComponentManager::getInstance()->getNumModalComponents() == 0)
+    {
+        crashReportToOffer_ = false;
+        offerCrashReport();
+    }
+
     // A background render owns the engine right now. pump() frees the objects
     // the audio thread has handed back, and doing that against a render in
     // flight is a use-after-free — so nothing here touches the engine until it
