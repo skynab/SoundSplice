@@ -1,0 +1,53 @@
+# Changelog
+
+What changed in each version of SoundSplice. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions
+[Semantic Versioning](https://semver.org/). When a version is tagged, CI posts its section here as the
+GitHub Release's notes, so write it for the people downloading it, with links in full.
+
+## [Unreleased]
+
+### Added
+
+- **CLAP plugins**, alongside VST3, AU and LV2: scanned crash-safely by the plugin manager, used as
+  effects on a track, a clip or the master, automated, saved with the project, and shown in their own
+  editors. They're found in CLAP's standard folders and in `CLAP_PATH`.
+- **Tracks of their own channel count**: a track's settings menu > Channels makes it mono, stereo or any
+  of the mix formats instead of as wide as the mix. Its clips, effects and plugins run at that width, it
+  reaches the mix speaker by speaker, and a stem of it is exported as wide as it is.
+- **ADM objects in BW64**: Export Audio > Tracks panned around > *As ADM objects after the mix (BW64)*
+  writes each track panned around a surround or ambisonic mix as an ADM object after the bed, its
+  movement kept, instead of panning it into the bed. Importing such a file into the Multitrack puts the bed
+  on one track and each object on a track of its own, panned where it is and automated as it moves.
+- **Reading a BW64's ADM XML**: channels that aren't one of ITU-R BS.2094's common definitions are
+  followed through the file's `axml` to the speaker, ambisonic component or object they carry.
+- **A measured head for headphones**: Listen on Headphones now hears a surround or ambisonic mix through
+  MIT's KEMAR dummy-head measurements, for a better sense of height and of in front and behind.
+- **M4A export on Linux**, by VisualOn's AAC encoder (Apache-2.0). Windows and macOS still use the
+  system's own encoder.
+
+### Changed
+
+- **A warped clip follows every tempo change it spans**, ramps included, not only the tempo where it
+  starts.
+- **Headphone listening defaults to the measured head.** Preferences > Devices > Headphones > *A modelled
+  head (Brown and Duda's)* gives the earlier sound back.
+
+### Security
+
+- The build's CPM.cmake bootstrap script is checked against the SHA-256 its release publishes on every
+  configure, and the configure stops if it doesn't match.
+
+## [0.8.0] - 2026-12-20
+
+The first release: an audio editor with a *Waveform* workspace for one file at a time and a *Multitrack*
+one for arranging and mixing, with spectral editing, repair, effects and plugins, surround and ambisonic
+mixing, recording, speech tools and export to most formats. The
+[README](https://github.com/skynab/SoundSplice#features) lists what it does.
+
+Packages for Windows (x64; an installer and a `.zip`), macOS (Apple Silicon) and Linux (x64; a
+`.tar.gz`). Not yet code-signed: Windows SmartScreen may warn on the installer, and the macOS app is
+ad-hoc signed, so its first launch needs right-click > Open.
+
+[Unreleased]: https://github.com/skynab/SoundSplice/commits/dev
+[0.8.0]: https://github.com/skynab/SoundSplice/releases/tag/v0.8.0

@@ -64,7 +64,7 @@ edit and process audio on a multi-track timeline, then export the result.
   screen-reader operation.
 
 Projects are saved as `.splice` files. [`docs/ROADMAP.md`](docs/ROADMAP.md) has the detail on
-every feature, and what's still to come.
+every feature, and what's still to come; [`CHANGELOG.md`](CHANGELOG.md) what changed in each version.
 
 ## Tech stack
 
@@ -193,10 +193,12 @@ That leaves `SoundSplice-<version>-win64.msi` and the `.exe` wrapped around it (
 since only an `.exe` can carry the installer's icon) in `build/`. See
 [`cmake/Packaging.cmake`](cmake/Packaging.cmake).
 
-To cut a release, set `project(VERSION)` in `CMakeLists.txt`, commit, and push a matching tag
-beginning with `v`. A tag that doesn't match the version fails the build straight away, since
+To cut a release, set `project(VERSION)` in `CMakeLists.txt`, rename
+[`CHANGELOG.md`](CHANGELOG.md)'s *Unreleased* section to that version and date (`## [0.9.0] -
+2027-01-15`), commit, and push a matching tag beginning with `v`. A tag that doesn't match the version fails the build straight away, since
 that version is what the app reports. The same build runs, then a GitHub Release for the tag is
-created with all three packages and a `SHA256SUMS.txt` attached. A tag with a hyphen, like
+created with all three packages and a `SHA256SUMS.txt` attached, and the version's changelog
+section as its notes (GitHub's list of merged pull requests if it has none). A tag with a hyphen, like
 `v0.2.0-beta1` (matching `0.2.0`), is marked as a pre-release.
 
 ```bash

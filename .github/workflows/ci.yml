@@ -280,10 +280,40 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only the changelog, for the release's notes.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      # The tag's section of CHANGELOG.md ("## [0.9.0]" for v0.9.0; for a
+      # pre-release like v0.9.0-beta1 its own section if it has one, else
+      # 0.9.0's), without the link definitions at the file's foot. With none,
+      # GitHub's list of merged pull requests instead.
+      - name: Release notes
+        id: notes
+        run: |
+          section() {
+            awk -v v="$1" '
+              /^## / { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+              /^\[[^]]+\]: / { next }
+              found { print }' CHANGELOG.md
+          }
+          version="${GITHUB_REF_NAME#v}"
+          section "$version" > notes.md
+          grep -q '[^[:space:]]' notes.md || section "${version%%-*}" > notes.md
+          if grep -q '[^[:space:]]' notes.md; then
+            echo "args=--notes-file notes.md" >> "$GITHUB_OUTPUT"
+            cat notes.md
+          else
+            echo "::warning::CHANGELOG.md has no section for $version; using GitHub's generated notes"
+            echo "args=--generate-notes" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Checksums
         working-directory: dist
@@ -300,6 +330,6 @@ jobs:
             gh release create "$GITHUB_REF_NAME" dist/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "SoundSplice $GITHUB_REF_NAME" \
-              --generate-notes \
+              ${{ steps.notes.outputs.args }} \
               $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
           fi
