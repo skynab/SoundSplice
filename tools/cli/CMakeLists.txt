@@ -41,3 +41,6 @@ soundsplice_precompile(soundsplice_cli
   <juce_audio_formats/juce_audio_formats.h>
   <juce_audio_processors_headless/juce_audio_processors_headless.h>
   <juce_data_structures/juce_data_structures.h>)
+
+# VisualOn's AAC encoder where M4A has no other (cmake/voaacenc.cmake).
+soundsplice_use_aac_encoder(soundsplice_cli)

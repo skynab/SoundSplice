@@ -46,3 +46,6 @@ soundsplice_precompile(soundsplice_bounce
 if(SOUNDSPLICE_BUILD_TESTS)
   add_test(NAME bounce_smoke COMMAND soundsplice_bounce)
 endif()
+
+# VisualOn's AAC encoder where M4A has no other (cmake/voaacenc.cmake).
+soundsplice_use_aac_encoder(soundsplice_bounce)

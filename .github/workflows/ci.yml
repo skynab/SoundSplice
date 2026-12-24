@@ -238,7 +238,9 @@ jobs:
               cp build/SoundSplice-*-win64.exe "dist/$pkg-setup.exe"
               ;;
             Linux)
-              cp "$app/SoundSplice" "$app/libonnxruntime.so" "$app"/onnxruntime-*.txt "$cli/soundsplice-cli" "stage/$pkg/"
+              # VisualOn's AAC encoder's notice and licence too (cmake/voaacenc.cmake).
+              cp "$app/SoundSplice" "$app/libonnxruntime.so" "$app"/onnxruntime-*.txt "$app"/vo-aacenc-*.txt \
+                 "$cli/soundsplice-cli" "stage/$pkg/"
               strip --strip-unneeded "stage/$pkg/SoundSplice" "stage/$pkg/soundsplice-cli"
               tar -C stage -czf "dist/$pkg.tar.gz" "$pkg"
               ;;

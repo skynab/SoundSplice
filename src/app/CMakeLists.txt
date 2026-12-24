@@ -131,6 +131,7 @@ endif()
 
 # ONNX Runtime beside the app, for stem separation - see cmake/onnxruntime.cmake.
 soundsplice_bundle_onnxruntime(SoundSplice NOTICES)
+soundsplice_use_aac_encoder(SoundSplice NOTICES)
 
 # See cmake/pch.cmake.
 soundsplice_precompile(SoundSplice

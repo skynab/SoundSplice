@@ -54,8 +54,8 @@ edit and process audio on a multi-track timeline, then export the result.
   silence, beats and pitch.
 - **Import** — WAV, RF64, BW64, Wave64, AIFF, CAF, FLAC, Ogg Vorbis, Opus, WavPack, MP3 and raw PCM;
   M4A/AAC and the sound of video files through the system's own decoders on Windows and macOS.
-- **Export** — WAV, BW64, Wave64, AIFF, FLAC, WavPack, Ogg Vorbis, Opus, MP3, M4A (Windows and
-  macOS) and CD images: a mix, stems, or a file per marker range, with tags, cover art and
+- **Export** — WAV, BW64, Wave64, AIFF, FLAC, WavPack, Ogg Vorbis, Opus, MP3, M4A and CD
+  images: a mix, stems, or a file per marker range, with tags, cover art and
   chapters, loudness normalization, noise-shaped dither, render presets, a render queue and an
   HTML render report.
 - **Workflow** — macros, Lua scripting, a command palette, your own keyboard shortcuts, Favorites,
@@ -70,7 +70,8 @@ every feature, and what's still to come.
 
 - **C++20**, **CMake** (≥ 3.24), dependencies via **CPM.cmake**
 - **JUCE 8** for audio I/O, plugin hosting and GUI
-- **LAME** for MP3 export; **libopus/opusfile** and **WavPack** for Opus and WavPack
+- **LAME** for MP3 export; **libopus/opusfile** and **WavPack** for Opus and WavPack; VisualOn's
+  **vo-aacenc** (Apache-2.0) for M4A on Linux, where the system has no AAC encoder
 - **Signalsmith Stretch** for time and pitch, **Lua 5.4** for scripting
 - **MIT's KEMAR measurements** (Bill Gardner and Keith Martin, MIT Media Lab, 1994) for the ears
   binaural listening hears with

@@ -33,14 +33,14 @@ enum class ExportFormat
     Mp3,
     Opus,
     WavPack,
-    M4a, // Windows and macOS: the system's AAC encoder (see writeM4a)
+    M4a, // the system's AAC encoder on Windows and macOS, VisualOn's on Linux (see writeM4a)
     Wave64,
     Bw64, // JUCE's WAV, its header made BW64's (see convertToBw64)
 };
 
-/** How many formats this platform can export: M4A only where the system has
-    an AAC encoder to write it with. */
-#if JUCE_WINDOWS || JUCE_MAC
+/** How many formats this platform can export: M4A only where there's an AAC
+    encoder to write it with - the system's, or VisualOn's built in. */
+#if JUCE_WINDOWS || JUCE_MAC || SOUNDSPLICE_VOAACENC
 inline constexpr int kNumExportFormats = 10;
 #else
 inline constexpr int kNumExportFormats = 9;
@@ -52,7 +52,7 @@ inline const std::array<ExportFormat, kNumExportFormats>& allExportFormats()
     static const std::array<ExportFormat, kNumExportFormats> formats {
         ExportFormat::Wav, ExportFormat::Aiff, ExportFormat::Bw64, ExportFormat::Wave64,
         ExportFormat::Flac, ExportFormat::WavPack, ExportFormat::OggVorbis, ExportFormat::Opus, ExportFormat::Mp3,
-       #if JUCE_WINDOWS || JUCE_MAC
+       #if JUCE_WINDOWS || JUCE_MAC || SOUNDSPLICE_VOAACENC
         ExportFormat::M4a,
        #endif
     };
@@ -331,7 +331,7 @@ inline juce::Array<int> possibleSampleRates (ExportFormat format)
     if (format == ExportFormat::Opus)
         return { 48000 }; // what Opus always runs at
     if (format == ExportFormat::M4a)
-        return { 44100, 48000 }; // what the system's AAC encoder takes
+        return { 44100, 48000 }; // what the system's AAC encoder takes, and so VisualOn's too
 
     juce::Array<int> rates;
     if (auto codec = detail::audioFormatFor (format))

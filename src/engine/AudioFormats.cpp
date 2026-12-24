@@ -10,7 +10,13 @@
 #include <opusfile.h>
 #include <wavpack.h>
 
+#if SOUNDSPLICE_VOAACENC
+ #include <cmnMemory.h>
+ #include <voAAC.h>
+#endif
+
 #include "engine/Adm.h"
+#include "engine/Mp4Writer.h"
 #include "engine/AdmRead.h"
 #include "engine/ChannelLayoutTags.h"
 #include "engine/Dither.h"
@@ -1507,6 +1513,96 @@ bool audioformats::writeM4a(const juce::File& file, const juce::AudioBuffer<floa
     }
     ok = ExtAudioFileDispose(out) == noErr && ok;
     return ok;
+   #else
+    // No system encoder: VisualOn's, where it's built in (writeM4aPortable).
+    return writeM4aPortable(file, audio, sampleRate, bitrateKbps);
+   #endif
+}
+
+bool audioformats::writeM4aPortable(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate,
+                                    int bitrateKbps)
+{
+   #if SOUNDSPLICE_VOAACENC
+    const int channels = audio.getNumChannels();
+    const int rate     = (int) std::lround(sampleRate);
+    const int total    = audio.getNumSamples();
+    if (channels < 1 || channels > 2 || total <= 0 || ! mp4writer::sampleRateIndex(rate))
+        return false;
+
+    VO_AUDIO_CODECAPI api {};
+    if (voGetAACEncAPI(&api) != VO_ERR_NONE)
+        return false;
+    VO_MEM_OPERATOR memory {};
+    memory.Alloc = cmnMemAlloc;
+    memory.Copy  = cmnMemCopy;
+    memory.Free  = cmnMemFree;
+    memory.Set   = cmnMemSet;
+    memory.Check = cmnMemCheck;
+    VO_CODEC_INIT_USERDATA user {};
+    user.memflag = VO_IMF_USERMEMOPERATOR;
+    user.memData = &memory;
+    VO_HANDLE handle = nullptr;
+    if (api.Init(&handle, VO_AUDIO_CodingAAC, &user) != VO_ERR_NONE || handle == nullptr)
+        return false;
+    const std::unique_ptr<void, std::function<void(void*)>> release(handle, [&api](void* h) { api.Uninit(h); });
+
+    AACENC_PARAM params {};
+    params.sampleRate = rate;
+    params.bitRate    = juce::jlimit(32, 320, bitrateKbps) * 1000;
+    params.nChannels  = (short) channels;
+    params.adtsUsed   = 0; // raw frames: the MP4 says what they are
+    if (api.SetParam(handle, VO_PID_AAC_ENCPARAM, &params) != VO_ERR_NONE)
+        return false;
+
+    mp4writer::AacStream stream;
+    stream.sampleRate   = rate;
+    stream.channels     = channels;
+    stream.bitrate      = params.bitRate;
+    stream.encoderDelay = kVoAacEncDelay;
+    stream.samples      = total;
+
+    // A frame of 16-bit PCM at a time, then silence until the delay and the
+    // last of the audio have come out.
+    constexpr int                 kFrame = mp4writer::kFrameLength;
+    const int                     feeds  = (total + kVoAacEncDelay + kFrame - 1) / kFrame + 1;
+    std::vector<std::int16_t>     pcm((size_t) (kFrame * channels));
+    std::vector<std::uint8_t>     out(20480);
+    for (int f = 0; f < feeds; ++f)
+    {
+        for (int i = 0; i < kFrame; ++i)
+        {
+            const int at = f * kFrame + i;
+            for (int c = 0; c < channels; ++c)
+            {
+                const float v = at < total ? juce::jlimit(-1.0f, 1.0f, audio.getSample(c, at)) : 0.0f;
+                pcm[(size_t) (i * channels + c)] = (std::int16_t) std::lround(v * 32767.0f);
+            }
+        }
+        VO_CODECBUFFER input {};
+        input.Buffer = reinterpret_cast<VO_PBYTE>(pcm.data());
+        input.Length = (VO_U32) (pcm.size() * sizeof(std::int16_t));
+        if (api.SetInputData(handle, &input) != VO_ERR_NONE)
+            return false;
+
+        // Every frame it has for that input.
+        for (;;)
+        {
+            VO_CODECBUFFER      output {};
+            VO_AUDIO_OUTPUTINFO info {};
+            output.Buffer      = out.data();
+            output.Length      = (VO_U32) out.size();
+            const auto result  = api.GetOutputData(handle, &output, &info);
+            if (result == VO_ERR_INPUT_BUFFER_SMALL)
+                break;
+            if (result != VO_ERR_NONE)
+                return false;
+            if (output.Length > 0)
+                stream.frames.emplace_back(out.begin(), out.begin() + output.Length);
+        }
+    }
+
+    const auto bytes = mp4writer::m4a(stream);
+    return bytes && file.replaceWithData(bytes->data(), bytes->size());
    #else
     juce::ignoreUnused(file, audio, sampleRate, bitrateKbps);
     return false;

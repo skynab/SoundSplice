@@ -118,11 +118,24 @@ namespace audioformats
 
     /** M4A (AAC in MPEG-4) at @p bitrateKbps (96-192), one or two channels,
         44.1 or 48 kHz, written by the system's own encoder: Media Foundation
-        on Windows, Core Audio on macOS. False on Linux, which has none, or if
-        the system can't. No tags: the
+        on Windows, Core Audio on macOS; on Linux, which has none, by
+        writeM4aPortable. False if that can't. No tags: the
         system's writer has no way to add them, so writeAudioFile puts them
         in afterwards (tags::finishFile, engine/Mp4Tags.h). */
     bool writeM4a(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate, int bitrateKbps);
+
+    /** M4A as writeM4a writes it, by an AAC encoder of the app's own:
+        VisualOn's (cmake/voaacenc.cmake), at any rate AAC has up to 48 kHz,
+        in an MP4 of the app's own (engine/Mp4Writer.h). What writeM4a uses
+        where the system has no encoder - Linux - and false in a build
+        without it (SOUNDSPLICE_VOAACENC). */
+    bool writeM4aPortable(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate,
+                          int bitrateKbps);
+
+    /** The samples of priming before VisualOn's first one comes out, which
+        the file's edit list skips: a frame, and the 576 its look-ahead adds,
+        as measured through Media Foundation's decoder (PortableAacTests). */
+    inline constexpr int kVoAacEncDelay = 1600;
 }
 
 } // namespace soundsplice::engine

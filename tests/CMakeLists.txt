@@ -67,6 +67,7 @@ add_executable(soundsplice_tests
   engine/DiagnosticsTests.cpp
   engine/TempoDetectTests.cpp
   engine/WarpCurveTests.cpp
+  engine/Mp4WriterTests.cpp
   model/HistoryTests.cpp
   model/SongTests.cpp
   model/SerializationTests.cpp
@@ -195,6 +196,7 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/ScriptingTests.cpp
     gui/OfflineRenderTests.cpp
     gui/TrackChannelsTests.cpp
+    gui/PortableAacTests.cpp
     gui/PreferencesDialogTests.cpp
     gui/ThemeTests.cpp
     gui/ScreensetsTests.cpp
@@ -258,6 +260,8 @@ if (SOUNDSPLICE_BUILD_APP)
     <catch2/catch_approx.hpp>
     <catch2/matchers/catch_matchers_floating_point.hpp>)
   soundsplice_bundle_onnxruntime(soundsplice_gui_tests)
+  # Everywhere, so Windows checks what it writes with the system's decoder.
+  soundsplice_use_aac_encoder(soundsplice_gui_tests ALWAYS)
   catch_discover_tests(soundsplice_gui_tests)
 
   # The whole app, headless: a MainComponent built from the app's own sources
@@ -322,5 +326,6 @@ if (SOUNDSPLICE_BUILD_APP)
     <juce_video/juce_video.h>
     <catch2/catch_test_macros.hpp>)
   soundsplice_bundle_onnxruntime(soundsplice_app_tests)
+  soundsplice_use_aac_encoder(soundsplice_app_tests)
   catch_discover_tests(soundsplice_app_tests)
 endif()

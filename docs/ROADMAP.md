@@ -303,11 +303,14 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
 
 - ✅ WAV/AIFF/FLAC/Ogg/MP3, mix or stems, dither · ✅ **Opus** (resampled to 48 kHz, 64-256 kbps) and
   **WavPack** (16/24/32-bit float, four compression levels), each written by its own BSD library with tags and
-  cover (`src/engine/AudioFormats.cpp`) · ✅ RF64 (JUCE's WAV writer switches to it past 4 GB) · 🟡 M4A/AAC: by the system's
-  own AAC encoder, so nothing is bundled or licensed: Media Foundation on Windows ✅, Core Audio's ExtAudioFile
-  on macOS ✅ (96-192 kbps; neither writer tags, so the tags, cover and chapters are put into the file's moov
-  afterwards, `src/engine/Mp4Tags.h`); not on Linux, which has no system encoder and no BSD-licensed one to
-  bundle · ✅ **BW64** (ITU-R BS.2088, named .wav as it says: JUCE's WAV writer, BWF, iXML
+  cover (`src/engine/AudioFormats.cpp`) · ✅ RF64 (JUCE's WAV writer switches to it past 4 GB) · ✅ M4A/AAC: by the system's
+  own AAC encoder where there is one, so nothing is bundled or licensed: Media Foundation on Windows ✅, Core
+  Audio's ExtAudioFile on macOS ✅ (96-192 kbps; neither writer tags, so the tags, cover and chapters are put
+  into the file's moov afterwards, `src/engine/Mp4Tags.h`); on Linux ✅, which has none, by VisualOn's AAC
+  encoder (vo-aacenc 0.1.3, Apache-2.0 - chosen for this on 2026-12-20, `cmake/voaacenc.cmake`, its notice and
+  licence in the package) in an MP4 of our own: ftyp, the frames in an mdat, a moov whose edit list skips the
+  encoder's 1600 samples of priming (`audioformats::writeM4aPortable`, `src/engine/Mp4Writer.h`), tagged as
+  the others are · ✅ **BW64** (ITU-R BS.2088, named .wav as it says: JUCE's WAV writer, BWF, iXML
   and INFO tags included, then its header made BW64's in place, `pcmcontainer::bw64Patches`; the container,
   without ADM metadata) and **Wave64** (16/24/32-bit float, any rate, no tags; `pcmcontainer::wave64Header`),
   each read back by the app's own readers (`src/engine/PcmContainers.h`), and saved in place from the
@@ -510,8 +513,7 @@ The first five pull requests, all done:
 4. ✅ Label tracks, with selection by label (Phase 1)
 5. ✅ Loudness meter plus loudness normalization, sharing one EBU R128 implementation (Phase 2)
 
-What's left as of 0.8.0 (December 2026): CLAP hosting (Phase 5); M4A export on Linux, which waits on a
-BSD-licensed AAC encoder (Phase 8).
+What's left as of 0.8.0 (December 2026): CLAP hosting (Phase 5).
 
 Each effect in Phase 2 follows one checklist: DSP header in `src/engine/` → a Catch2 test pinning
 its response → `Processor` descriptor → presets → an entry in the effect menu. Most need no UI code.

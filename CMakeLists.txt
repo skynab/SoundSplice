@@ -79,6 +79,9 @@ if(SOUNDSPLICE_BUILD_APP)
   # Opus and WavPack decoders, for import - see cmake/codecs.cmake.
   include(cmake/codecs.cmake)
 
+  # VisualOn's AAC encoder, for M4A export on Linux - see cmake/voaacenc.cmake.
+  include(cmake/voaacenc.cmake)
+
   # Lua, for scripting - see cmake/lua.cmake.
   include(cmake/lua.cmake)
 
