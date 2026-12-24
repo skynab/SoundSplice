@@ -60,8 +60,8 @@ edit and process audio on a multi-track timeline, then export the result.
   HTML render report.
 - **Workflow** — macros, Lua scripting, a command palette, your own keyboard shortcuts, Favorites,
   batch processing, project templates, a History pane that keeps undone steps as branches,
-  auto-save and crash recovery, themes including High Contrast, and full keyboard and
-  screen-reader operation.
+  auto-save and crash recovery, themes including High Contrast, full keyboard and
+  screen-reader operation, and Help > Check for Updates, which asks GitHub only when you choose it.
 
 Projects are saved as `.splice` files. [`docs/ROADMAP.md`](docs/ROADMAP.md) has the detail on
 every feature, and what's still to come; [`CHANGELOG.md`](CHANGELOG.md) what changed in each version.

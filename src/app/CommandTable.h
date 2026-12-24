@@ -239,6 +239,12 @@ enum Id : int
     separateStems,
     ambisonicChannels,
     binauralMonitoring,
+
+    // Help
+    aboutApp,
+    checkForUpdates,
+    releaseNotes,
+    reportProblem,
 };
 
 /** One command's fixed description. */
@@ -246,7 +252,7 @@ struct Definition
 {
     Id                          id;
     const char*                 name;        // as the menu shows it
-    const char*                 category;    // File, Edit, Transport, Markers or View
+    const char*                 category;    // File, Edit, View, Markers, Transport, Generate, Analyze, Tools or Help
     const char*                 description; // one sentence saying what it does
     std::vector<juce::KeyPress> keys;        // default shortcuts, all from Shortcuts.h
 };
@@ -447,6 +453,11 @@ inline const std::vector<Definition>& all()
         { runMacroOnFiles,  "Apply Macro to Files...", "Tools", "Run a macro of effects over every audio file in a folder, writing new files.", {} },
         { runScript,        "Run Script...",        "Tools", "Run a Lua script file: it can run commands and macros, and read and change the tracks.", {} },
         { commandPalette,   "Command Palette...",   "View", "Find any command by typing part of its name, and run it.", { keys::commandPalette } },
+
+        { aboutApp,         "About SoundSplice",    "Help", "Which version of SoundSplice this is, and what it's built with.", {} },
+        { checkForUpdates,  "Check for Updates...", "Help", "Ask GitHub whether there's a newer release of SoundSplice. Nothing is checked unless you choose this.", {} },
+        { releaseNotes,     "Release Notes",        "Help", "Open the page of SoundSplice's releases, with what changed in each.", {} },
+        { reportProblem,    "Report a Problem...",  "Help", "Open a new issue on SoundSplice's GitHub page, to report a bug or ask for something.", {} },
     };
 
     return table;

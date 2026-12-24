@@ -437,6 +437,10 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             info.setActive(! openFiles_.isEmpty());
             break;
 
+        case commands::checkForUpdates:
+            info.setActive(! updateFetcher_.busy());
+            break;
+
         default:
             break;
     }
@@ -473,6 +477,10 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::batchProcess:     startBatchProcess(); break;
         case commands::commandPalette:   showCommandPalette(); break;
         case commands::keyboardShortcuts: showKeyboardShortcuts(); break;
+        case commands::aboutApp:         showAbout(); break;
+        case commands::checkForUpdates:  checkForUpdates(); break;
+        case commands::releaseNotes:     juce::URL(homepageUrl() + "/releases").launchInDefaultBrowser(); break;
+        case commands::reportProblem:    juce::URL(homepageUrl() + "/issues/new").launchInDefaultBrowser(); break;
         case commands::recordMacro:      toggleMacroRecording(); break;
         case commands::manageMacros:     showMacros(); break;
         case commands::runMacroOnFiles:  chooseMacroForFiles(); break;
@@ -889,7 +897,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
 
 juce::StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit", "View", "Markers", "Transport", "Generate", "Analyze", "Favorites", "Tools" };
+    return { "File", "Edit", "View", "Markers", "Transport", "Generate", "Analyze", "Favorites", "Tools", "Help" };
 }
 
 juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce::String&)
@@ -1238,6 +1246,14 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         add(commands::commandPalette);
         add(commands::keyboardShortcuts);
     }
+    else if (topLevelMenuIndex == 9) // Help
+    {
+        add(commands::releaseNotes);
+        add(commands::reportProblem);
+        menu.addSeparator();
+        add(commands::checkForUpdates);
+        add(commands::aboutApp);
+    }
 
     return menu;
 }
@@ -1339,6 +1355,77 @@ std::vector<palette::Entry> MainComponent::paletteEntries()
     }
 
     return entries;
+}
+
+/** About SoundSplice: the version, and what it's built with. */
+void MainComponent::showAbout()
+{
+    if (headless_)
+        return;
+    juce::AlertWindow::showMessageBoxAsync(
+        juce::MessageBoxIconType::InfoIcon, "About SoundSplice",
+        juce::String("SoundSplice ") + JUCE_APPLICATION_VERSION_STRING + "\n"
+            + "An audio editor, free under the MIT licence.\n\n"
+            + "Built with " + juce::SystemStats::getJUCEVersion()
+            + " and other open-source libraries and data, credited in the README; their licences come with the app.\n\n"
+            + homepageUrl(),
+        "OK", this);
+}
+
+/** Check for Updates: GitHub's latest release against this build, on a thread
+    so the window doesn't wait on the network. Where this build can't ask over
+    HTTPS (Linux, without curl), the latest release's page instead. */
+void MainComponent::checkForUpdates()
+{
+    if (headless_)
+        return; // a test or a headless render never goes to the network
+
+    if constexpr (! app::updates::canAskHere())
+    {
+        juce::URL(app::updates::latestReleasePage(homepageUrl())).launchInDefaultBrowser();
+        showStatus(juce::String("Opened the latest release's page. This is ") + JUCE_APPLICATION_VERSION_STRING + ".");
+        return;
+    }
+
+    showStatus("Checking for updates...");
+    updateFetcher_.fetch(app::updates::latestReleaseApi(homepageUrl()),
+                         // GitHub's API turns away a request that doesn't name its client.
+                         juce::String("Accept: application/vnd.github+json\r\nUser-Agent: SoundSplice/")
+                             + JUCE_APPLICATION_VERSION_STRING,
+                         [safe = juce::Component::SafePointer<MainComponent>(this)](int status, juce::String body)
+                         {
+                             if (safe != nullptr)
+                                 safe->showUpdateOutcome(status, body);
+                         });
+    commandManager_.commandStatusChanged();
+}
+
+void MainComponent::showUpdateOutcome(int status, const juce::String& body)
+{
+    commandManager_.commandStatusChanged();
+    const juce::String running = JUCE_APPLICATION_VERSION_STRING;
+    const auto outcome = app::updates::judge(running, status, body);
+    const auto message = app::updates::describe(outcome, running);
+    showStatus(message.title);
+
+    auto options = juce::MessageBoxOptions()
+                       .withIconType(outcome.kind == app::updates::Outcome::Kind::Failed ? juce::MessageBoxIconType::WarningIcon
+                                                                                       : juce::MessageBoxIconType::InfoIcon)
+                       .withTitle(message.title)
+                       .withMessage(message.text)
+                       .withAssociatedComponent(this);
+    if (! message.offerDownload)
+    {
+        juce::AlertWindow::showAsync(options.withButton("OK"), nullptr);
+        return;
+    }
+
+    juce::AlertWindow::showAsync(options.withButton("Download...").withButton("Later"),
+                                 [page = outcome.latest->page](int result)
+                                 {
+                                     if (result == 1)
+                                         page.launchInDefaultBrowser();
+                                 });
 }
 
 /** Keyboard Shortcuts: changes take effect at once and are saved as they're

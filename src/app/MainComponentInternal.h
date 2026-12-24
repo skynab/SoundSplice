@@ -91,6 +91,17 @@ inline constexpr int kFirstEditGroupMenuId = 300; // None, then each group
 inline constexpr int kFirstSpeakersMenuId  = 400; // each engine::TrackSpeakers
 inline constexpr int kFirstChannelsMenuId  = 500; // As the Mix, then + each model::Track::channels
 
+/** The project's home page, project(HOMEPAGE_URL): where Help's commands
+    and the update check go. */
+inline juce::String homepageUrl()
+{
+#ifdef SOUNDSPLICE_HOMEPAGE_URL
+    return SOUNDSPLICE_HOMEPAGE_URL;
+#else
+    return "https://github.com/skynab/SoundSplice";
+#endif
+}
+
 /** The Multitrack mix's channels and what they're for: a mix format's
     speakers, or ambisonics (model::Song::mixAmbisonicOrder). */
 inline juce::AudioChannelSet mixLayoutOf(const model::Song& song)

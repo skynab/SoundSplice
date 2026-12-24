@@ -68,6 +68,7 @@
 #include "AudioEditorPane.h"
 #include "MasteringPane.h"
 #include "WorkspaceLayouts.h"
+#include "UpdateCheck.h"
 #include "FileBrowserPanel.h"
 #include "LevelMeter.h"
 #include "LoudnessReadout.h"
@@ -768,6 +769,13 @@ private:
     int                    pluginStateSyncTicks_ = 0;
     void                   showPluginManager();
     void                   showKeyboardShortcuts();
+
+    // Help: what this build is, and whether there's a newer release - asked
+    // only when the user chooses Check for Updates, never on its own.
+    void                   showAbout();
+    void                   checkForUpdates();
+    void                   showUpdateOutcome(int status, const juce::String& body);
+    app::updates::Fetcher  updateFetcher_;
     void                   startProject(const model::Song& song);
     void                   newFromTemplate(model::Song song);
     juce::File             templatesFolder() const;

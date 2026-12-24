@@ -167,6 +167,7 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/RetroRecorderTests.cpp
     gui/ShortcutsTests.cpp
     gui/CommandTableTests.cpp
+    gui/UpdateCheckTests.cpp
     gui/WaveformCacheTests.cpp
     gui/RowWrapLayoutTests.cpp
     gui/StemNamingTests.cpp
@@ -290,6 +291,7 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/MultichannelFileTests.cpp
     app_integration/MultichannelMixTests.cpp
     app_integration/WarpTempoTests.cpp
+    app_integration/HelpMenuTests.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)
@@ -311,7 +313,8 @@ if (SOUNDSPLICE_BUILD_APP)
     JUCE_STANDALONE_APPLICATION=1
     JUCE_MODAL_LOOPS_PERMITTED=1
     JUCE_APPLICATION_NAME_STRING="SoundSplice"
-    JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
+    JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}"
+    SOUNDSPLICE_HOMEPAGE_URL="${PROJECT_HOMEPAGE_URL}")
 
   target_link_libraries(soundsplice_app_tests
     PRIVATE

@@ -87,7 +87,8 @@ target_compile_definitions(SoundSplice PRIVATE
   JUCE_USE_CURL=0
   JUCE_USE_CAMERA=0
   JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:SoundSplice,JUCE_PRODUCT_NAME>"
-  JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:SoundSplice,JUCE_VERSION>")
+  JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:SoundSplice,JUCE_VERSION>"
+  SOUNDSPLICE_HOMEPAGE_URL="${PROJECT_HOMEPAGE_URL}")
 
 # -Wfloat-equal (part of juce_recommended_warning_flags below) flags every
 # `==`/`!=` on a float, but this codebase uses exact float equality

@@ -118,6 +118,12 @@ struct MainComponentTestAccess
     /** Runs a command as the menus and the keyboard do - refused when it
         isn't enabled - but at once rather than from the message queue. */
     static bool run(MainComponent& m, int commandId) { return m.commandManager_.invokeDirectly(commandId, false); }
+
+    /** The menu bar's menus, by name, and one of them as it would open. */
+    static juce::StringArray menuBarNames(MainComponent& m) { return m.getMenuBarNames(); }
+    static juce::PopupMenu   menu(MainComponent& m, int index) { return m.getMenuForIndex(index, {}); }
+
+    static bool checkingForUpdates(MainComponent& m) { return m.updateFetcher_.busy(); }
 };
 
 struct AppFixture
