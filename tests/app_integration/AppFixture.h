@@ -32,6 +32,8 @@ struct MainComponentTestAccess
 
     static void workspace(MainComponent& m, layouts::Workspace w) { m.applyWorkspaceLayout(w); }
     static void open(MainComponent& m, const juce::File& file)   { m.importAudioFileAtBeat(file, 0.0, -1); }
+    /** A file dropped at @p beat on track @p track (-1: a new one). */
+    static void importAt(MainComponent& m, const juce::File& file, double beat, int track) { m.importAudioFileAtBeat(file, beat, track); }
     static void play(MainComponent& m)                           { m.playPauseButton.onClick(); }
     static void setTimeSelection(MainComponent& m, const model::TimeSelection& s) { m.setTimeSelection(s); }
     static bool modified(MainComponent& m, const model::Track& t) { return m.isWaveformFileModified(t); }
@@ -124,6 +126,36 @@ struct MainComponentTestAccess
     static juce::PopupMenu   menu(MainComponent& m, int index) { return m.getMenuForIndex(index, {}); }
 
     static bool checkingForUpdates(MainComponent& m) { return m.updateFetcher_.busy(); }
+
+    // For the marketing shots (MarketingShots.cpp).
+    /** An edit to the document, as one undo step, and the app brought up to date with it. */
+    template <typename Fn>
+    static void editSong(MainComponent& m, const juce::String& label, Fn&& fn)
+    {
+        m.history_.edit(label.toStdString(), std::forward<Fn>(fn));
+        m.refreshFromModel();
+    }
+    static void hideStatus(MainComponent& m)                      { m.status_.setVisible(false); }
+    static void setFilesRoot(MainComponent& m, const juce::File& d)
+    {
+        m.fileBrowser_.setProjectRootFolder(d);
+        m.fileBrowser_.showDirectory(d);
+    }
+    /** What the app's 30 Hz timer does, which a headless app never starts. */
+    static void uiTick(MainComponent& m)                          { m.timerCallback(); }
+    static void applyTheme(MainComponent& m)                      { m.applyTheme(); }
+    static void analyse(MainComponent& m)                         { m.analyseSelection(); }
+    static auto& diagnostics(MainComponent& m)                    { return m.diagnosticsPane_; }
+    static void selectDiagnostic(MainComponent& m, const DiagnosticsPane::Row& row) { m.selectDiagnostic(row); }
+    static auto& palette(MainComponent& m)                        { return m.palette_; }
+    /** Normalize's Apply: the editor's selection, or the whole clip, to @p peak. */
+    static void normalize(MainComponent& m, float peak)            { m.normalizeWithOptions(peak, false, false); }
+    /** Runs @p transform over the editor's selection, as its edit buttons do. */
+    static bool editSelection(MainComponent& m, const juce::String& label,
+                              const std::function<void(std::vector<std::vector<float>>&, double)>& transform)
+    {
+        return m.editSelection(label, false, transform);
+    }
 };
 
 struct AppFixture

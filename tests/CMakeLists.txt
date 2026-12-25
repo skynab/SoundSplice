@@ -304,6 +304,7 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/WarpTempoTests.cpp
     app_integration/HelpMenuTests.cpp
     app_integration/CrashReportTests.cpp
+    app_integration/MarketingShots.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)
