@@ -3,6 +3,8 @@
 A cross-platform **audio editor** written in C++, in the spirit of Audacity: record, import,
 edit and process audio on a multi-track timeline, then export the result.
 
+![SoundSplice's Multitrack workspace playing a podcast episode: five coloured tracks with clip fades and a music bed dipping under the voices, the mixer, the host's EQ curve and live loudness meters](docs/images/multitrack.png)
+
 > SoundSplice started from Looper-Audio, a loop-centric DAW, and has been stripped down to a
 > focused audio editor: its MIDI, synth and Session view are gone. Looper-Audio's `.looper`
 > project files are not read; [`docs/PLAN.md`](docs/PLAN.md) is its original build plan, kept for reference.
@@ -62,6 +64,8 @@ edit and process audio on a multi-track timeline, then export the result.
   batch processing, project templates, a History pane that keeps undone steps as branches,
   auto-save and crash recovery, crash reports kept on your computer, themes including High Contrast, full keyboard and
   screen-reader operation, and Help > Check for Updates, which asks GitHub only when you choose it.
+
+![Noise reduction sweeping across a noisy interview in the Waveform editor: the hiss and mains hum vanish from the waveform and the spectrogram below it](docs/images/noise-reduction.gif)
 
 Projects are saved as `.splice` files. [`docs/ROADMAP.md`](docs/ROADMAP.md) has the detail on
 every feature, and what's still to come; [`CHANGELOG.md`](CHANGELOG.md) what changed in each version.
@@ -163,6 +167,10 @@ laid out and wired, and renders audio end to end through the engine and measures
 commands and workflows) and `soundsplice_bounce` (renders a demo offline, fails if it's silent,
 and hosts a real plugin if there is one).
 
+The pictures in this README come from a hidden app test, `soundsplice_app_tests "[.marketing]"`,
+which renders the app with demo audio of its own; `tools/marketing/encode.py` turns its frames
+into GIFs and MP4s.
+
 For a fast test-only loop that doesn't pull JUCE:
 
 ```bash
@@ -250,9 +258,11 @@ src/engine/ Headless audio engine: transport, tracks, effects, export, recording
 src/model/  Project document: Song, Track, Clip, undo history, save/load (no JUCE)
 src/app/    Application shell and UI panes
 tools/      soundsplice-cli — convert, analyze, apply a macro, render a project;
-            soundsplice_bounce — headless offline render and audio smoke test
+            soundsplice_bounce — headless offline render and audio smoke test;
+            marketing/encode.py — GIFs and MP4s from the "[.marketing]" test's frames
 tests/      Unit tests (rt, engine, model, app), GUI tests and whole-app tests
-docs/       ROADMAP.md — the feature roadmap; PLAN.md — the original Looper-Audio build plan
+docs/       ROADMAP.md — the feature roadmap; PLAN.md — the original Looper-Audio build plan;
+            images/ — the screenshots in this README
 cmake/      CPM bootstrap, the LAME, codec, Lua, RNNoise and whisper.cpp builds, and
             ONNX Runtime's prebuilt library
 ```
