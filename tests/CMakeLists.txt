@@ -281,9 +281,13 @@ if (SOUNDSPLICE_BUILD_APP)
   # (gui/CrashReportsTests.cpp): a crash has to happen in a process of its own.
   add_executable(soundsplice_crash_probe crash/CrashProbe.cpp ${PROJECT_SOURCE_DIR}/src/app/CrashReports.cpp)
   target_include_directories(soundsplice_crash_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
-  target_compile_definitions(soundsplice_crash_probe PRIVATE JUCE_STANDALONE_APPLICATION=1)
+  # Without JUCE_USE_CURL=0 juce_core includes curl/curl.h on Linux, which CI doesn't install.
+  target_compile_definitions(soundsplice_crash_probe PRIVATE JUCE_STANDALONE_APPLICATION=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
   target_link_libraries(soundsplice_crash_probe PRIVATE juce::juce_core juce::juce_recommended_config_flags)
   target_compile_features(soundsplice_crash_probe PRIVATE cxx_std_20)
+  # The tests check a report names the probe's own functions, which on Windows
+  # needs its .pdb, so a Release build gets one even when the app's are off (CI's).
+  soundsplice_release_symbols(soundsplice_crash_probe ALWAYS)
   add_dependencies(soundsplice_gui_tests soundsplice_crash_probe)
   target_compile_definitions(soundsplice_gui_tests PRIVATE SOUNDSPLICE_CRASH_PROBE="$<TARGET_FILE:soundsplice_crash_probe>")
   catch_discover_tests(soundsplice_gui_tests)

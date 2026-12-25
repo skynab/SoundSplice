@@ -53,7 +53,10 @@ option(SOUNDSPLICE_LTO "Link-time optimisation for the app's Release build" ON)
 # debug information makes every object file several times larger.
 option(SOUNDSPLICE_RELEASE_SYMBOLS "Write a .pdb beside the app and the CLI in an MSVC Release build" ON)
 
-#   soundsplice_release_symbols(<target>)
+#   soundsplice_release_symbols(<target> [ALWAYS])
+#
+# ALWAYS gives the target its .pdb even with SOUNDSPLICE_RELEASE_SYMBOLS off,
+# for a small test program whose own symbols a test reads.
 #
 # The code in the program is the same. /Z7 keeps each file's debug information
 # in its object file, which ccache can cache (it can't with /Zi's shared .pdb),
@@ -62,11 +65,14 @@ option(SOUNDSPLICE_RELEASE_SYMBOLS "Write a .pdb beside the app and the CLI in a
 # lines. /DEBUG on its own would turn off /OPT:REF and /OPT:ICF and turn on
 # incremental linking, so those are set back. /PDBALTPATH has the program name
 # its .pdb by file name alone, not by the path of the machine that built it.
+# The name is given, not the linker's %_PDB%: the Visual Studio generator
+# doubles each %, and the program then named "%%%<name>.pdb%%%", found nowhere.
 function(soundsplice_release_symbols target)
-  if(MSVC AND SOUNDSPLICE_RELEASE_SYMBOLS)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "ALWAYS" "" "")
+  if(MSVC AND (SOUNDSPLICE_RELEASE_SYMBOLS OR arg_ALWAYS))
     target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:/Z7>)
     target_link_options(${target} PRIVATE
-      "$<$<CONFIG:Release>:/DEBUG:FULL;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:%_PDB%>")
+      "$<$<CONFIG:Release>:/DEBUG:FULL;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:$<TARGET_PDB_FILE_NAME:${target}>>")
   endif()
 endfunction()
 
