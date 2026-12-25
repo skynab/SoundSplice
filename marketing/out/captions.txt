@@ -1,0 +1,24 @@
+01-multitrack
+  Edit, arrange and mix in one focused editor
+  Multitrack with clip fades, volume curves, effects on every track and live loudness metering
+
+06-command-palette
+  Every command, a few keystrokes away
+  The command palette, your own shortcuts, macros and Lua scripting
+
+02-waveform-editor
+  Sample-accurate editing that keeps up
+  An edit writes only the samples it changed, so long recordings edit instantly and undo is free
+
+04-diagnostics
+  Find the clicks and clipping - and fix them
+  Diagnostics lists every click, clip, silence and DC offset; every repair previews before it's applied
+
+03-spectral-editing
+  See your sound, and edit it there
+  Spectral selections by box, lasso or harmonic brush; delete, heal or EQ just what you select
+
+05-noise-reduction
+  Clean up a noisy recording in seconds
+  Noise reduction from a print or adaptive, hum and click removal, declipping, dereverb and AI speech enhancement
+
