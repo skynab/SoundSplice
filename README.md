@@ -15,10 +15,11 @@ edit and process audio on a multi-track timeline, then export the result.
   it back where it came from; *Multitrack* arranges clips on tracks and plays the mix. Panes float
   and dock, with layouts you can save.
 - **Tracks** — up to 32 audio and bus tracks, with folders and edit groups. Clips are trimmed,
-  split, slipped, faded and crossfaded without touching their files.
+  split, slipped, faded and crossfaded without touching their files, and Ctrl-click (Cmd on a
+  Mac) selects several to move or delete together.
 - **Editing** — sample-accurate time selections across tracks, razor areas, ripple delete,
-  markers and ranges, snapping (grid, markers, clip edges, zero crossings), join, duplicate,
-  detach at silences, clip volume curves, redrawing samples, scrubbing, varispeed and looped
+  markers and ranges, snapping (grid, markers, clip edges, zero crossings), join, close gaps,
+  duplicate, detach at silences, clip volume curves, redrawing samples, scrubbing, varispeed and looped
   playback. An edit writes only the samples it changed, so long recordings edit quickly and undo
   costs almost nothing; a saved project keeps its audio in a folder beside it.
 - **Spectral editing** — spectrogram views (log, linear or mel), box, lasso and harmonic-brush

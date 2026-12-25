@@ -93,8 +93,12 @@ all three.
   **join clips** ✅ (Ctrl+J; clips that carry straight on from each other, so a split can be undone
   on its own), ripple delete ✅ (Delete on a time selection), **duplicate selection** ✅
   (`src/model/ArrangementEdits.h`), **detach at silences** ✅ (Edit menu; threshold and minimum
-  length, within the time selection if any; `src/engine/SilenceDetection.h`), and **paste as new clip** ✅
-  (a time selection's Paste always lands as clips of their own)
+  length, within the time selection if any; `src/engine/SilenceDetection.h`), **paste as new clip** ✅
+  (a time selection's Paste always lands as clips of their own), **close gaps** ✅ (Edit > Close Gaps, as
+  REAPER's "remove spaces between items": each clip follows the last, on the selected tracks or within
+  the time selection; `arrangeedit::closeGaps`), and **several clips selected** ✅ (Ctrl-click, Cmd on a
+  Mac, adds or removes one; a drag on any moves them all, along and across tracks, and Delete Clip and
+  the nudge keys take them all; `arrangeedit::moveClips`; both asked for in issue #4)
 - ✅ Trim and **slip** a clip's contents inside its bounds (drag an edge to trim; Ctrl-drag, Cmd on a Mac,
   to slide the audio inside the clip without moving it; `slipClip` in `src/app/ClipWindow.h`)
 - ✅ **Envelope tool** ✅ (a volume curve drawn per clip, kept in file time so trims and splits keep

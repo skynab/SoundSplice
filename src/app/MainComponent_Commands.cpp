@@ -189,6 +189,7 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
 
         case commands::splitAtPlayhead:
         case commands::joinClips:
+        case commands::closeGaps:
         case commands::detachAtSilences:
             info.setActive(! arrangementEditTracks().empty());
             break;
@@ -644,6 +645,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::duplicateClip:   duplicateClip(); break;
         case commands::splitAtPlayhead: splitClipsAtPlayhead(); break;
         case commands::joinClips:       joinArrangementClips(); break;
+        case commands::closeGaps:       closeArrangementGaps(); break;
         case commands::duplicateSelection: duplicateTimeSelection(); break;
         case commands::detachAtSilences: showDetachAtSilencesDialog(); break;
         case commands::findZeroCrossings: snapTimeSelectionToZeroCrossings(); break;
@@ -1020,6 +1022,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addSeparator();
         add(commands::splitAtPlayhead);
         add(commands::joinClips);
+        add(commands::closeGaps);
         add(commands::crossfadeClips);
         add(commands::crossfadeTracks);
         add(commands::duplicateSelection);

@@ -1,5 +1,8 @@
 #include "MainComponentInternal.h"
 
+#include <optional>
+#include <set>
+
 #include "model/ArrangementEdits.h"
 #include "model/Takes.h"
 #include "SpectralRender.h"
@@ -118,6 +121,13 @@ bool MainComponent::hasSelectedClip() const
     pays for on the many times they meant it. */
 void MainComponent::deleteSelectedClip()
 {
+    // Several selected: all of them go, as one step.
+    if (const auto selected = arrangementView_.selectedClipIds(); selected.size() > 1)
+    {
+        deleteClips(selected);
+        return;
+    }
+
     const auto& song = history_.current();
     if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
         return;
@@ -1546,6 +1556,112 @@ void MainComponent::moveClipToTrack(int srcTrackIndex, int clipIndex, int destTr
     refreshAutomationPaneForSelected();
     arrangementView_.setSong(history_.current());
     arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
+}
+
+namespace
+{
+    /** Where clip @p clipId is in @p song, as (track, clip) indices. */
+    std::optional<std::pair<int, int>> locateClip(const model::Song& song, int clipId)
+    {
+        for (int t = 0; t < (int) song.tracks.size(); ++t)
+            for (int c = 0; c < (int) song.tracks[(size_t) t].clips.size(); ++c)
+                if (song.tracks[(size_t) t].clips[(size_t) c].id == clipId)
+                    return std::pair<int, int> { t, c };
+        return std::nullopt;
+    }
+}
+
+/** Moves the clips in @p clipIds together (see arrangeedit::moveClips), as
+    one undo step: dragged as a selection, or nudged. Moved along their own
+    tracks, the clips lined up with each on its edit group go too, as with one
+    clip. The clip being worked on stays the one selected, wherever it lands.
+    Returns whether anything moved. */
+bool MainComponent::moveClipsTogether(const std::vector<int>& clipIds, double deltaBeats, int deltaTracks)
+{
+    const auto& song = history_.current();
+    int workingId = -1;
+    if (selectedTrackIndex_ >= 0 && selectedTrackIndex_ < (int) song.tracks.size()
+        && selectedClipIndex_ >= 0 && selectedClipIndex_ < (int) song.tracks[(size_t) selectedTrackIndex_].clips.size())
+        workingId = song.tracks[(size_t) selectedTrackIndex_].clips[(size_t) selectedClipIndex_].id;
+
+    const bool crossfade = autoCrossfades_;
+    const auto move = [&clipIds, deltaBeats, deltaTracks, crossfade](model::Song& s)
+    {
+        auto ids = clipIds;
+        if (deltaTracks == 0)
+            for (const int id : clipIds)
+                if (const auto at = locateClip(s, id))
+                    for (const auto& [t, c] : model::groupedit::alignedClips(s, at->first, at->second))
+                        if (const int other = s.tracks[(size_t) t].clips[(size_t) c].id;
+                            std::find(ids.begin(), ids.end(), other) == ids.end())
+                            ids.push_back(other);
+
+        // The tracks they leave and the ones they land on.
+        std::set<int> touched;
+        for (const int id : ids)
+            if (const auto at = locateClip(s, id))
+                touched.insert(at->first);
+        if (! model::arrangeedit::moveClips(s, ids, deltaBeats, deltaTracks))
+            return false;
+        for (const int id : ids)
+            if (const auto at = locateClip(s, id))
+                touched.insert(at->first);
+
+        if (crossfade)
+            for (const int t : touched)
+                model::arrangeedit::applyAutoCrossfades(s, t);
+        return true;
+    };
+
+    auto trial = song;
+    if (! move(trial))
+        return false;
+    history_.edit(clipIds.size() == 1 ? "Move clip" : "Move clips", [&move](model::Song& s) { move(s); });
+
+    if (const auto at = locateClip(history_.current(), workingId))
+    {
+        selectedTrackIndex_ = at->first;
+        selectedClipIndex_  = at->second;
+    }
+
+    syncEngineTracks();
+    refreshEffectChainForSelected();
+    refreshAudioEditorForSelected();
+    refreshAutomationPaneForSelected();
+    updateMixerStrips();
+    arrangementView_.setSong(history_.current());
+    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
+    return true;
+}
+
+/** Deletes every clip in @p clipIds as one undo step, and selects what's left
+    where the one worked on was, as deleting one clip does. */
+void MainComponent::deleteClips(const std::vector<int>& clipIds)
+{
+    auto trial = history_.current();
+    if (model::arrangeedit::removeClips(trial, clipIds) == 0)
+        return;
+
+    int removed = 0;
+    history_.edit(clipIds.size() == 1 ? "Delete clip" : "Delete clips", [&clipIds, &removed](model::Song& s)
+    {
+        removed = model::arrangeedit::removeClips(s, clipIds);
+    });
+
+    const auto& tracks = history_.current().tracks;
+    if (selectedTrackIndex_ >= 0 && selectedTrackIndex_ < (int) tracks.size())
+    {
+        const auto& clips  = tracks[(size_t) selectedTrackIndex_].clips;
+        selectedClipIndex_ = clips.empty() ? 0 : juce::jlimit(0, (int) clips.size() - 1, selectedClipIndex_);
+    }
+
+    syncEngineTracks();
+    refreshEffectChainForSelected();
+    refreshAudioEditorForSelected();
+    refreshAutomationPaneForSelected();
+    arrangementView_.setSong(history_.current());
+    arrangementView_.setSelectedClip(selectedTrackIndex_, selectedClipIndex_);
+    showStatus("Deleted " + juce::String(removed) + (removed == 1 ? " clip" : " clips") + " - undo to bring them back");
 }
 
 void MainComponent::renameTrackAt(int trackIndex)

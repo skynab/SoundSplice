@@ -469,3 +469,140 @@ TEST_CASE("Crossfading tracks hands one over to the other across the selection",
     REQUIRE(crossfadeTracks(g.song, g.audio, g.audio, 4.0, 8.0, true) == 0);
     REQUIRE(crossfadeTracks(g.song, g.audio, g.other, 8.0, 4.0, true) == 0);
 }
+
+namespace
+{
+    /** The starts of a track's clips, in timeline order. */
+    std::vector<double> startsOn(const Fixture& f, int trackId)
+    {
+        std::vector<double> starts;
+        for (const auto& clip : f.sorted(trackId))
+            starts.push_back(clip.startBeats);
+        return starts;
+    }
+
+    /** The id of the track clip @p clipId is on, or -1. */
+    int trackOfClip(const Song& song, int clipId)
+    {
+        for (const auto& track : song.tracks)
+            for (const auto& clip : track.clips)
+                if (clip.id == clipId)
+                    return track.id;
+        return -1;
+    }
+
+    const Clip& clipWithId(const Song& song, int clipId)
+    {
+        for (const auto& track : song.tracks)
+            for (const auto& clip : track.clips)
+                if (clip.id == clipId)
+                    return clip;
+        FAIL("no clip with id " << clipId);
+        return song.tracks.front().clips.front();
+    }
+}
+
+TEST_CASE("Closing gaps puts a track's clips end to end, in order, the first where it was", "[model][arrange]")
+{
+    Fixture f;
+    f.add(f.audio, 10.0, 3.0, 5.0); // out of order in the list
+    f.add(f.audio, 2.0, 2.0);
+    f.add(f.audio, 6.0, 1.0);
+    f.add(f.other, 1.0, 1.0); // not chosen
+    f.add(f.other, 5.0, 1.0);
+
+    REQUIRE(closeGaps(f.song, { f.audio, f.bus }, 0.0, 1.0e9) == 2);
+
+    const auto clips = f.sorted(f.audio);
+    REQUIRE(clips.size() == 3);
+    requireClip(clips[0], 2.0, 2.0, 0.0);
+    requireClip(clips[1], 4.0, 1.0, 0.0);
+    requireClip(clips[2], 5.0, 3.0, 5.0); // what it plays doesn't change
+    REQUIRE(startsOn(f, f.other) == std::vector<double> { 1.0, 5.0 });
+
+    // Closed already: nothing left to do.
+    REQUIRE(closeGaps(f.song, { f.audio }, 0.0, 1.0e9) == 0);
+}
+
+TEST_CASE("Closing gaps keeps overlaps, and a clip inside another opens no gap", "[model][arrange]")
+{
+    Fixture f;
+    f.add(f.audio, 0.0, 4.0);
+    f.add(f.audio, 3.0, 3.0);  // overlaps the first by a beat
+    f.add(f.audio, 4.0, 1.0);  // inside the second
+    f.add(f.audio, 9.0, 1.0);  // 3 beats after the second ends
+
+    REQUIRE(closeGaps(f.song, { f.audio }, 0.0, 1.0e9) == 1);
+    REQUIRE(startsOn(f, f.audio) == std::vector<double> { 0.0, 3.0, 4.0, 6.0 });
+}
+
+TEST_CASE("Within a time selection only the gap it covers closes, and what follows moves with it", "[model][arrange]")
+{
+    Fixture f;
+    f.add(f.audio, 0.0, 2.0);
+    f.add(f.audio, 5.0, 2.0);
+    f.add(f.audio, 9.0, 1.0);
+
+    // The gap from 2 to 5, two beats of it selected; the one from 7 to 9 not.
+    REQUIRE(closeGaps(f.song, { f.audio }, 1.0, 4.0) == 1);
+    REQUIRE(startsOn(f, f.audio) == std::vector<double> { 0.0, 3.0, 7.0 });
+
+    REQUIRE(closeGaps(f.song, { f.audio }, 20.0, 30.0) == 0);
+}
+
+TEST_CASE("Clips moved together keep their spacing and their ids, and stop at the start", "[model][arrange]")
+{
+    Fixture f;
+    const int a    = f.add(f.audio, 2.0, 1.0).id;
+    const int b    = f.add(f.other, 4.0, 1.0).id;
+    const int left = f.add(f.audio, 8.0, 1.0).id;
+
+    REQUIRE(moveClips(f.song, { a, b }, 3.0, 0));
+    REQUIRE_THAT(clipWithId(f.song, a).startBeats, WithinAbs(5.0, 1.0e-9));
+    REQUIRE_THAT(clipWithId(f.song, b).startBeats, WithinAbs(7.0, 1.0e-9));
+    REQUIRE_THAT(clipWithId(f.song, left).startBeats, WithinAbs(8.0, 1.0e-9));
+    REQUIRE(trackOfClip(f.song, a) == f.audio);
+    REQUIRE(trackOfClip(f.song, b) == f.other);
+
+    // Back past the start: the earliest stops there, the other keeps its distance.
+    REQUIRE(moveClips(f.song, { a, b }, -10.0, 0));
+    REQUIRE_THAT(clipWithId(f.song, a).startBeats, WithinAbs(0.0, 1.0e-9));
+    REQUIRE_THAT(clipWithId(f.song, b).startBeats, WithinAbs(2.0, 1.0e-9));
+
+    REQUIRE_FALSE(moveClips(f.song, { a, b }, -1.0, 0)); // already there
+    REQUIRE_FALSE(moveClips(f.song, { 9999 }, 1.0, 0));
+}
+
+TEST_CASE("Clips moved across tracks all go, or stay on their own if one would land off an audio track", "[model][arrange]")
+{
+    Fixture f; // audio, other, bus, in that order
+    const int a = f.add(f.audio, 0.0, 1.0).id;
+    const int b = f.add(f.other, 2.0, 1.0).id;
+
+    REQUIRE(moveClips(f.song, { a }, 0.0, 1));
+    REQUIRE(trackOfClip(f.song, a) == f.other);
+    REQUIRE(f.sorted(f.audio).empty());
+
+    // One more down would be the bus: they move along, but stay where they are.
+    REQUIRE(moveClips(f.song, { a, b }, 1.0, 1));
+    REQUIRE(trackOfClip(f.song, a) == f.other);
+    REQUIRE(trackOfClip(f.song, b) == f.other);
+    REQUIRE(startsOn(f, f.other) == std::vector<double> { 1.0, 3.0 });
+    REQUIRE_FALSE(moveClips(f.song, { a, b }, 0.0, 1));
+
+    REQUIRE(moveClips(f.song, { a, b }, 0.0, -1));
+    REQUIRE(startsOn(f, f.audio) == std::vector<double> { 1.0, 3.0 });
+    REQUIRE(f.sorted(f.other).empty());
+}
+
+TEST_CASE("Removing clips by id takes those and leaves the rest", "[model][arrange]")
+{
+    Fixture f;
+    const int a = f.add(f.audio, 0.0, 1.0).id;
+    f.add(f.audio, 2.0, 1.0);
+    const int b = f.add(f.other, 0.0, 1.0).id;
+
+    REQUIRE(removeClips(f.song, { a, b, 9999 }) == 2);
+    REQUIRE(startsOn(f, f.audio) == std::vector<double> { 2.0 });
+    REQUIRE(f.sorted(f.other).empty());
+}

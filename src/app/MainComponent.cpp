@@ -573,6 +573,11 @@ MainComponent::MainComponent(bool headless)
         moveClipToTrack(srcTrackIndex, clipIndex, destTrackIndex, newStartBeats);
     };
 
+    arrangementView_.onClipsMoved = [this](const std::vector<int>& clipIds, double deltaBeats, int deltaTracks)
+    {
+        moveClipsTogether(clipIds, deltaBeats, deltaTracks);
+    };
+
     audioEditor_.onGainChanged   = [this](float gainDb) { setSelectedClipGainDb(gainDb); };
     audioEditor_.onGainDragStart = [this] { beginClipGainDrag(); };
     audioEditor_.onGainDragEnd   = [this] { endClipGainDrag(); };

@@ -33,12 +33,27 @@ GitHub Release's notes, so write it for the people downloading it, with links in
   Updates asks GitHub whether there's a newer release only when you choose it; nothing is checked on its
   own. On Linux it opens the latest release's page instead.
 
+- **Close Gaps** (Edit menu): the empty time between clips is taken out, so each follows the one
+  before it, on the selected tracks or within the time selection. Clips keep their order, and
+  overlapping clips keep their overlap
+  ([#4](https://github.com/skynab/SoundSplice/issues/4)).
+- **Several clips selected at once**: Ctrl-click (Cmd on a Mac) a clip in the Multitrack to add it
+  to the selection, or to take it out again. Dragging any of them moves them all, along the
+  timeline and across tracks; Delete Clip and the nudge keys work on all of them, each as one undo
+  step ([#4](https://github.com/skynab/SoundSplice/issues/4)).
+
 ### Changed
 
 - **A warped clip follows every tempo change it spans**, ramps included, not only the tempo where it
   starts.
 - **Headphone listening defaults to the measured head.** Preferences > Devices > Headphones > *A modelled
   head (Brown and Duda's)* gives the earlier sound back.
+
+### Fixed
+
+- **A clip being dragged is drawn where it will land.** Moved, its fades now go with it instead of
+  staying where it was; trimmed at its right edge, its audio is cut where the edge is instead of
+  squeezed into the shorter clip ([#4](https://github.com/skynab/SoundSplice/issues/4)).
 
 ### Security
 

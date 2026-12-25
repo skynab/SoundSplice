@@ -204,6 +204,9 @@ public:
         clock_ = song_.bpm > 0.0 ? model::clockFor(song_) : model::BeatClock(120.0);
         rebuildRows();
 
+        // A selected clip an edit took away is selected no longer.
+        std::erase_if(selectedClipIds_, [this](int id) { return ! clipLocation(id).has_value(); });
+
         // Thumbnails are made here rather than in paint: creating one starts a
         // file scan and allocates, neither of which belongs on a path that
         // runs for every scroll and playhead tick.
@@ -364,15 +367,31 @@ public:
 
     const app::TimeDisplay& timeDisplay() const { return timeDisplay_; }
 
+    /** The clip the rest of the app is working on. One that's among the
+        selected clips leaves them selected; any other becomes the only one. */
     void setSelectedClip(int trackIndex, int clipIndex)
     {
-        if (selectedTrackForEdit_ != trackIndex || selectedClipForEdit_ != clipIndex)
+        const int  id      = clipIdAt(trackIndex, clipIndex);
+        const auto keepAll = id >= 0 && isClipSelected(id);
+        if (selectedTrackForEdit_ != trackIndex || selectedClipForEdit_ != clipIndex || ! keepAll)
         {
             selectedTrackForEdit_ = trackIndex;
             selectedClipForEdit_  = clipIndex;
+            if (! keepAll)
+                selectedClipIds_ = id >= 0 ? std::vector<int> { id } : std::vector<int> {};
             repaint();
         }
     }
+
+    /** Every clip selected, by id: the one setSelectedClip names, and any
+        more added with Ctrl-click (Cmd on a Mac). A drag on any of them moves
+        them all together. */
+    const std::vector<int>& selectedClipIds() const noexcept { return selectedClipIds_; }
+
+    /** Two or more selected clips were dragged together: their ids, and how
+        far they're to move, along in beats and across in whole tracks (0 when
+        some of them would land where no audio track is). */
+    std::function<void(const std::vector<int>& clipIds, double deltaBeats, int deltaTracks)> onClipsMoved;
 
     /** Shows @p selection, as set by the owner (after an edit moves it, say). */
     void setTimeSelection(const model::TimeSelection& selection)
@@ -562,11 +581,12 @@ public:
                 // that has to handle both "still on its own lane" and
                 // "currently over a different one," so the in-place special
                 // case that used to live here is gone.
-                if (dragging_ && i == dragTrackIndex_ && c == dragClipIndex_)
+                const auto& clip = track.clips[(size_t) c];
+                if (dragging_ && (groupDrag_ ? isClipSelected(clip.id) : (i == dragTrackIndex_ && c == dragClipIndex_)))
                     continue;
 
-                const auto&  clip          = track.clips[(size_t) c];
-                const bool   isEditSelected = i == selectedTrackForEdit_ && c == selectedClipForEdit_;
+                const bool   isEditSelected = (i == selectedTrackForEdit_ && c == selectedClipForEdit_)
+                                           || isClipSelected(clip.id);
                 const double startBeats     = clip.startBeats;
                 const double lengthBeats    = clip.lengthBeats;
 
@@ -623,37 +643,32 @@ public:
         paintRazorAreas(g);
         paintTempoChanges(g, height);
 
-        // The dragged clip's ghost, drawn once here rather than inline in
-        // the loop above: a resize always stays on dragTrackIndex_'s lane, a
-        // move follows dragPreviewTrackIndex_ — which may be a different
-        // lane than the clip's own, mid cross-track drag. Kept in the
-        // source track's colour throughout, even while hovering a different
-        // lane: it hasn't landed there yet, and recolouring it would read as
-        // "this already belongs to that track."
-        if (dragging_ && dragTrackIndex_ >= 0 && dragTrackIndex_ < (int) song_.tracks.size())
-        {
-            const int ghostRow = (resizing_ || trimmingStart_ || slipping_ || fadeDrag_ != 0)
-                                     ? dragTrackIndex_
-                                     : dragPreviewTrackIndex_;
-            if (ghostRow >= 0 && ghostRow < (int) song_.tracks.size())
+        // The dragged clips' ghosts, drawn here rather than inline in the
+        // loop above: a resize always stays on dragTrackIndex_'s lane, a move
+        // follows the lane it's over — which may be a different lane than the
+        // clip's own, mid cross-track drag. Each kept in its own track's
+        // colour throughout, even while over a different lane: it hasn't
+        // landed there yet, and recolouring it would read as "this already
+        // belongs to that track." Each drawn as it will be once dropped, as
+        // the clips above are.
+        if (dragging_)
+            for (const auto& ghost : draggedClipGhosts())
             {
-                const float ghostY = laneTop(ghostRow);
-                const float cx     = geometry_.xForBeat(dragPreviewStart_);
-                const float cw     = juce::jmax(2.0f, (float) dragPreviewLength_ * ppb);
+                if (ghost.lane < 0 || ghost.lane >= (int) song_.tracks.size())
+                    continue;
+
+                const float ghostY = laneTop(ghost.lane);
+                const float cx     = geometry_.xForBeat(ghost.clip.startBeats);
+                const float cw     = juce::jmax(2.0f, (float) ghost.clip.lengthBeats * ppb);
                 const juce::Rectangle<float> r(cx, ghostY + 3.0f, cw, geometry_.laneHeight - 6.0f);
 
-                const auto ghostColour = trackColour(song_.tracks[(size_t) dragTrackIndex_].colour);
+                const auto ghostColour = trackColour(song_.tracks[(size_t) ghost.fromTrack].colour);
                 clipInk_ = ghostColour;
                 paintClipBody(g, r, ghostColour, false, true, 0.15f);
-
-                // Drawn as it will be once dropped, as the clips above are.
-                if (const auto ghostClip = draggedClipPreview())
-                {
-                    paintClipName(g, *ghostClip, r, ghostColour);
-                    paintClipContents(g, *ghostClip, r);
-                    if (showEnvelopes_)
-                        paintEnvelope(g, ghostClip->envelope, *ghostClip, r);
-                }
+                paintClipName(g, ghost.clip, r, ghostColour);
+                paintClipContents(g, ghost.clip, r);
+                if (showEnvelopes_)
+                    paintEnvelope(g, ghost.clip.envelope, ghost.clip, r);
 
                 if (r.getWidth() > 3.0f * kResizeEdgePixels)
                 {
@@ -662,7 +677,6 @@ public:
                                kResizeEdgePixels - 1.0f, r.getHeight() - kClipNameHeight - 4.0f);
                 }
             }
-        }
 
         // Gutter separator.
         g.setColour(theme::colour(*this, theme::textId).withAlpha(0.12f));
@@ -760,6 +774,16 @@ public:
         otherwise. For the tests, which check the ghost is the clip the drop
         will leave. */
     std::optional<model::Clip> draggedClipForTesting() const { return draggedClipPreview(); }
+
+    /** Every dragged clip's ghost, mid-drag: the lane each is drawn on and the
+        clip as the drop will leave it. */
+    std::vector<std::pair<int, model::Clip>> draggedClipGhostsForTesting() const
+    {
+        std::vector<std::pair<int, model::Clip>> ghosts;
+        for (const auto& ghost : draggedClipGhosts())
+            ghosts.emplace_back(ghost.lane, ghost.clip);
+        return ghosts;
+    }
 
     /** Test access to the mute geometry. The GUI tests assert that the
         painting and the hit-testing agree, which is only checkable from
@@ -1525,6 +1549,25 @@ private:
             dragPreviewLength_  = dragOriginalLength_;
             dragPreviewTrackIndex_ = trackIndex;
 
+            // Ctrl-click (Cmd on a Mac) without a drag adds the clip to the
+            // selection, or takes it out again (see mouseUp). Added straight
+            // away, so that reporting it selected below adds it to the others
+            // rather than replacing them; a drag makes it a slip instead.
+            pressedClipId_     = clip.id;
+            toggleWasSelected_ = isClipSelected(clip.id);
+            toggleOnRelease_   = slipping_ && clip.id > 0;
+            if (toggleOnRelease_ && ! toggleWasSelected_)
+            {
+                selectedClipIds_.push_back(clip.id);
+                repaint();
+            }
+
+            // A plain drag on one of several selected clips moves them all.
+            groupDrag_        = ! slipping_ && ! resizing_ && ! trimmingStart_ && fadeDrag_ == 0
+                             && toggleWasSelected_ && selectedClipIds_.size() > 1;
+            groupDeltaTracks_ = 0;
+            groupEarliest_    = groupDrag_ ? earliestSelectedStart() : 0.0;
+
             if (onClipSelected)
                 onClipSelected(trackIndex, clipIndex);
             return;
@@ -1769,11 +1812,22 @@ private:
                 && typesAreCompatibleForClipMove(song_.tracks[(size_t) dragTrackIndex_].type,
                                                  song_.tracks[(size_t) hovered].type))
                 dragPreviewTrackIndex_ = hovered;
+
+            // A group stops where its earliest clip would pass the start, and
+            // goes across only as far as every one of them has an audio track
+            // to land on, as arrangeedit::moveClips will move them.
+            if (groupDrag_)
+            {
+                dragPreviewStart_ = dragOriginalStart_ + std::max(dragPreviewStart_ - dragOriginalStart_, -groupEarliest_);
+                groupDeltaTracks_ = groupCanMoveAcross(dragPreviewTrackIndex_ - dragTrackIndex_)
+                                        ? dragPreviewTrackIndex_ - dragTrackIndex_
+                                        : 0;
+            }
         }
         repaint();
     }
 
-    void mouseUp(const juce::MouseEvent&) override
+    void mouseUp(const juce::MouseEvent& e) override
     {
         if (duplicateDragTrack_ >= 0)
         {
@@ -1905,11 +1959,18 @@ private:
         const bool wasTrimmingStart = trimmingStart_;
         const bool wasSlipping      = slipping_;
         const int  wasFadeDrag      = fadeDrag_;
-        dragging_      = false;
-        resizing_      = false;
-        trimmingStart_ = false;
-        slipping_      = false;
-        fadeDrag_      = 0;
+        const bool wasGroupDrag     = groupDrag_;
+        const bool wasToggle        = toggleOnRelease_;
+        dragging_        = false;
+        resizing_        = false;
+        trimmingStart_   = false;
+        slipping_        = false;
+        fadeDrag_        = 0;
+        groupDrag_       = false;
+        toggleOnRelease_ = false;
+
+        // A press that didn't go anywhere: a click, not a drag.
+        const bool clicked = e.getDistanceFromDragStart() < kClickPixels;
 
         // Only fire for an actual change — a plain click-to-select (no drag)
         // would otherwise create a harmless but noisy no-op undo step.
@@ -1918,10 +1979,35 @@ private:
             if (onClipFadesChanged && dragPreviewFades_ != dragOriginalFades_)
                 onClipFadesChanged(dragTrackIndex_, dragClipIndex_, dragPreviewFades_);
         }
+        else if (wasSlipping && wasToggle && clicked && std::abs(dragPreviewOffset_ - dragOriginalOffset_) <= 1.0e-9)
+        {
+            // A Ctrl-click: added on the press, or taken out now. The last of
+            // them stays: there's always a clip being worked on.
+            if (toggleWasSelected_ && selectedClipIds_.size() > 1)
+            {
+                std::erase(selectedClipIds_, pressedClipId_);
+                if (const auto other = clipLocation(selectedClipIds_.back()); other && onClipSelected)
+                    onClipSelected(other->first, other->second);
+            }
+        }
         else if (wasSlipping)
         {
             if (onClipSlipped && std::abs(dragPreviewOffset_ - dragOriginalOffset_) > 1.0e-9)
                 onClipSlipped(dragTrackIndex_, dragClipIndex_, dragPreviewOffset_);
+        }
+        else if (wasGroupDrag)
+        {
+            const double delta = dragPreviewStart_ - dragOriginalStart_;
+            if (std::abs(delta) > 1.0e-9 || groupDeltaTracks_ != 0)
+            {
+                if (onClipsMoved)
+                    onClipsMoved(selectedClipIds_, delta, groupDeltaTracks_);
+            }
+            else if (clicked)
+            {
+                // A click on one of them, as on any clip, selects just that one.
+                selectedClipIds_ = { pressedClipId_ };
+            }
         }
         else if (wasTrimmingStart)
         {
@@ -2487,7 +2573,8 @@ private:
                 const auto& clips = song_.tracks[(size_t) t].clips;
                 for (int c = 0; c < (int) clips.size(); ++c)
                 {
-                    if (t == trackIndex && c == clipIndex)
+                    // Nor the other clips of a group being dragged: they're moving too.
+                    if ((t == trackIndex && c == clipIndex) || (groupDrag_ && isClipSelected(clips[(size_t) c].id)))
                         continue;
 
                     magnets.push_back(clips[(size_t) c].startBeats);
@@ -2573,6 +2660,130 @@ private:
         if (slipping_)
             clip.sourceOffsetSeconds = dragPreviewOffset_;
         return clip;
+    }
+
+    // Every clip selected, by id (see selectedClipIds); ids start at 1, and a
+    // clip without one (0) is selected by its place alone, as the one worked
+    // on. And a press on a clip: which, whether it was selected already, and
+    // whether a release without a drag toggles it (a Ctrl-click).
+    std::vector<int> selectedClipIds_;
+    int    pressedClipId_     = -1;
+    bool   toggleWasSelected_ = false;
+    bool   toggleOnRelease_   = false;
+
+    // A drag moving every selected clip: the earliest start among them, and
+    // how many tracks across they'd go.
+    bool   groupDrag_        = false;
+    double groupEarliest_    = 0.0;
+    int    groupDeltaTracks_ = 0;
+
+    /** How far a press can wander and still be a click. */
+    static constexpr float kClickPixels = 3.0f;
+
+    bool isClipSelected(int clipId) const
+    {
+        return clipId > 0 && std::find(selectedClipIds_.begin(), selectedClipIds_.end(), clipId) != selectedClipIds_.end();
+    }
+
+    /** The id of the clip at @p clipIndex on @p trackIndex, or -1 for none (or
+        one without an id). */
+    int clipIdAt(int trackIndex, int clipIndex) const
+    {
+        if (trackIndex < 0 || trackIndex >= (int) song_.tracks.size())
+            return -1;
+        const auto& clips = song_.tracks[(size_t) trackIndex].clips;
+        if (clipIndex < 0 || clipIndex >= (int) clips.size())
+            return -1;
+        return clips[(size_t) clipIndex].id > 0 ? clips[(size_t) clipIndex].id : -1;
+    }
+
+    /** Where clip @p clipId is on the arrangement, as (track, clip) indices. */
+    std::optional<std::pair<int, int>> clipLocation(int clipId) const
+    {
+        for (int t = 0; t < (int) song_.tracks.size(); ++t)
+        {
+            const auto& track = song_.tracks[(size_t) t];
+            if (track.waveformOnly)
+                continue; // not on this timeline
+            for (int c = 0; c < (int) track.clips.size(); ++c)
+                if (track.clips[(size_t) c].id == clipId)
+                    return std::pair<int, int> { t, c };
+        }
+        return std::nullopt;
+    }
+
+    /** Where the earliest of the selected clips starts. */
+    double earliestSelectedStart() const
+    {
+        double earliest = 0.0;
+        bool   any      = false;
+        for (const int id : selectedClipIds_)
+            if (const auto at = clipLocation(id))
+            {
+                const double start = song_.tracks[(size_t) at->first].clips[(size_t) at->second].startBeats;
+                earliest           = any ? std::min(earliest, start) : start;
+                any                = true;
+            }
+        return earliest;
+    }
+
+    /** Whether every selected clip would have an audio track's lane to land
+        on @p deltaTracks tracks across. */
+    bool groupCanMoveAcross(int deltaTracks) const
+    {
+        if (deltaTracks == 0)
+            return true;
+        for (const int id : selectedClipIds_)
+        {
+            const auto at = clipLocation(id);
+            if (! at)
+                continue;
+            const int to = at->first + deltaTracks;
+            if (to < 0 || to >= (int) song_.tracks.size() || song_.tracks[(size_t) to].type != model::TrackType::Audio
+                || song_.tracks[(size_t) to].waveformOnly || rowOfTrack_[(size_t) to] < 0)
+                return false;
+        }
+        return true;
+    }
+
+    /** A dragged clip as its ghost is drawn: the lane it's over, the track
+        it's from (whose colour it keeps), and the clip as the drop will leave
+        it. */
+    struct ClipGhost
+    {
+        int         lane      = -1;
+        int         fromTrack = -1;
+        model::Clip clip;
+    };
+
+    /** The ghosts of the clips being dragged: the one clip, or every selected
+        clip, moved along and across together. */
+    std::vector<ClipGhost> draggedClipGhosts() const
+    {
+        std::vector<ClipGhost> ghosts;
+        if (! dragging_)
+            return ghosts;
+
+        if (groupDrag_)
+        {
+            const double delta = dragPreviewStart_ - dragOriginalStart_;
+            for (const int id : selectedClipIds_)
+                if (const auto at = clipLocation(id))
+                {
+                    auto clip = song_.tracks[(size_t) at->first].clips[(size_t) at->second];
+                    clip.startBeats += delta;
+                    ghosts.push_back({ at->first + groupDeltaTracks_, at->first, std::move(clip) });
+                }
+            return ghosts;
+        }
+
+        if (auto clip = draggedClipPreview())
+        {
+            const int lane = (resizing_ || trimmingStart_ || slipping_ || fadeDrag_ != 0) ? dragTrackIndex_
+                                                                                          : dragPreviewTrackIndex_;
+            ghosts.push_back({ lane, dragTrackIndex_, std::move(*clip) });
+        }
+        return ghosts;
     }
 
     int selectedTrackForEdit_ = -1;
@@ -2763,6 +2974,14 @@ private:
 
     void beginTimeSelection(const juce::MouseEvent& e)
     {
+        // Selecting time is done with the clips: back to the one worked on.
+        if (selectedClipIds_.size() > 1)
+        {
+            const int worked = clipIdAt(selectedTrackForEdit_, selectedClipForEdit_);
+            selectedClipIds_ = worked > 0 ? std::vector<int> { worked } : std::vector<int> {};
+            repaint();
+        }
+
         selectingTime_   = true;
         timeAnchorBeat_  = snappedBeatAt(e.position.x, e.mods.isAltDown());
         timeAnchorTrack_ = trackAtY(e.position.y);

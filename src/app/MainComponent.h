@@ -426,6 +426,7 @@ private:
     std::vector<int>       arrangementEditTracks() const;
     void                   splitClipsAtPlayhead();
     void                   joinArrangementClips();
+    void                   closeArrangementGaps();
     void                   duplicateTimeSelection();
     void                   showDetachAtSilencesDialog();
     void                   detachAtSilences(float thresholdDb, double minSilenceSeconds);
@@ -900,6 +901,10 @@ private:
     void                   endSurroundPanDrag(int trackId);
     PendingDrag<int, SurroundPanner::Position> surroundPanDrag_;
     void                   moveClipToTrack(int srcTrackIndex, int clipIndex, int destTrackIndex, double newStartBeats);
+    // Several clips selected together (ArrangementView::selectedClipIds):
+    // moved as one, and deleted as one.
+    bool                   moveClipsTogether(const std::vector<int>& clipIds, double deltaBeats, int deltaTracks);
+    void                   deleteClips(const std::vector<int>& clipIds);
     void                   setTimeSignature(int numerator, int denominator);
     void                   updateTimeSignatureControls();
     void                   layoutLeftPane();

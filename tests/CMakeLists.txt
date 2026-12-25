@@ -306,6 +306,7 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/MultichannelFileTests.cpp
     app_integration/MultichannelMixTests.cpp
     app_integration/WarpTempoTests.cpp
+    app_integration/ClipArrangementTests.cpp
     app_integration/HelpMenuTests.cpp
     app_integration/CrashReportTests.cpp
     app_integration/MarketingShots.cpp

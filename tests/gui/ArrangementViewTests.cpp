@@ -878,6 +878,192 @@ TEST_CASE("A dragged clip's ghost is the clip the drop will leave: its fades go 
     CHECK_FALSE(view->draggedClipForTesting().has_value());
 }
 
+namespace
+{
+    /** A view of @p song at zoom 1, snapping off, that keeps its selection as
+        the app does: a clip reported selected is set back as the selected one. */
+    std::unique_ptr<ArrangementView> selectingView(const model::Song& song)
+    {
+        auto view = std::make_unique<ArrangementView>();
+        view->setVisible(true);
+        view->setSize(900, 500);
+        view->setSong(song);
+        view->setZoom(1.0f);
+        view->setSnapToGrid(false);
+        auto* raw = view.get();
+        view->onClipSelected = [raw](int track, int clip) { raw->setSelectedClip(track, clip); };
+        view->setSelectedClip(0, 0);
+        return view;
+    }
+
+    /** A press at @p beat on lane @p lane, moved to @p toBeat and @p toLane,
+        with @p mods: released unless @p release is false. */
+    void gestureOn(ArrangementView& view, int lane, double beat, double toBeat, juce::ModifierKeys mods = {},
+                   bool release = true, int toLane = -1)
+    {
+        const auto laneY = [&](int l) { return view.rulerHeightForTesting() + view.laneHeightForTesting() * ((float) l + 0.5f); };
+        const juce::Point<float> from { xForBeat(view, beat), laneY(lane) };
+        const juce::Point<float> to { xForBeat(view, toBeat), laneY(toLane < 0 ? lane : toLane) };
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now    = juce::Time::getCurrentTime();
+        const auto event  = [&](juce::Point<float> at)
+        {
+            return juce::MouseEvent(source, at, mods, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &view, &view, now, from, now, 1, false);
+        };
+        sendMouseDown(view, event(from));
+        if (to != from)
+            sendMouseDrag(view, event(to));
+        if (release)
+            sendMouseUp(view, event(to));
+    }
+
+    const auto kCtrl = juce::ModifierKeys(juce::ModifierKeys::commandModifier);
+
+    /** Three audio tracks; clips at 0-4 and 8-12 on the first, 2-6 on the second. */
+    struct ThreeClips
+    {
+        model::Song song;
+        int         a = 0, b = 0, c = 0;
+
+        ThreeClips()
+        {
+            for (int i = 0; i < 3; ++i)
+                model::addTrack(song, model::TrackType::Audio, "Track " + std::to_string(i + 1));
+            const auto add = [this](int track, double start)
+            {
+                model::Clip clip;
+                clip.startBeats  = start;
+                clip.lengthBeats = 4.0;
+                return model::addClip(song, song.tracks[(size_t) track].id, clip)->id;
+            };
+            a = add(0, 0.0);
+            b = add(0, 8.0);
+            c = add(1, 2.0);
+        }
+    };
+
+    bool holds(const std::vector<int>& ids, int id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); }
+}
+
+TEST_CASE("Ctrl-click adds a clip to the selection, and again takes it out", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    ThreeClips  clips;
+    auto        view = selectingView(clips.song);
+    REQUIRE(view->selectedClipIds() == std::vector<int> { clips.a });
+
+    gestureOn(*view, 1, 4.0, 4.0, kCtrl);
+    REQUIRE(view->selectedClipIds().size() == 2);
+    REQUIRE(holds(view->selectedClipIds(), clips.a));
+    REQUIRE(holds(view->selectedClipIds(), clips.c));
+
+    gestureOn(*view, 0, 10.0, 10.0, kCtrl);
+    REQUIRE(view->selectedClipIds().size() == 3);
+
+    gestureOn(*view, 1, 4.0, 4.0, kCtrl); // out again
+    REQUIRE(view->selectedClipIds().size() == 2);
+    REQUIRE_FALSE(holds(view->selectedClipIds(), clips.c));
+
+    // The last one stays: there's always a clip being worked on.
+    gestureOn(*view, 0, 10.0, 10.0, kCtrl);
+    gestureOn(*view, 0, 2.0, 2.0, kCtrl);
+    REQUIRE(view->selectedClipIds() == std::vector<int> { clips.a });
+
+    // The app choosing a clip that isn't among them makes it the only one.
+    gestureOn(*view, 1, 4.0, 4.0, kCtrl);
+    view->setSelectedClip(0, 1);
+    REQUIRE(view->selectedClipIds() == std::vector<int> { clips.b });
+}
+
+TEST_CASE("A drag on one of several selected clips moves them all, along and across", "[gui][arrangement]")
+{
+    JuceFixture fixture;
+    ThreeClips  clips;
+    auto        view = selectingView(clips.song);
+
+    std::vector<int> movedIds;
+    double           movedBeats  = 0.0;
+    int              movedTracks = 99;
+    bool             movedOne    = false;
+    view->onClipsMoved = [&](const std::vector<int>& ids, double beats, int tracks)
+    {
+        movedIds    = ids;
+        movedBeats  = beats;
+        movedTracks = tracks;
+    };
+    view->onClipMoved        = [&](int, int, double) { movedOne = true; };
+    view->onClipMovedToTrack = [&](int, int, int, double) { movedOne = true; };
+
+    gestureOn(*view, 1, 4.0, 4.0, kCtrl); // a and c
+
+    SECTION("Along: both ghosts go together, then one callback with both")
+    {
+        gestureOn(*view, 0, 2.0, 5.0, {}, false);
+        const auto ghosts = view->draggedClipGhostsForTesting();
+        REQUIRE(ghosts.size() == 2);
+        for (const auto& [lane, clip] : ghosts)
+        {
+            INFO("clip " << clip.id);
+            CHECK(lane == (clip.id == clips.a ? 0 : 1));
+            CHECK(std::abs(clip.startBeats - (clip.id == clips.a ? 3.0 : 5.0)) < 1.0e-3);
+        }
+        // Let go there.
+        const juce::Point<float> grab { xForBeat(*view, 2.0), view->rulerHeightForTesting() + view->laneHeightForTesting() * 0.5f };
+        const juce::Point<float> there { xForBeat(*view, 5.0), grab.y };
+        const auto now = juce::Time::getCurrentTime();
+        sendMouseUp(*view, juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), there, juce::ModifierKeys(),
+                                            1.0f, 0.0f, 0.0f, 0.0f, 0.0f, view.get(), view.get(), now, grab, now, 1, false));
+
+        REQUIRE_FALSE(movedOne);
+        REQUIRE(movedIds.size() == 2);
+        REQUIRE(std::abs(movedBeats - 3.0) < 1.0e-3);
+        REQUIRE(movedTracks == 0);
+    }
+
+    SECTION("Across: down a lane, as far as every one has an audio track to land on")
+    {
+        gestureOn(*view, 0, 2.0, 2.0, {}, true, 1);
+        REQUIRE_FALSE(movedOne);
+        REQUIRE(movedTracks == 1);
+
+        // Two lanes down would put c past the last track: along only.
+        movedTracks = 99;
+        gestureOn(*view, 0, 2.0, 3.0, {}, true, 2);
+        REQUIRE(movedTracks == 0);
+    }
+
+    SECTION("Back past the start, they stop where the earliest reaches it")
+    {
+        // a is at the start already, so a drag back moves nothing at all.
+        gestureOn(*view, 1, 4.0, 1.0);
+        REQUIRE(movedIds.empty());
+
+        // b and c instead: c, at 2, reaches it after two beats of b's five.
+        view->setSelectedClip(0, 1);
+        gestureOn(*view, 1, 4.0, 4.0, kCtrl);
+        REQUIRE(view->selectedClipIds().size() == 2);
+        gestureOn(*view, 0, 10.0, 5.0);
+        REQUIRE(movedIds.size() == 2);
+        REQUIRE(holds(movedIds, clips.b));
+        REQUIRE(holds(movedIds, clips.c));
+        REQUIRE(std::abs(movedBeats + 2.0) < 1.0e-6);
+        REQUIRE(movedTracks == 0);
+    }
+
+    SECTION("A click on one of them, without a drag, selects just that one")
+    {
+        gestureOn(*view, 1, 4.0, 4.0);
+        REQUIRE(view->selectedClipIds() == std::vector<int> { clips.c });
+        REQUIRE(movedTracks == 99);
+    }
+
+    SECTION("Starting a time selection leaves just the one worked on")
+    {
+        gestureOn(*view, 2, 1.0, 3.0); // an empty lane
+        REQUIRE(view->selectedClipIds().size() == 1);
+    }
+}
+
 TEST_CASE("Take lanes: a click on a row chooses that take, a drag along one swipes it", "[gui][arrangement]")
 {
     JuceFixture fixture;
