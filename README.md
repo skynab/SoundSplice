@@ -206,12 +206,12 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-A release's Windows build also keeps its debug symbols: `SoundSplice.pdb` and `soundsplice-cli.pdb`,
-with the programs they belong to, as the run's `symbols-…` artifact, which GitHub keeps for 90 days.
-They're in no download. To read a crash report's minidump, open the `.dmp` in Visual Studio or WinDbg
-with its symbol path set to that folder. The offsets in a report's text (`SoundSplice + 0x1a2b3c`)
-resolve against the same `.pdb` (`ln SoundSplice+0x1a2b3c` in WinDbg). Set
-`-DSOUNDSPLICE_RELEASE_SYMBOLS=OFF` to build without them.
+A release's Windows build also keeps its debug symbols. `SoundSplice.pdb` and `soundsplice-cli.pdb`,
+with the programs they belong to, are attached to the release as `…-windows-x64-symbols.zip`, which
+its notes say isn't needed to run SoundSplice. To read a crash report's minidump, unzip it and open
+the `.dmp` in Visual Studio or WinDbg with its symbol path set to that folder. The offsets in a
+report's text (`SoundSplice + 0x1a2b3c`) resolve against the same `.pdb` (`ln SoundSplice+0x1a2b3c`
+in WinDbg). Set `-DSOUNDSPLICE_RELEASE_SYMBOLS=OFF` to build without them.
 
 Builds use Ninja and ccache on every platform, so a push rebuilds only what it changed. Docs-only
 changes don't trigger a build.
