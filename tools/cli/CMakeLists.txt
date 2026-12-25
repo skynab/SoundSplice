@@ -36,6 +36,7 @@ target_link_libraries(soundsplice_cli
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags
     soundsplice_no_float_equal_warning)
+soundsplice_release_symbols(soundsplice_cli) # a .pdb, as the app has (see the root CMakeLists.txt)
 
 # See cmake/pch.cmake.
 soundsplice_precompile(soundsplice_cli

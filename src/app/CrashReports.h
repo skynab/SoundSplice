@@ -16,8 +16,18 @@ namespace soundsplice::app::crashreports
     a scan doing its job (app/PluginProbe.h), and a render job's crash is
     already the render queue's to report.
 
+    A crash is the system's (an access violation, a signal), an exception
+    nothing caught, std::terminate, or, on Windows, abort(), which there
+    would end the process without the crash handler hearing of it.
+
     The writing happens in the crash, so it does as little as it can, once:
     a second crash while writing (an abort from the first, say) is let go.
+
+    On Windows the stack is walked from the thread's own state at the crash.
+    Each frame is named where the program's .pdb is beside it, as in a
+    developer's build. Where it isn't, as in a shipped build, the frame is
+    given as "SoundSplice + 0x1a2b3c", which the release's .pdb that CI keeps
+    names later, as it does the minidump.
 */
 
 /** From now on, a crash writes a report into @p folder for a build of
@@ -33,7 +43,8 @@ juce::String reportText(const juce::String& version, const juce::String& what, c
 
 /** @p backtrace, taken inside the crash handler, from where the crash was:
     the handler's own frames, and the system's that called it, left out. As
-    it was if they can't be told apart. */
+    it was if they can't be told apart. For macOS and Linux, where the
+    handler's backtrace is all there is. */
 juce::String fromTheCrash(const juce::String& backtrace);
 
 /** A report's file name, "crash-2026-12-24-140311-042.txt": in the order they

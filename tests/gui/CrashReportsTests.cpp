@@ -176,6 +176,39 @@ TEST_CASE("A program that crashes leaves a report of it", "[gui][crash]")
         CHECK(found[0].loadFileAsString().contains("an uncaught"));
     }
 
+    SECTION("std::terminate")
+    {
+        CHECK(runProbe(temp.folder, "terminate") == 3); // the handler's own exit, not the system's crash
+        const auto found = crashreports::reports(temp.folder);
+        REQUIRE(found.size() == 1);
+        const auto text = found[0].loadFileAsString().replace("\r\n", "\n");
+        INFO(text);
+        CHECK(text.contains("stopped with std::terminate."));
+       #if JUCE_WINDOWS
+        // Walked from the handler itself, so through what called terminate.
+        CHECK(text.fromFirstOccurrenceOf("Where (the most recent call first):\n", false, false).contains("terminateInTheProbe"));
+        CHECK(found[0].withFileExtension("dmp").existsAsFile());
+       #endif
+    }
+
+    // MSVC keeps a terminate handler per thread, so on Windows this comes
+    // through abort() instead.
+    SECTION("std::terminate on another thread")
+    {
+        CHECK(runProbe(temp.folder, "terminate-thread") == 3);
+        const auto found = crashreports::reports(temp.folder);
+        REQUIRE(found.size() == 1);
+        const auto text = found[0].loadFileAsString().replace("\r\n", "\n");
+        INFO(text);
+        CHECK(text.contains("SoundSplice 0.0.0-probe stopped with"));
+       #if JUCE_WINDOWS
+        CHECK(text.contains("an abort"));
+        CHECK(text.fromFirstOccurrenceOf("Where (the most recent call first):\n", false, false).contains("terminateInTheProbe"));
+       #else
+        CHECK(text.contains("std::terminate"));
+       #endif
+    }
+
     SECTION("A program that ends well leaves none")
     {
         CHECK(runProbe(temp.folder, "none") == 0);

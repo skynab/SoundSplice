@@ -133,23 +133,30 @@ jobs:
           restore-keys: cpm-${{ runner.os }}-
 
       # Compiled objects, so a push rebuilds only what it changed rather than
-      # all of JUCE and whisper.cpp. PR builds start from dev's cache.
+      # all of JUCE and whisper.cpp. PR builds start from dev's cache. A release
+      # tag's own objects (link-time optimised, with debug symbols on Windows)
+      # are no use to any other build, so it doesn't save them over dev's.
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@v1.2.26
         with:
           key: ${{ matrix.platform }}
           max-size: 1G
+          save: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       # Ninja on every platform: it schedules every file of every target across
       # the cores, where the Visual Studio generator parallelises only within
       # targets that ask for /MP (JUCE's do; the tests and libraries don't).
       # Link-time optimisation only for release tags: it makes the app's link
       # take minutes and can't be cached, and a dev build doesn't need it.
+      # The same for the Windows programs' debug symbols, which make their
+      # objects several times the size, too much for the cache to keep.
       - name: Configure
         run: |
+          release=${{ startsWith(github.ref, 'refs/tags/') && 'ON' || 'OFF' }}
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DSOUNDSPLICE_LTO=${{ startsWith(github.ref, 'refs/tags/') && 'ON' || 'OFF' }} \
+            -DSOUNDSPLICE_LTO=$release \
+            -DSOUNDSPLICE_RELEASE_SYMBOLS=$release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
@@ -236,6 +243,14 @@ jobs:
               cpack --config build/CPackConfig.cmake -B build
               pwsh -NoProfile -File scripts/build-msi-bundle.ps1 -BuildDir build
               cp build/SoundSplice-*-win64.exe "dist/$pkg-setup.exe"
+              # A release's .pdb files, beside the programs they belong to,
+              # for reading the minidumps crash reports leave. Uploaded on
+              # their own below, not in any download.
+              if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+                mkdir -p symbols
+                cp "$app/SoundSplice.exe" "$app/SoundSplice.pdb" \
+                   "$cli/soundsplice-cli.exe" "$cli/soundsplice-cli.pdb" symbols/
+              fi
               ;;
             Linux)
               # VisualOn's AAC encoder's notice and licence too (cmake/voaacenc.cmake).
@@ -271,6 +286,20 @@ jobs:
           # Tag builds are kept on the Release itself; dev builds pile up fast.
           retention-days: ${{ startsWith(github.ref, 'refs/tags/') && 90 || 14 }}
 
+      # A release's Windows debug symbols, kept with the run for as long as
+      # GitHub keeps an artifact (90 days at most, for a public repository).
+      # To read a crash report's minidump, download this and open the .dmp in
+      # a debugger with its symbol path set to the folder; the offsets in the
+      # report's text ("SoundSplice + 0x1a2b3c") resolve against it too.
+      - name: Upload symbols
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v7
+        with:
+          name: symbols-${{ steps.meta.outputs.package }}
+          path: symbols/*
+          if-no-files-found: error
+          retention-days: 90
+
   release:
     name: Release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -286,9 +315,11 @@ jobs:
           sparse-checkout: CHANGELOG.md
           sparse-checkout-cone-mode: false
 
+      # The packages, not the symbols-* artifact, which stays with the run.
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: SoundSplice-*
           merge-multiple: true
 
       # The tag's section of CHANGELOG.md ("## [0.9.0]" for v0.9.0; for a

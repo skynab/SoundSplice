@@ -131,6 +131,7 @@ target_link_libraries(SoundSplice
 if(SOUNDSPLICE_LTO)
   target_link_libraries(SoundSplice PUBLIC juce::juce_recommended_lto_flags)
 endif()
+soundsplice_release_symbols(SoundSplice) # a .pdb, for crash reports' minidumps
 
 # ONNX Runtime beside the app, for stem separation - see cmake/onnxruntime.cmake.
 soundsplice_bundle_onnxruntime(SoundSplice NOTICES)

@@ -27,7 +27,8 @@ GitHub Release's notes, so write it for the people downloading it, with links in
   system's own encoder.
 - **Crash reports**: if SoundSplice crashes, a report of what happened and where is saved beside its
   settings, with a minidump for a debugger on Windows. The next launch says so and offers to show it or
-  report the problem, and Help > Crash Reports finds them later. Nothing is sent anywhere.
+  report the problem, and Help > Crash Reports finds them later. Nothing is sent anywhere. Each release's
+  Windows debug symbols are kept with its build, so its reports and minidumps can be read.
 - **A Help menu**: Release Notes, Report a Problem, Crash Reports, Check for Updates and About SoundSplice. Check for
   Updates asks GitHub whether there's a newer release only when you choose it; nothing is checked on its
   own. On Linux it opens the latest release's page instead.

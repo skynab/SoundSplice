@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <csignal>
 #include <cstdlib>
 #include <exception>
 
@@ -17,8 +18,6 @@
  #ifdef _MSC_VER
   #pragma comment(lib, "dbghelp.lib")
  #endif
-#else
- #include <csignal>
 #endif
 
 namespace soundsplice::app::crashreports
@@ -87,6 +86,80 @@ namespace
                           pointers != nullptr ? &exception : nullptr, nullptr, nullptr);
         CloseHandle(file);
     }
+
+   #if defined(_M_X64) || defined(_M_ARM64)
+    /** One frame of a backtrace: "module: function + offset" where the
+        module's symbols were found, "module + offset" from the module's start
+        where they weren't - a shipped build has no .pdb beside it, and the
+        offset is what the build's .pdb is asked about later. */
+    juce::String describeFrame(HANDLE process, DWORD64 pc, bool isReturnAddress)
+    {
+        // A return address is the instruction after the call. The call itself
+        // is in the calling function even when it was that function's last.
+        const auto lookup = isReturnAddress ? pc - 1 : pc;
+
+        IMAGEHLP_MODULEW64 module {};
+        module.SizeOfStruct = sizeof(module);
+        if (! SymGetModuleInfoW64(process, lookup, &module))
+            return "0x" + juce::String::toHexString((juce::int64) pc);
+        const juce::String moduleName(module.ModuleName);
+
+        alignas(SYMBOL_INFOW) unsigned char storage[sizeof(SYMBOL_INFOW) + 256 * sizeof(wchar_t)] {};
+        auto* symbol = reinterpret_cast<SYMBOL_INFOW*>(storage);
+        symbol->SizeOfStruct = sizeof(SYMBOL_INFOW);
+        symbol->MaxNameLen   = 255;
+        DWORD64 displacement = 0;
+        if (SymFromAddrW(process, lookup, &displacement, symbol))
+            return moduleName + ": " + juce::String(symbol->Name) + " + 0x"
+                 + juce::String::toHexString((juce::int64) (pc - symbol->Address));
+
+        return moduleName + " + 0x" + juce::String::toHexString((juce::int64) (pc - module.BaseOfImage));
+    }
+
+    /** Where the crash was: the stack walked from @p at, the thread's state
+        at the crash, so nothing of the handler's own is in it. Symbols are
+        looked for beside the program only, where a developer's build keeps
+        its .pdb - never on a symbol server, from inside a crash. */
+    juce::String backtraceFrom(const CONTEXT& at)
+    {
+        const auto process = GetCurrentProcess();
+        const auto folder  = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getFullPathName();
+        SymSetOptions(SymGetOptions() | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS);
+        if (! SymInitializeW(process, folder.toWideCharPointer(), TRUE))
+            SymSetSearchPathW(process, folder.toWideCharPointer()); // already initialised, by JUCE say
+
+        CONTEXT context = at; // StackWalk64 moves it frame by frame
+        STACKFRAME64 frame {};
+       #if defined(_M_X64)
+        constexpr DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+        frame.AddrPC.Offset    = context.Rip;
+        frame.AddrStack.Offset = context.Rsp;
+        frame.AddrFrame.Offset = context.Rbp;
+       #else
+        constexpr DWORD machine = IMAGE_FILE_MACHINE_ARM64;
+        frame.AddrPC.Offset    = context.Pc;
+        frame.AddrStack.Offset = context.Sp;
+        frame.AddrFrame.Offset = context.Fp;
+       #endif
+        frame.AddrPC.Mode = frame.AddrStack.Mode = frame.AddrFrame.Mode = AddrModeFlat;
+
+        juce::String result;
+        for (int i = 0; i < 100; ++i)
+        {
+            if (! StackWalk64(machine, process, GetCurrentThread(), &frame, &context, nullptr,
+                              SymFunctionTableAccess64, SymGetModuleBase64, nullptr)
+                || frame.AddrPC.Offset == 0)
+                break;
+            result << i << ": " << describeFrame(process, frame.AddrPC.Offset, i > 0) << "\n";
+        }
+        return result;
+    }
+   #else
+    juce::String backtraceFrom(const CONTEXT&)
+    {
+        return fromTheCrash(juce::SystemStats::getStackBacktrace());
+    }
+   #endif
    #else
     juce::String describe(int signal)
     {
@@ -105,8 +178,10 @@ namespace
     }
    #endif
 
-    /** Writes the report, once: a crash in the writing is let go. */
-    void write(const juce::String& what, [[maybe_unused]] void* platformInfo)
+    /** Writes the report, once: a crash in the writing is let go. On Windows,
+        @p pointers are the crash's, for the minidump, and @p context the
+        thread's state to walk the stack from. */
+    void write(const juce::String& what, [[maybe_unused]] void* pointers, [[maybe_unused]] const void* context)
     {
         if (writing.exchange(true))
             return;
@@ -118,26 +193,29 @@ namespace
         const auto when = juce::Time::getCurrentTime();
         const auto file = settings.folder.getChildFile(reportName(when)).getNonexistentSibling();
        #if JUCE_WINDOWS
-        writeMinidump(file.withFileExtension("dmp"), static_cast<EXCEPTION_POINTERS*>(platformInfo));
+        writeMinidump(file.withFileExtension("dmp"), static_cast<EXCEPTION_POINTERS*>(pointers));
+        const auto backtrace = context != nullptr ? backtraceFrom(*static_cast<const CONTEXT*>(context))
+                                                  : fromTheCrash(juce::SystemStats::getStackBacktrace());
+       #else
+        const auto backtrace = fromTheCrash(juce::SystemStats::getStackBacktrace());
        #endif
-        file.replaceWithText(reportText(settings.version, what, fromTheCrash(juce::SystemStats::getStackBacktrace()), when,
-                                        settings.issuesUrl));
+        file.replaceWithText(reportText(settings.version, what, backtrace, when, settings.issuesUrl));
     }
 
     void onCrash(void* platformInfo)
     {
        #if JUCE_WINDOWS
-        write(describe(static_cast<EXCEPTION_POINTERS*>(platformInfo)), platformInfo);
+        const auto* pointers = static_cast<EXCEPTION_POINTERS*>(platformInfo);
+        write(describe(pointers), platformInfo, pointers != nullptr ? pointers->ContextRecord : nullptr);
        #else
-        write(describe((int) (juce::pointer_sized_int) platformInfo), nullptr);
+        write(describe((int) (juce::pointer_sized_int) platformInfo), nullptr, nullptr);
        #endif
     }
 
-    /** An exception nothing caught, or a noexcept one thrown through: said,
-        and the process ended without the system's own crash dialog. */
-    [[noreturn]] void onTerminate()
+    /** The exception being thrown when the program was ended, if there was
+        one; @p otherwise if not. */
+    juce::String uncaught(const juce::String& otherwise)
     {
-        juce::String what = "std::terminate";
         if (const auto exception = std::current_exception())
         {
             try
@@ -146,16 +224,43 @@ namespace
             }
             catch (const std::exception& e)
             {
-                what = "an uncaught exception: " + juce::String(e.what());
+                return "an uncaught exception: " + juce::String(e.what());
             }
             catch (...)
             {
-                what = "an uncaught exception";
+                return "an uncaught exception";
             }
         }
-        write(what, nullptr);
+        return otherwise;
+    }
+
+    /** An exception nothing caught, or a noexcept one thrown through: said,
+        and the process ended without the system's own crash dialog. */
+    [[noreturn]] void onTerminate()
+    {
+       #if JUCE_WINDOWS
+        CONTEXT context {};
+        RtlCaptureContext(&context); // the stack from here: this frame, then whatever called terminate
+        write(uncaught("std::terminate"), nullptr, &context);
+       #else
+        write(uncaught("std::terminate"), nullptr, nullptr);
+       #endif
         std::_Exit(3);
     }
+
+   #if JUCE_WINDOWS
+    /** abort(), on Windows, where it would end the process without reaching
+        the crash handler. That includes std::terminate on any thread but the
+        one install() was called on: MSVC keeps a terminate handler per
+        thread, and the default one aborts. */
+    void onAbort(int)
+    {
+        CONTEXT context {};
+        RtlCaptureContext(&context);
+        write(uncaught("an abort (std::terminate, or abort())"), nullptr, &context);
+        std::_Exit(3);
+    }
+   #endif
 } // namespace
 
 void install(const juce::File& folder, const juce::String& version, const juce::String& issuesUrl)
@@ -164,6 +269,9 @@ void install(const juce::File& folder, const juce::String& version, const juce::
     prune(folder, kKept);
     juce::SystemStats::setApplicationCrashHandler(onCrash);
     std::set_terminate(onTerminate);
+   #if JUCE_WINDOWS
+    std::signal(SIGABRT, onAbort); // the whole process's, unlike the terminate handler
+   #endif
 }
 
 juce::String reportText(const juce::String& version, const juce::String& what, const juce::String& backtrace,

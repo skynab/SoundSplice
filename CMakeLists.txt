@@ -47,6 +47,29 @@ option(SOUNDSPLICE_BUILD_TOOLS "Build command-line tools (needs JUCE)"          
 # one-file change; CI turns it off for everything but release tags.
 option(SOUNDSPLICE_LTO "Link-time optimisation for the app's Release build" ON)
 
+# Debug symbols for the programs an MSVC Release build ships: a .pdb beside
+# each, so the minidump a crash leaves (src/app/CrashReports.cpp) can be read
+# against the build that made it. CI keeps them for release tags only, as
+# debug information makes every object file several times larger.
+option(SOUNDSPLICE_RELEASE_SYMBOLS "Write a .pdb beside the app and the CLI in an MSVC Release build" ON)
+
+#   soundsplice_release_symbols(<target>)
+#
+# The code in the program is the same. /Z7 keeps each file's debug information
+# in its object file, which ccache can cache (it can't with /Zi's shared .pdb),
+# and the linker gathers it into the program's .pdb; the libraries it links
+# have none of their own, so their functions are named there but have no source
+# lines. /DEBUG on its own would turn off /OPT:REF and /OPT:ICF and turn on
+# incremental linking, so those are set back. /PDBALTPATH has the program name
+# its .pdb by file name alone, not by the path of the machine that built it.
+function(soundsplice_release_symbols target)
+  if(MSVC AND SOUNDSPLICE_RELEASE_SYMBOLS)
+    target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:/Z7>)
+    target_link_options(${target} PRIVATE
+      "$<$<CONFIG:Release>:/DEBUG:FULL;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:%_PDB%>")
+  endif()
+endfunction()
+
 enable_testing()
 
 include(cmake/get_cpm.cmake)
