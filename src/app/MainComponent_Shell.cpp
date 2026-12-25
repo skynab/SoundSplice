@@ -243,7 +243,16 @@ void MainComponent::updateShell()
     const auto   project = saved ? projectFile_.getParentDirectory().getFileName() : juce::String();
     juce::String document = saved ? projectFile_.getFileName() : juce::String("Untitled");
     if (waveform && audioEditor_.file() != juce::File{})
-        document = audioEditor_.file().getFileName();
+    {
+        // The file as it was opened, not the editor's: once edited, that's
+        // a sequence of the edits in the edits folder.
+        const auto* clip = audioEditor_.showsLiveTake() ? nullptr : selectedAudioClip();
+        document = clip != nullptr
+                       ? app::media::fileFromPath(app::OpenFiles::shownPath(
+                                                      history_.current().tracks[(size_t) selectedTrackIndex_], *clip))
+                             .getFileName()
+                       : audioEditor_.file().getFileName();
+    }
     titleStrip_.setDocument(project, document, hasUnsavedChanges());
     titleStrip_.setStatus(hasUnsavedChanges() ? juce::String("Unsaved changes")
                           : saved             ? juce::String("All changes saved")

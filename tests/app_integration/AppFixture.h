@@ -46,6 +46,8 @@ struct MainComponentTestAccess
     static void closeFile(MainComponent& m, int clipId)          { m.closeOpenFile(clipId); }
     static void addToMultitrack(MainComponent& m, int clipId)    { m.addOpenFileToMultitrack(clipId); }
     static void refreshOpenFiles(MainComponent& m)               { m.updateOpenFilesPane(); }
+    /** The title strip, brought up to date as the timer does. */
+    static auto& titleStrip(MainComponent& m)                    { m.updateShell(); return m.titleStrip_; }
     static juce::File editsFolder(MainComponent& m)              { return m.editsDirectory(); }
     static void closeAll(MainComponent& m)                       { m.closeAllOpenFiles(); }
     static auto& askToCloseModified(MainComponent& m)            { return m.askToCloseModified_; }

@@ -103,6 +103,16 @@ public:
         return {};
     }
 
+    /** The path whose name stands for @p clip on @p track, wherever it's
+        named: for a file open in the Waveform editor, the file it was opened
+        from (where Save File writes), not the sequence of edits in the edits
+        folder that its clip plays once it's been edited; for any other clip,
+        or one with nowhere to save to yet, the clip's own file. */
+    static const std::string& shownPath(const model::Track& track, const model::Clip& clip)
+    {
+        return track.waveformOnly && ! track.waveformSource.empty() ? track.waveformSource : clip.audioFile;
+    }
+
 private:
     std::vector<int> ids_;
 };

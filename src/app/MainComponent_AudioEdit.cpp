@@ -182,7 +182,7 @@ void MainComponent::updateOpenFilesPane()
 
         OpenFilesPane::Entry entry;
         entry.clipId = id;
-        entry.name   = juce::File(clip.audioFile).getFileNameWithoutExtension();
+        entry.name   = app::media::fileFromPath(app::OpenFiles::shownPath(track, clip)).getFileNameWithoutExtension();
         entry.detail = juce::String(track.name.empty() ? "Track" : track.name) + "  |  " + juce::String(minutes)
                      + ":" + juce::String(seconds - minutes * 60.0, 1).paddedLeft('0', 4);
         entry.colour = track.colour != 0 ? juce::Colour(track.colour) : juce::Colour(0xff5a6a80);
@@ -475,10 +475,10 @@ void MainComponent::closeOpenFile(int clipId)
         return;
     }
 
-    const auto name = juce::File(juce::String::fromUTF8(song.tracks[(size_t) where.track].clips[(size_t) where.clip].audioFile.c_str()));
-    const auto what = juce::String(song.tracks[(size_t) where.track].name.empty()
-                                       ? name.getFileNameWithoutExtension()
-                                       : juce::String::fromUTF8(song.tracks[(size_t) where.track].name.c_str()));
+    const auto& track = song.tracks[(size_t) where.track];
+    const auto  name  = app::media::fileFromPath(app::OpenFiles::shownPath(track, track.clips[(size_t) where.clip]));
+    const auto  what  = track.name.empty() ? name.getFileNameWithoutExtension()
+                                           : juce::String::fromUTF8(track.name.c_str());
     askToCloseModified_(what, canSaveOpenFileInPlace(clipId), [this, clipId](CloseChoice choice)
     {
         if (choice == CloseChoice::cancel)
@@ -616,9 +616,10 @@ void MainComponent::closeOpenFileNow(int clipId)
     if (const auto where = app::OpenFiles::locate(history_.current(), clipId);
         where.isValid() && history_.current().tracks[(size_t) where.track].waveformOnly)
     {
-        const int  trackId = history_.current().tracks[(size_t) where.track].id;
-        const auto name    = juce::File(history_.current().tracks[(size_t) where.track].clips[(size_t) where.clip].audioFile)
-                                 .getFileName();
+        const auto& track   = history_.current().tracks[(size_t) where.track];
+        const int   trackId = track.id;
+        const auto  name    = app::media::fileFromPath(app::OpenFiles::shownPath(track, track.clips[(size_t) where.clip]))
+                                  .getFileName();
         stopFilePlayback(false);
         history_.edit("Close " + name.toStdString(), [trackId](model::Song& s) { model::removeTrack(s, trackId); });
         selectedTrackIndex_ = selectionAfterTrackRemoved(selectedTrackIndex_, where.track, trackCount());

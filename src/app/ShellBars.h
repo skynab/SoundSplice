@@ -60,6 +60,9 @@ public:
         repaint();
     }
 
+    const juce::String& document() const noexcept { return document_; }
+    bool                isDirty() const noexcept { return dirty_; }
+
     void setStatus(const juce::String& status)
     {
         if (status == status_)
