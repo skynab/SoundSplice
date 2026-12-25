@@ -4,6 +4,16 @@
 
 #include <app/CrashReports.h>
 
+#if ! JUCE_WINDOWS
+ #include <string>
+ #include <signal.h>
+ #include <spawn.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+
+extern char** environ;
+#endif
+
 using namespace soundsplice::app;
 
 // Crash reports: what one says, how they're named, kept and told of, and -
@@ -37,13 +47,44 @@ namespace
         return names;
     }
 
-    /** Runs the probe to crash @p how, writing into @p folder; its exit code. */
+    /** Runs the probe to crash @p how, writing into @p folder; its exit code,
+        or where a signal ended it, 128 and the signal's number, as a shell says. */
     juce::uint32 runProbe(const juce::File& folder, const juce::String& how)
     {
+        const auto probePath = juce::File(SOUNDSPLICE_CRASH_PROBE).getFullPathName();
+       #if JUCE_WINDOWS
         juce::ChildProcess probe;
-        REQUIRE(probe.start(juce::StringArray { juce::File(SOUNDSPLICE_CRASH_PROBE).getFullPathName(), folder.getFullPathName(), how }));
+        REQUIRE(probe.start(juce::StringArray { probePath, folder.getFullPathName(), how }));
         REQUIRE(probe.waitForProcessToFinish(30000));
         return probe.getExitCode();
+       #else
+        // Not juce::ChildProcess: it says 0 for a process a signal ended, and
+        // a crash ends the probe by one (JUCE's handler kills it once the
+        // report is written).
+        std::string program = probePath.toStdString(), where = folder.getFullPathName().toStdString(),
+                    what = how.toStdString();
+        char* arguments[] = { program.data(), where.data(), what.data(), nullptr };
+        pid_t pid = 0;
+        REQUIRE(posix_spawn(&pid, program.c_str(), nullptr, nullptr, arguments, environ) == 0);
+
+        int status = 0;
+        const auto giveUpAt = juce::Time::getMillisecondCounter() + 30000;
+        for (;;)
+        {
+            const auto ended = waitpid(pid, &status, WNOHANG);
+            REQUIRE(ended >= 0);
+            if (ended == pid)
+                break;
+            if (juce::Time::getMillisecondCounter() > giveUpAt)
+            {
+                kill(pid, SIGKILL);
+                waitpid(pid, &status, 0);
+                FAIL("The probe didn't finish within 30 seconds");
+            }
+            juce::Thread::sleep(10);
+        }
+        return static_cast<juce::uint32>(WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status));
+       #endif
     }
 } // namespace
 
