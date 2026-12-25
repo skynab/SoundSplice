@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <exception>
 #include <stdexcept>
 #include <thread>
@@ -24,7 +25,10 @@ namespace
 {
     PROBE_NOINLINE void crashInTheProbe()
     {
-        volatile int* nowhere = nullptr;
+        // The pointer itself volatile, so it's read when this runs: known to be
+        // null, a write through it is undefined behaviour an optimiser may drop,
+        // and GCC's Release build on Linux ended the probe without a crash.
+        volatile int* volatile nowhere = nullptr;
         *nowhere = 1;
     }
 
@@ -44,7 +48,11 @@ int main(int argc, char* argv[])
 
     const juce::String how(argv[2]);
     if (how == "access")
+    {
         crashInTheProbe();
+        std::fputs("soundsplice_crash_probe: the write through a null pointer didn't crash\n", stderr);
+        return 4;
+    }
     if (how == "throw")
         throw std::runtime_error("the probe's own");
     if (how == "terminate")

@@ -90,17 +90,30 @@ TEST_CASE ("Every export format writes a file a decoder can read back", "[engine
         {
             // No decoder for this format on this platform. Rather than skip -
             // which would quietly stop testing MP3 the day CoreAudio changed -
-            // assert the file at least begins with a valid MPEG frame sync,
-            // so a truncated or empty write still fails here.
-            REQUIRE (format == ExportFormat::Mp3);
+            // assert the file at least begins as one of its kind, so a
+            // truncated or empty write still fails here: an MP3 with an MPEG
+            // frame sync, an M4A (Linux, where nothing reads AAC) with its
+            // ftyp box and, after the audio, the moov saying what it is.
+            REQUIRE ((format == ExportFormat::Mp3 || format == ExportFormat::M4a));
 
             juce::MemoryBlock raw;
             REQUIRE (file.loadFileAsData (raw));
-            REQUIRE (raw.getSize() > 4);
+            REQUIRE (raw.getSize() > 12);
 
             const auto* bytes = static_cast<const juce::uint8*> (raw.getData());
-            REQUIRE (bytes[0] == 0xFF);
-            REQUIRE ((bytes[1] & 0xE0) == 0xE0);
+            if (format == ExportFormat::Mp3)
+            {
+                REQUIRE (bytes[0] == 0xFF);
+                REQUIRE ((bytes[1] & 0xE0) == 0xE0);
+            }
+            else
+            {
+                const juce::String start (reinterpret_cast<const char*> (bytes) + 4, 8);
+                REQUIRE (start == "ftypM4A ");
+                const char moov[] = "moov";
+                const auto* end = bytes + raw.getSize();
+                REQUIRE (std::search (bytes + 12, end, moov, moov + 4) != end);
+            }
 
             file.deleteFile();
             continue;
