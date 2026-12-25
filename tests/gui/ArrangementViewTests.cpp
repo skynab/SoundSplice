@@ -783,6 +783,101 @@ TEST_CASE("Ctrl-dragging an audio clip slips its audio and leaves it in place", 
     REQUIRE(offset >= 0.0);
 }
 
+namespace
+{
+    /** The x of @p beat on @p view's timeline, from the two points of the
+        mapping the view lets the tests read. */
+    float xForBeat(const ArrangementView& view, double beat)
+    {
+        const float  left      = view.gutterWidthForTesting();
+        const double atLeft    = view.beatForXForTesting(left);
+        const double perPixels = view.beatForXForTesting(left + 100.0f) - atLeft;
+        return left + (float) ((beat - atLeft) / perPixels * 100.0);
+    }
+}
+
+TEST_CASE("A dragged clip's ghost is the clip the drop will leave: its fades go with it, a trim cuts its audio",
+          "[gui][arrangement]")
+{
+    // The ghost's fades and waveform are measured from the clip's start and
+    // length, and it used to be drawn with the clip's own while its box moved:
+    // a moved clip's fade stayed behind where it had been, and a trimmed one
+    // squeezed all its audio into the shorter box.
+    JuceFixture fixture;
+    auto view = std::make_unique<ArrangementView>();
+    view->setVisible(true);
+    view->setSize(900, 500);
+
+    model::Song song; // 120 bpm: a beat is half a second
+    const int   id = model::addTrack(song, model::TrackType::Audio, "Track 1").id;
+    model::Clip clip;
+    clip.audioFile        = "not-scanned.wav";
+    clip.lengthBeats      = 8.0;
+    clip.fades.inSeconds  = 0.5;
+    clip.fades.outSeconds = 1.0;
+    model::addClip(song, id, clip);
+    view->setSong(song);
+    view->setZoom(1.0f);
+
+    const float laneY  = view->rulerHeightForTesting() + view->laneHeightForTesting() * 0.5f; // below the fade handles
+    const auto  source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto  now    = juce::Time::getCurrentTime();
+    const auto  drag   = [&](float fromX, float toX)
+    {
+        const juce::Point<float> grab { fromX, laneY };
+        const auto eventAt = [&](juce::Point<float> at)
+        {
+            return juce::MouseEvent(source, at, juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, view.get(), view.get(),
+                                    now, grab, now, 1, false);
+        };
+        sendMouseDown(*view, eventAt(grab));
+        sendMouseDrag(*view, eventAt({ toX, laneY }));
+        return eventAt({ toX, laneY });
+    };
+
+    REQUIRE_FALSE(view->draggedClipForTesting().has_value());
+
+    SECTION("Moved along its lane, it's drawn where it would land, fades and all")
+    {
+        const auto release = drag(xForBeat(*view, 2.0), xForBeat(*view, 6.0));
+
+        const auto ghost = view->draggedClipForTesting();
+        REQUIRE(ghost.has_value());
+        CHECK(std::abs(ghost->startBeats - 4.0) < 1.0e-6);
+        CHECK(std::abs(ghost->lengthBeats - 8.0) < 1.0e-6);
+        CHECK(ghost->fades.inSeconds == 0.5);
+        CHECK(ghost->fades.outSeconds == 1.0);
+        CHECK(ghost->sourceOffsetSeconds == 0.0);
+        sendMouseUp(*view, release);
+    }
+
+    SECTION("Its right edge trimmed in, its audio is cut where the edge is, not squeezed")
+    {
+        const auto release = drag(xForBeat(*view, 8.0) - 2.0f, xForBeat(*view, 5.0));
+
+        const auto ghost = view->draggedClipForTesting();
+        REQUIRE(ghost.has_value());
+        CHECK(std::abs(ghost->startBeats - 0.0) < 1.0e-6);
+        CHECK(std::abs(ghost->lengthBeats - 5.0) < 1.0e-6); // 2.5 seconds of its file, from where it started
+        CHECK(ghost->sourceOffsetSeconds == 0.0);
+        sendMouseUp(*view, release);
+    }
+
+    SECTION("Its left edge trimmed in, it starts later in its file, as before")
+    {
+        const auto release = drag(xForBeat(*view, 0.0) + 2.0f, xForBeat(*view, 2.0));
+
+        const auto ghost = view->draggedClipForTesting();
+        REQUIRE(ghost.has_value());
+        CHECK(std::abs(ghost->startBeats - 2.0) < 1.0e-6);
+        CHECK(std::abs(ghost->lengthBeats - 6.0) < 1.0e-6);
+        CHECK(std::abs(ghost->sourceOffsetSeconds - 1.0) < 1.0e-6);
+        sendMouseUp(*view, release);
+    }
+
+    CHECK_FALSE(view->draggedClipForTesting().has_value());
+}
+
 TEST_CASE("Take lanes: a click on a row chooses that take, a drag along one swipes it", "[gui][arrangement]")
 {
     JuceFixture fixture;

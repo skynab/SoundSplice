@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <optional>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -645,18 +646,13 @@ public:
                 clipInk_ = ghostColour;
                 paintClipBody(g, r, ghostColour, false, true, 0.15f);
 
-                if (dragClipIndex_ >= 0 && dragClipIndex_ < (int) song_.tracks[(size_t) dragTrackIndex_].clips.size())
+                // Drawn as it will be once dropped, as the clips above are.
+                if (const auto ghostClip = draggedClipPreview())
                 {
-                    // Drawn as it will be once dropped: a left-edge trim moves
-                    // where in the file the waveform starts, not just the box.
-                    auto ghostClip = song_.tracks[(size_t) dragTrackIndex_].clips[(size_t) dragClipIndex_];
-                    if (trimmingStart_)
-                        ghostClip = trimClipStart(ghostClip, dragPreviewStart_, clock_, kMinClipBeats);
-                    if (fadeDrag_ != 0)
-                        ghostClip.fades = dragPreviewFades_;
-                    if (slipping_)
-                        ghostClip.sourceOffsetSeconds = dragPreviewOffset_;
-                    paintClipContents(g, ghostClip, r);
+                    paintClipName(g, *ghostClip, r, ghostColour);
+                    paintClipContents(g, *ghostClip, r);
+                    if (showEnvelopes_)
+                        paintEnvelope(g, ghostClip->envelope, *ghostClip, r);
                 }
 
                 if (r.getWidth() > 3.0f * kResizeEdgePixels)
@@ -759,6 +755,11 @@ public:
         index, or -1 for a new track. For the tests, which check the preview
         and the drop agree. */
     int dropTrackForTesting() const noexcept { return dropTrack_; }
+
+    /** The clip being dragged as its ghost draws it, mid-drag; nothing
+        otherwise. For the tests, which check the ghost is the clip the drop
+        will leave. */
+    std::optional<model::Clip> draggedClipForTesting() const { return draggedClipPreview(); }
 
     /** Test access to the mute geometry. The GUI tests assert that the
         painting and the hit-testing agree, which is only checkable from
@@ -2542,6 +2543,37 @@ private:
     double dragOriginalLength_ = 0.0; // the clip's lengthBeats at grab
     double dragPreviewLength_  = 0.0; // live preview while resizing
     int    dragPreviewTrackIndex_ = -1; // which lane a move-drag is currently over (resize never changes this)
+
+    /** The clip being dragged as the drop will leave it, which is how its
+        ghost is drawn: moved, trimmed at either end, its fades or its audio
+        slipped as the drag has them so far. Its waveform, fades and curve are
+        all measured from its own start and length, so a ghost keeping the
+        clip's would draw its fades where it was, and squeeze all its audio
+        into a box an end was trimmed off. A left-edge trim moves where in the
+        file it starts, by the function the edit uses. Nothing while no clip
+        is being dragged. */
+    std::optional<model::Clip> draggedClipPreview() const
+    {
+        if (! dragging_ || dragTrackIndex_ < 0 || dragTrackIndex_ >= (int) song_.tracks.size()
+            || dragClipIndex_ < 0 || dragClipIndex_ >= (int) song_.tracks[(size_t) dragTrackIndex_].clips.size())
+            return std::nullopt;
+
+        auto clip = song_.tracks[(size_t) dragTrackIndex_].clips[(size_t) dragClipIndex_];
+        if (trimmingStart_)
+        {
+            clip = trimClipStart(clip, dragPreviewStart_, clock_, kMinClipBeats);
+        }
+        else
+        {
+            clip.startBeats  = dragPreviewStart_;
+            clip.lengthBeats = dragPreviewLength_;
+        }
+        if (fadeDrag_ != 0)
+            clip.fades = dragPreviewFades_;
+        if (slipping_)
+            clip.sourceOffsetSeconds = dragPreviewOffset_;
+        return clip;
+    }
 
     int selectedTrackForEdit_ = -1;
     int selectedClipForEdit_  = -1;
