@@ -51,6 +51,7 @@ set(SOUNDSPLICE_APP_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Tracks.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Transport.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_WaveformFiles.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/ThirdPartyNotices.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/KemarHrtf.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/ClapFormat.cpp
@@ -137,6 +138,8 @@ soundsplice_release_symbols(SoundSplice) # a .pdb, for crash reports' minidumps
 soundsplice_bundle_onnxruntime(SoundSplice NOTICES)
 soundsplice_use_aac_encoder(SoundSplice NOTICES)
 target_link_libraries(SoundSplice PRIVATE clap::headers) # CLAP hosting: engine/ClapFormat.h
+# The third-party notices, for Help > Third-Party Licences - see cmake/notices.cmake.
+target_link_libraries(SoundSplice PRIVATE soundsplice_notices)
 
 # See cmake/pch.cmake.
 soundsplice_precompile(SoundSplice

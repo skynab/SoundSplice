@@ -1,6 +1,7 @@
 #include "MainComponentInternal.h"
 
 #include "CommandTable.h"
+#include "LicencesDialog.h"
 #include "model/Templates.h"
 #include "model/Markers.h"
 
@@ -487,6 +488,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::releaseNotes:     juce::URL(homepageUrl() + "/releases").launchInDefaultBrowser(); break;
         case commands::reportProblem:    juce::URL(homepageUrl() + "/issues/new").launchInDefaultBrowser(); break;
         case commands::crashReports:     showCrashReports(); break;
+        case commands::thirdPartyLicences: showLicences(); break;
         case commands::recordMacro:      toggleMacroRecording(); break;
         case commands::manageMacros:     showMacros(); break;
         case commands::runMacroOnFiles:  chooseMacroForFiles(); break;
@@ -1261,6 +1263,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         add(commands::crashReports);
         menu.addSeparator();
         add(commands::checkForUpdates);
+        add(commands::thirdPartyLicences);
         add(commands::aboutApp);
     }
 
@@ -1366,19 +1369,58 @@ std::vector<palette::Entry> MainComponent::paletteEntries()
     return entries;
 }
 
-/** About SoundSplice: the version, and what it's built with. */
+/** About SoundSplice: the version, what it's built with and under what
+    licences, with the way to Third-Party Licences. */
 void MainComponent::showAbout()
 {
     if (headless_)
         return;
-    juce::AlertWindow::showMessageBoxAsync(
-        juce::MessageBoxIconType::InfoIcon, "About SoundSplice",
-        juce::String("SoundSplice ") + JUCE_APPLICATION_VERSION_STRING + "\n"
-            + "An audio editor, free under the MIT licence.\n\n"
-            + "Built with " + juce::SystemStats::getJUCEVersion()
-            + " and other open-source libraries and data, credited in the README; their licences come with the app.\n\n"
-            + homepageUrl(),
-        "OK", this);
+    auto options = juce::MessageBoxOptions()
+                       .withIconType(juce::MessageBoxIconType::InfoIcon)
+                       .withTitle("About SoundSplice")
+                       .withMessage(juce::String("SoundSplice ") + JUCE_APPLICATION_VERSION_STRING + "\n"
+                                    + "An audio editor. Its own code is free under the MIT licence; as distributed, it's "
+                                      "under the AGPLv3, which JUCE comes under.\n\n"
+                                    + "Built with " + juce::SystemStats::getJUCEVersion()
+                                    + " and other open-source libraries and data: Third-Party Licences lists them all, "
+                                      "with their licences.\n\n"
+                                    + homepageUrl())
+                       .withButton("Third-Party Licences...")
+                       .withButton("OK")
+                       .withAssociatedComponent(this);
+
+    juce::AlertWindow::showAsync(options, [safe = juce::Component::SafePointer<MainComponent>(this)](int result)
+    {
+        if (result == 1 && safe != nullptr)
+            safe->showLicences();
+    });
+}
+
+/** Help > Third-Party Licences: what SoundSplice is built with, the licence
+    each comes under, and the licences in full - this build's own notices
+    (cmake/notices.cmake). */
+void MainComponent::showLicences()
+{
+    if (headless_)
+        return;
+    if (licencesDialog_ != nullptr)
+    {
+        if (auto* window = licencesDialog_->findParentComponentOfClass<juce::DialogWindow>())
+            window->toFront(true);
+        return;
+    }
+
+    auto dialog     = std::make_unique<LicencesDialog>(notices::thisBuild());
+    licencesDialog_ = dialog.get();
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(dialog.release());
+    options.dialogTitle                  = "Third-Party Licences";
+    options.dialogBackgroundColour       = getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId);
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar            = true;
+    options.resizable                    = true;
+    options.launchAsync();
 }
 
 /** The first launch after a crash: says a report was saved, and offers to

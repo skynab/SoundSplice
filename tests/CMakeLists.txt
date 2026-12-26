@@ -218,6 +218,8 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/FormDialogTests.cpp
     gui/RenderChecksTests.cpp
     gui/MediaFoundationTests.cpp
+    gui/LicencesTests.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/ThirdPartyNotices.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/KemarHrtf.cpp
@@ -267,7 +269,7 @@ if (SOUNDSPLICE_BUILD_APP)
   soundsplice_bundle_onnxruntime(soundsplice_gui_tests)
   # Everywhere, so Windows checks what it writes with the system's decoder.
   soundsplice_use_aac_encoder(soundsplice_gui_tests ALWAYS)
-  target_link_libraries(soundsplice_gui_tests PRIVATE clap::headers)
+  target_link_libraries(soundsplice_gui_tests PRIVATE clap::headers soundsplice_notices)
 
   # A CLAP of the tests' own to host (gui/ClapHostingTests.cpp): two plugins
   # in one file, built beside the tests and named to them.
@@ -360,6 +362,6 @@ if (SOUNDSPLICE_BUILD_APP)
     <catch2/catch_test_macros.hpp>)
   soundsplice_bundle_onnxruntime(soundsplice_app_tests)
   soundsplice_use_aac_encoder(soundsplice_app_tests)
-  target_link_libraries(soundsplice_app_tests PRIVATE clap::headers)
+  target_link_libraries(soundsplice_app_tests PRIVATE clap::headers soundsplice_notices)
   catch_discover_tests(soundsplice_app_tests)
 endif()

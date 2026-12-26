@@ -41,6 +41,9 @@ GitHub Release's notes, so write it for the people downloading it, with links in
   to the selection, or to take it out again. Dragging any of them moves them all, along the
   timeline and across tracks; Delete Clip and the nudge keys work on all of them, each as one undo
   step ([#4](https://github.com/skynab/SoundSplice/issues/4)).
+- **Third-Party Licences** (Help menu, and a button in About SoundSplice): every library and data set
+  SoundSplice is built with, its version, its licence and what SoundSplice uses it for, with the licence
+  in full.
 
 ### Changed
 
@@ -54,6 +57,10 @@ GitHub Release's notes, so write it for the people downloading it, with links in
 - **A clip being dragged is drawn where it will land.** Moved, its fades now go with it instead of
   staying where it was; trimmed at its right edge, its audio is cut where the edge is instead of
   squeezed into the shorter clip ([#4](https://github.com/skynab/SoundSplice/issues/4)).
+- **The downloads carry the licences of what SoundSplice is built with**, as `THIRD-PARTY-NOTICES.txt`
+  beside the program. Until now only SoundSplice's own and ONNX Runtime's came with it. About SoundSplice
+  and the README now say which licence the program comes under: its own code is MIT, and the program as
+  distributed is under the AGPLv3, which it uses JUCE under.
 
 ### Security
 

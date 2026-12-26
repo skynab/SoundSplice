@@ -15,8 +15,9 @@
 #
 # Everything the app needs is linked statically - JUCE, LAME, the codecs, Lua,
 # RNNoise, whisper.cpp - so the install is the two executables, the project
-# icon, ONNX Runtime's DLL (opened at run time, for stem separation), and the
-# MSVC runtime from InstallRequiredSystemLibraries below.
+# icon, ONNX Runtime's DLL (opened at run time, for stem separation), the
+# MSVC runtime from InstallRequiredSystemLibraries below, and the licences:
+# SoundSplice's, the third-party notices, and ONNX Runtime's own.
 
 if(NOT WIN32)
     return()
@@ -46,6 +47,13 @@ if(SOUNDSPLICE_ONNXRUNTIME_FILE)
             COMPONENT runtime)
     endforeach()
 endif()
+
+# The third-party notices (cmake/notices.cmake): every component the programs
+# are built with and its licence in full, as Help > Third-Party Licences shows
+# them.
+install(FILES "${SOUNDSPLICE_NOTICES_FILE}"
+    DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/doc/SoundSplice"
+    COMPONENT runtime)
 
 # What a .splice file looks like in Explorer. A separate file rather than a
 # second icon compiled into SoundSplice.exe, because JUCE writes the app's

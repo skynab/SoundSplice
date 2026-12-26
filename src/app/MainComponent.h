@@ -774,6 +774,7 @@ private:
     // Help: what this build is, and whether there's a newer release - asked
     // only when the user chooses Check for Updates, never on its own.
     void                   showAbout();
+    void                   showLicences();
     void                   offerCrashReport();
     void                   showCrashReports();
     void                   checkForUpdates();
@@ -818,6 +819,7 @@ private:
     // The plugin manager while it's open, to refresh after a scan.
     juce::Component::SafePointer<class PluginManagerDialog> pluginManager_;
     juce::Component::SafePointer<KeyboardShortcutsDialog>   shortcutsDialog_;
+    juce::Component::SafePointer<class LicencesDialog>      licencesDialog_;
     juce::Component::SafePointer<MacrosDialog>              macrosDialog_;
     juce::Component::SafePointer<PreferencesDialog>         preferencesDialog_;
 

@@ -9,10 +9,11 @@ using namespace soundsplice;
 using T = MainComponentTestAccess;
 
 // The Help menu: the release notes, reporting a problem, the crash reports,
-// checking for an update and About, as commands like any other. A headless app - these tests,
-// a render from the command line - never goes to the network or the browser.
+// checking for an update, the third-party licences and About, as commands like
+// any other. A headless app - these tests, a render from the command line -
+// never goes to the network or the browser.
 
-TEST_CASE("The Help menu comes last, with its five commands", "[app][help]")
+TEST_CASE("The Help menu comes last, with its six commands", "[app][help]")
 {
     AppFixture app;
 
@@ -26,7 +27,7 @@ TEST_CASE("The Help menu comes last, with its five commands", "[app][help]")
             ids.push_back(item.getItem().itemID);
 
     CHECK(ids == std::vector<int> { commands::releaseNotes, commands::reportProblem, commands::crashReports,
-                                    commands::checkForUpdates, commands::aboutApp });
+                                    commands::checkForUpdates, commands::thirdPartyLicences, commands::aboutApp });
     for (const int id : ids)
     {
         INFO(commands::find(id)->name);
@@ -43,7 +44,8 @@ TEST_CASE("Checking for updates in a headless app asks nothing", "[app][help]")
     CHECK_FALSE(T::checkingForUpdates(*app));
     CHECK(T::active(*app, commands::checkForUpdates));
 
-    // And About, in a window, isn't shown either.
+    // And About and Third-Party Licences, in windows, aren't shown either.
     REQUIRE(T::run(*app, commands::aboutApp));
+    REQUIRE(T::run(*app, commands::thirdPartyLicences));
     CHECK(juce::TopLevelWindow::getNumTopLevelWindows() == 0);
 }

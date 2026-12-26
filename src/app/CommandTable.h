@@ -247,6 +247,7 @@ enum Id : int
     releaseNotes,
     reportProblem,
     crashReports,
+    thirdPartyLicences,
 };
 
 /** One command's fixed description. */
@@ -462,6 +463,7 @@ inline const std::vector<Definition>& all()
         { releaseNotes,     "Release Notes",        "Help", "Open the page of SoundSplice's releases, with what changed in each.", {} },
         { reportProblem,    "Report a Problem...",  "Help", "Open a new issue on SoundSplice's GitHub page, to report a bug or ask for something.", {} },
         { crashReports,     "Crash Reports...",     "Help", "Show the reports SoundSplice saved when it crashed, to attach to an issue. They stay on this computer; none is ever sent.", {} },
+        { thirdPartyLicences, "Third-Party Licences...", "Help", "Every library and data set SoundSplice is built with, the licence each comes under, and the licences in full.", {} },
     };
 
     return table;

@@ -232,7 +232,9 @@ jobs:
           app=build/src/app/SoundSplice_artefacts/Release
           cli=build/tools/cli/soundsplice_cli_artefacts/Release
           mkdir -p dist "stage/$pkg"
-          cp LICENSE README.md "stage/$pkg/"
+          # The third-party notices too: what the programs are built with, and
+          # each licence in full (cmake/notices.cmake).
+          cp LICENSE README.md build/notices/THIRD-PARTY-NOTICES.txt "stage/$pkg/"
 
           case "$RUNNER_OS" in
             Windows)

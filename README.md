@@ -86,6 +86,8 @@ every feature, and what's still to come; [`CHANGELOG.md`](CHANGELOG.md) what cha
 - **Catch2 v3** for unit tests
 - CI on macOS, Windows and Linux via GitHub Actions
 
+Their licences are under [License](#license).
+
 ## Prerequisites
 
 - A C++20 compiler: Xcode/AppleClang, MSVC 2022, or GCC/Clang on Linux
@@ -264,10 +266,17 @@ tools/      soundsplice-cli — convert, analyze, apply a macro, render a projec
 tests/      Unit tests (rt, engine, model, app), GUI tests and whole-app tests
 docs/       ROADMAP.md — the feature roadmap; PLAN.md — the original Looper-Audio build plan;
             images/ — the screenshots in this README
-cmake/      CPM bootstrap, the LAME, codec, Lua, RNNoise and whisper.cpp builds, and
-            ONNX Runtime's prebuilt library
+cmake/      CPM bootstrap, the LAME, codec, Lua, RNNoise and whisper.cpp builds,
+            ONNX Runtime's prebuilt library, and the third-party notices
+resources/  The app's branding, and licence texts no dependency carries (the AGPLv3)
 ```
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+SoundSplice's own code is MIT — see [`LICENSE`](LICENSE). It's built on JUCE 8, which it uses under the
+[GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html), so the program as distributed — a download, or a
+build of your own — is covered by the AGPLv3 as a whole.
+
+Every library and data set it's built with is listed, with its version and its licence in full, in
+**Help > Third-Party Licences** and in `THIRD-PARTY-NOTICES.txt`, which comes with each download.
+[`cmake/notices.cmake`](cmake/notices.cmake) writes it from the libraries' own licence files.
