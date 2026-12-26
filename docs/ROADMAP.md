@@ -537,7 +537,11 @@ its response → `Processor` descriptor → presets → an entry in the effect m
 
 ## 4. Licensing notes
 
-The code is MIT. Watch for: **Rubber Band** (GPL, or a commercial license), **FFmpeg** (LGPL if
+SoundSplice's own code is MIT. JUCE is used under the AGPLv3, so the program as distributed is under the
+AGPLv3 as a whole (the README's License section). Every library or data set linked in needs an entry in
+[`cmake/notices.cmake`](../cmake/notices.cmake), which Help > Third-Party Licences and each download's
+`THIRD-PARTY-NOTICES.txt` are made from, and its name in `tests/gui/LicencesTests.cpp`, which fails if
+a listed one goes missing. Watch for: **Rubber Band** (GPL, or a commercial license), **FFmpeg** (LGPL if
 dynamically linked and built without GPL parts), **LAME** (LGPL, already used), and **Élastique**
 (commercial). MIT/BSD options: Signalsmith Stretch, r8brain-free, whisper.cpp, ONNX Runtime (in use),
 libebur128, the Opus codec, Lua (in use), and RNNoise (in use). Model weights are the user's download, not

@@ -269,7 +269,7 @@ jobs:
             macOS)
               cp -R "$app/SoundSplice.app" "$cli/soundsplice-cli" "stage/$pkg/"
               # Apple Silicon refuses to run unsigned code; an ad-hoc signature
-              # is enough to launch (after right-click > Open, as it isn't
+              # is enough to launch (once the user allows it, as it isn't
               # notarized). --deep signs ONNX Runtime in Frameworks too.
               codesign --force --deep --sign - "stage/$pkg/SoundSplice.app"
               codesign --force --sign - "stage/$pkg/soundsplice-cli"

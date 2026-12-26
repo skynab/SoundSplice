@@ -7,6 +7,14 @@ GitHub Release's notes, so write it for the people downloading it, with links in
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
+Packages for Windows (x64; an installer and a `.zip`), macOS 12 or later (Apple Silicon) and Linux (x64;
+a `.tar.gz`). They aren't code-signed yet, so the first launch asks once: on Windows, SmartScreen's
+*More info* > *Run anyway*; on macOS 15 or later, open it once, then System Settings > Privacy &
+Security > *Open Anyway* (on macOS 12 to 14, right-click the app > *Open*). The
+[README](https://github.com/skynab/SoundSplice#download) has the details.
+
 ### Added
 
 - **CLAP plugins**, alongside VST3, AU and LV2: scanned crash-safely by the plugin manager, used as
@@ -32,7 +40,6 @@ GitHub Release's notes, so write it for the people downloading it, with links in
 - **A Help menu**: Release Notes, Report a Problem, Crash Reports, Check for Updates and About SoundSplice. Check for
   Updates asks GitHub whether there's a newer release only when you choose it; nothing is checked on its
   own. On Linux it opens the latest release's page instead.
-
 - **Close Gaps** (Edit menu): the empty time between clips is taken out, so each follows the one
   before it, on the selected tracks or within the time selection. Clips keep their order, and
   overlapping clips keep their overlap
@@ -76,7 +83,9 @@ mixing, recording, speech tools and export to most formats. The
 
 Packages for Windows (x64; an installer and a `.zip`), macOS (Apple Silicon) and Linux (x64; a
 `.tar.gz`). Not yet code-signed: Windows SmartScreen may warn on the installer, and the macOS app is
-ad-hoc signed, so its first launch needs right-click > Open.
+ad-hoc signed, so its first launch needs right-click > Open (on macOS 15 or later, System Settings >
+Privacy & Security > Open Anyway).
 
-[Unreleased]: https://github.com/skynab/SoundSplice/commits/dev
+[Unreleased]: https://github.com/skynab/SoundSplice/compare/v0.9.0...dev
+[0.9.0]: https://github.com/skynab/SoundSplice/releases/tag/v0.9.0
 [0.8.0]: https://github.com/skynab/SoundSplice/releases/tag/v0.8.0

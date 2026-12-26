@@ -9,6 +9,30 @@ edit and process audio on a multi-track timeline, then export the result.
 > focused audio editor: its MIDI, synth and Session view are gone. Looper-Audio's `.looper`
 > project files are not read; [`docs/PLAN.md`](docs/PLAN.md) is its original build plan, kept for reference.
 
+## Download
+
+SoundSplice is free. The [latest release](https://github.com/skynab/SoundSplice/releases/latest) has
+a package for each system, with `SHA256SUMS.txt` to check a download against:
+
+| System | Package | Needs |
+|---|---|---|
+| Windows, x64 | `SoundSplice-v<version>-windows-x64-setup.exe`, an installer; or the `.zip`, to run without installing | The `.zip` needs the [Microsoft Visual C++ 2015–2022 redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), which most machines already have; the installer carries it |
+| macOS 12 or later, Apple Silicon | `SoundSplice-v<version>-macos-arm64.dmg`: open it and drag SoundSplice to Applications | — |
+| Linux, x64 | `SoundSplice-v<version>-linux-x64.tar.gz`: unpack it and run `SoundSplice` in its folder | glibc 2.35 or later (Ubuntu 22.04 and later, or a distribution as recent), with ALSA, FreeType, Fontconfig and the X11 libraries installed |
+
+Each package also has `soundsplice-cli`, the [command line](#command-line) tool.
+
+**The first launch.** The packages aren't code-signed yet, so Windows and macOS ask once before they
+run SoundSplice:
+
+- **Windows**: if SmartScreen says it protected your PC, click *More info*, then *Run anyway*.
+- **macOS 15 or later**: open SoundSplice once and close the message that it couldn't be checked.
+  Then, in System Settings > Privacy & Security, click *Open Anyway* beside SoundSplice and confirm.
+- **macOS 12 to 14**: right-click SoundSplice in Applications, choose *Open*, then *Open* again.
+
+After that it opens as any other app does. SoundSplice is free software under the AGPLv3; see
+[License](#license).
+
 ## Features
 
 - **Two workspaces** — *Waveform* edits and plays one file at a time, as Audition does, and saves
@@ -227,10 +251,10 @@ in WinDbg). Set `-DSOUNDSPLICE_RELEASE_SYMBOLS=OFF` to build without them.
 Builds use Ninja and ccache on every platform, so a push rebuilds only what it changed. Docs-only
 changes don't trigger a build.
 
-The macOS app is ad-hoc signed, not notarized, so the first launch needs right-click > Open.
-The Windows `.zip` needs the Microsoft Visual C++ 2015–2022 redistributable, which most machines
-already have; the installer carries it. The Linux build is made on Ubuntu 22.04, so it runs on distributions with glibc
-2.35 or later, and needs ALSA, FreeType, Fontconfig and the X11 libraries installed.
+The packages aren't code-signed yet: the Windows installer is unsigned, and the macOS app is ad-hoc
+signed, not notarized, so each system asks once on the first launch. [Download](#download) says what
+to click, and what each package needs. The Linux build is made on Ubuntu 22.04, which is why it needs
+glibc 2.35 or later.
 
 ## Troubleshooting
 
