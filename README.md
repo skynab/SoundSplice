@@ -16,7 +16,7 @@ a package for each system, with `SHA256SUMS.txt` to check a download against:
 
 | System | Package | Needs |
 |---|---|---|
-| Windows, x64 | `SoundSplice-v<version>-windows-x64-setup.exe`, an installer; or the `.zip`, to run without installing | The `.zip` needs the [Microsoft Visual C++ 2015–2022 redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), which most machines already have; the installer carries it |
+| Windows, x64 | `SoundSplice-v<version>-windows-x64-setup.exe`, an installer | Administrator rights, as it installs SoundSplice for everyone on the computer |
 | macOS 12 or later, Apple Silicon | `SoundSplice-v<version>-macos-arm64.dmg`: open it and drag SoundSplice to Applications | — |
 | Linux, x64 | `SoundSplice-v<version>-linux-x64.tar.gz`: unpack it and run `SoundSplice` in its folder | glibc 2.35 or later (Ubuntu 22.04 and later, or a distribution as recent), with ALSA, FreeType, Fontconfig and the X11 libraries installed |
 
@@ -210,9 +210,8 @@ ctest --test-dir build-tests --output-on-failure
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) builds and tests a Release build on
 Windows (x64), Linux (x64) and macOS (Apple Silicon) for every push to `dev`/`main` and every pull
-request, and uploads a package per platform as a run artifact: for Windows an installer
-(`-setup.exe`) and a `.zip`, a `.tar.gz` for Linux and a `.dmg` for macOS, each with the app and
-`soundsplice-cli`.
+request, and uploads a package per platform as a run artifact: an installer (`-setup.exe`) for
+Windows, a `.tar.gz` for Linux and a `.dmg` for macOS, each with the app and `soundsplice-cli`.
 
 The Windows installer puts SoundSplice in Program Files with a Start Menu entry and a desktop
 shortcut, and makes `.splice` project files open in it. To build it locally you need the

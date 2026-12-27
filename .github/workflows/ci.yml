@@ -238,9 +238,13 @@ jobs:
 
           case "$RUNNER_OS" in
             Windows)
-              # ONNX Runtime, for stem separation, and its notices (cmake/onnxruntime.cmake).
-              cp "$app/SoundSplice.exe" "$app"/onnxruntime* "$cli/soundsplice-cli.exe" "stage/$pkg/"
-              (cd stage && 7z a -tzip "../dist/$pkg.zip" "$pkg")
+              # The .zip, to run SoundSplice without installing it, isn't built
+              # for now: the installer is the Windows download. To ship it
+              # again, uncomment the three lines below and put it back in the
+              # README's Download table.
+              # # ONNX Runtime, for stem separation, and its notices (cmake/onnxruntime.cmake).
+              # cp "$app/SoundSplice.exe" "$app"/onnxruntime* "$cli/soundsplice-cli.exe" "stage/$pkg/"
+              # (cd stage && 7z a -tzip "../dist/$pkg.zip" "$pkg")
               # The installer: the MSI, then the .exe around it that is
               # shipped (scripts/build-msi-bundle.ps1).
               cpack --config build/CPackConfig.cmake -B build

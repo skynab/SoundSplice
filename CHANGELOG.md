@@ -7,6 +7,11 @@ GitHub Release's notes, so write it for the people downloading it, with links in
 
 ## [Unreleased]
 
+### Removed
+
+- **The Windows `.zip`**, to run SoundSplice without installing it, isn't built for now. The installer
+  is the Windows download.
+
 ## [0.9.0] - 2026-12-26
 
 Packages for Windows (x64; an installer and a `.zip`), macOS 12 or later (Apple Silicon) and Linux (x64;
