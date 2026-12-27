@@ -375,6 +375,33 @@ void MainComponent::joinArrangementClips()
     showStatus("Made " + juce::String(joined) + (joined == 1 ? " join" : " joins"));
 }
 
+/** Closes the gaps between clips within the time selection when it has
+    length, or anywhere on the selected tracks when it doesn't: see
+    arrangeedit::closeGaps. */
+void MainComponent::closeArrangementGaps()
+{
+    const auto   tracks = arrangementEditTracks();
+    const double from   = timeSelection_.isEmpty() ? 0.0 : timeSelection_.startBeats;
+    const double to     = timeSelection_.isEmpty() ? std::numeric_limits<double>::max() : timeSelection_.endBeats;
+
+    auto trial = history_.current();
+    if (model::arrangeedit::closeGaps(trial, tracks, from, to) == 0)
+    {
+        showStatus(timeSelection_.isEmpty() ? "No gaps between clips on the selected tracks"
+                                            : "No gaps between clips in the time selection");
+        return;
+    }
+
+    int closed = 0;
+    history_.edit("Close gaps", [&tracks, from, to, &closed](model::Song& s)
+    {
+        closed = model::arrangeedit::closeGaps(s, tracks, from, to);
+    });
+
+    refreshAfterArrangementEdit();
+    showStatus("Closed " + juce::String(closed) + (closed == 1 ? " gap" : " gaps"));
+}
+
 void MainComponent::duplicateTimeSelection()
 {
     const auto selection = timeSelection_;

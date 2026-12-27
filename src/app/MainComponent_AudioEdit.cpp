@@ -182,7 +182,7 @@ void MainComponent::updateOpenFilesPane()
 
         OpenFilesPane::Entry entry;
         entry.clipId = id;
-        entry.name   = juce::File(clip.audioFile).getFileNameWithoutExtension();
+        entry.name   = app::media::fileFromPath(app::OpenFiles::shownPath(track, clip)).getFileNameWithoutExtension();
         entry.detail = juce::String(track.name.empty() ? "Track" : track.name) + "  |  " + juce::String(minutes)
                      + ":" + juce::String(seconds - minutes * 60.0, 1).paddedLeft('0', 4);
         entry.colour = track.colour != 0 ? juce::Colour(track.colour) : juce::Colour(0xff5a6a80);
@@ -475,10 +475,10 @@ void MainComponent::closeOpenFile(int clipId)
         return;
     }
 
-    const auto name = juce::File(juce::String::fromUTF8(song.tracks[(size_t) where.track].clips[(size_t) where.clip].audioFile.c_str()));
-    const auto what = juce::String(song.tracks[(size_t) where.track].name.empty()
-                                       ? name.getFileNameWithoutExtension()
-                                       : juce::String::fromUTF8(song.tracks[(size_t) where.track].name.c_str()));
+    const auto& track = song.tracks[(size_t) where.track];
+    const auto  name  = app::media::fileFromPath(app::OpenFiles::shownPath(track, track.clips[(size_t) where.clip]));
+    const auto  what  = track.name.empty() ? name.getFileNameWithoutExtension()
+                                           : juce::String::fromUTF8(track.name.c_str());
     askToCloseModified_(what, canSaveOpenFileInPlace(clipId), [this, clipId](CloseChoice choice)
     {
         if (choice == CloseChoice::cancel)
@@ -616,9 +616,10 @@ void MainComponent::closeOpenFileNow(int clipId)
     if (const auto where = app::OpenFiles::locate(history_.current(), clipId);
         where.isValid() && history_.current().tracks[(size_t) where.track].waveformOnly)
     {
-        const int  trackId = history_.current().tracks[(size_t) where.track].id;
-        const auto name    = juce::File(history_.current().tracks[(size_t) where.track].clips[(size_t) where.clip].audioFile)
-                                 .getFileName();
+        const auto& track   = history_.current().tracks[(size_t) where.track];
+        const int   trackId = track.id;
+        const auto  name    = app::media::fileFromPath(app::OpenFiles::shownPath(track, track.clips[(size_t) where.clip]))
+                                  .getFileName();
         stopFilePlayback(false);
         history_.edit("Close " + name.toStdString(), [trackId](model::Song& s) { model::removeTrack(s, trackId); });
         selectedTrackIndex_ = selectionAfterTrackRemoved(selectedTrackIndex_, where.track, trackCount());
@@ -868,16 +869,18 @@ bool MainComponent::openSelectedClipAudio(ClipAudio& out) const
 bool MainComponent::openClipAudio(const model::Clip& clipIn, ClipAudio& out) const
 {
     // A warped clip measures its offset and window in the stretched time it
-    // plays in: in the file they're that divided by the stretch.
-    auto       mapped  = clipIn;
-    const auto stretch = model::warpedit::factorFor(history_.current(), clipIn);
+    // plays in: in the file they're where its curve puts them.
+    auto        mapped = clipIn;
+    const auto  curve  = model::warpedit::curveFor(history_.current(), clipIn);
     const auto* clip   = &mapped;
-    if (stretch != 1.0)
+    if (curve.warped())
     {
-        const auto clock     = model::clockFor(history_.current());
-        const double seconds = clock.secondsBetween(clipIn.startBeats, clipIn.startBeats + clipIn.lengthBeats) / stretch;
-        mapped.sourceOffsetSeconds = clipIn.sourceOffsetSeconds / stretch;
-        mapped.lengthBeats         = clock.beatsAfter(clipIn.startBeats, seconds);
+        const auto   clock   = model::clockFor(history_.current());
+        const double seconds = clock.secondsBetween(clipIn.startBeats, clipIn.startBeats + clipIn.lengthBeats);
+        const double from    = curve.fileSeconds(clipIn.sourceOffsetSeconds);
+        const double to      = curve.fileSeconds(clipIn.sourceOffsetSeconds + seconds);
+        mapped.sourceOffsetSeconds = from;
+        mapped.lengthBeats         = clock.beatsAfter(clipIn.startBeats, to - from);
     }
 
     out.file      = juce::File(clip->audioFile);

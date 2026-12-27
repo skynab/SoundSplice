@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(SoundSplice
-  VERSION 0.8.0
+  VERSION 0.9.0
   DESCRIPTION "SoundSplice — a focused audio editor"
   HOMEPAGE_URL "https://github.com/skynab/SoundSplice"
   LANGUAGES C CXX)
@@ -47,6 +47,35 @@ option(SOUNDSPLICE_BUILD_TOOLS "Build command-line tools (needs JUCE)"          
 # one-file change; CI turns it off for everything but release tags.
 option(SOUNDSPLICE_LTO "Link-time optimisation for the app's Release build" ON)
 
+# Debug symbols for the programs an MSVC Release build ships: a .pdb beside
+# each, so the minidump a crash leaves (src/app/CrashReports.cpp) can be read
+# against the build that made it. CI keeps them for release tags only, as
+# debug information makes every object file several times larger.
+option(SOUNDSPLICE_RELEASE_SYMBOLS "Write a .pdb beside the app and the CLI in an MSVC Release build" ON)
+
+#   soundsplice_release_symbols(<target> [ALWAYS])
+#
+# ALWAYS gives the target its .pdb even with SOUNDSPLICE_RELEASE_SYMBOLS off,
+# for a small test program whose own symbols a test reads.
+#
+# The code in the program is the same. /Z7 keeps each file's debug information
+# in its object file, which ccache can cache (it can't with /Zi's shared .pdb),
+# and the linker gathers it into the program's .pdb; the libraries it links
+# have none of their own, so their functions are named there but have no source
+# lines. /DEBUG on its own would turn off /OPT:REF and /OPT:ICF and turn on
+# incremental linking, so those are set back. /PDBALTPATH has the program name
+# its .pdb by file name alone, not by the path of the machine that built it.
+# The name is given, not the linker's %_PDB%: the Visual Studio generator
+# doubles each %, and the program then named "%%%<name>.pdb%%%", found nowhere.
+function(soundsplice_release_symbols target)
+  cmake_parse_arguments(PARSE_ARGV 1 arg "ALWAYS" "" "")
+  if(MSVC AND (SOUNDSPLICE_RELEASE_SYMBOLS OR arg_ALWAYS))
+    target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:/Z7>)
+    target_link_options(${target} PRIVATE
+      "$<$<CONFIG:Release>:/DEBUG:FULL;/OPT:REF;/OPT:ICF;/INCREMENTAL:NO;/PDBALTPATH:$<TARGET_PDB_FILE_NAME:${target}>>")
+  endif()
+endfunction()
+
 enable_testing()
 
 include(cmake/get_cpm.cmake)
@@ -79,6 +108,12 @@ if(SOUNDSPLICE_BUILD_APP)
   # Opus and WavPack decoders, for import - see cmake/codecs.cmake.
   include(cmake/codecs.cmake)
 
+  # VisualOn's AAC encoder, for M4A export on Linux - see cmake/voaacenc.cmake.
+  include(cmake/voaacenc.cmake)
+
+  # CLAP's headers, for hosting CLAP plugins - see cmake/clap.cmake.
+  include(cmake/clap.cmake)
+
   # Lua, for scripting - see cmake/lua.cmake.
   include(cmake/lua.cmake)
 
@@ -90,6 +125,9 @@ if(SOUNDSPLICE_BUILD_APP)
 
   # ONNX Runtime, for stem separation - see cmake/onnxruntime.cmake.
   include(cmake/onnxruntime.cmake)
+
+  # The third-party notices, from all of the above - see cmake/notices.cmake.
+  include(cmake/notices.cmake)
 
   add_subdirectory(src/app)
 

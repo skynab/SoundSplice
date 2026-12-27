@@ -1099,6 +1099,17 @@ std::vector<prefs::Page> MainComponent::preferencePages()
             return std::unique_ptr<juce::Component>(std::move(selector));
         }, 380),
         commandToggle(commands::followSystemOutput),
+        prefs::choice("Headphones", { "A measured head (MIT's KEMAR)", "A modelled head (Brown and Duda's)" },
+                      [this] { return engine_.binauralHead() == engine::binaural::Head::Model ? 1 : 0; },
+                      [this](int i)
+                      {
+                          const auto head = i == 1 ? engine::binaural::Head::Model : engine::binaural::Head::Measured;
+                          settings_.setValue("binauralHead", (int) head);
+                          settings_.saveIfNeeded();
+                          engine_.setBinauralHead(head);
+                      },
+                      "What Listen on Headphones hears a surround or ambisonic mix with: the ears of a dummy head as MIT "
+                      "measured them, or a sphere with a model of an ear."),
     } });
 
     // The recording format: what Recording Format... sets, without its dialog.

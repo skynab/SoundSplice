@@ -93,8 +93,12 @@ all three.
   **join clips** ✅ (Ctrl+J; clips that carry straight on from each other, so a split can be undone
   on its own), ripple delete ✅ (Delete on a time selection), **duplicate selection** ✅
   (`src/model/ArrangementEdits.h`), **detach at silences** ✅ (Edit menu; threshold and minimum
-  length, within the time selection if any; `src/engine/SilenceDetection.h`), and **paste as new clip** ✅
-  (a time selection's Paste always lands as clips of their own)
+  length, within the time selection if any; `src/engine/SilenceDetection.h`), **paste as new clip** ✅
+  (a time selection's Paste always lands as clips of their own), **close gaps** ✅ (Edit > Close Gaps, as
+  REAPER's "remove spaces between items": each clip follows the last, on the selected tracks or within
+  the time selection; `arrangeedit::closeGaps`), and **several clips selected** ✅ (Ctrl-click, Cmd on a
+  Mac, adds or removes one; a drag on any moves them all, along and across tracks, and Delete Clip and
+  the nudge keys take them all; `arrangeedit::moveClips`; both asked for in issue #4)
 - ✅ Trim and **slip** a clip's contents inside its bounds (drag an edge to trim; Ctrl-drag, Cmd on a Mac,
   to slide the audio inside the clip without moving it; `slipClip` in `src/app/ClipWindow.h`)
 - ✅ **Envelope tool** ✅ (a volume curve drawn per clip, kept in file time so trims and splits keep
@@ -211,9 +215,20 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
   (read, touch, latch, write)
 - ✅ **Plugin delay compensation**: every track is delayed to meet the latest one (plugins and the limiter report their latency), and exports are trimmed so they start on time · ✅ latency of a clip's own effects (the clip is read ahead by it) · ✅ recorded input (Phase 4)
 - ✅ Clip-level effects (an effect chain on one clip rather than the whole track): the effects panels Track FX / Clip FX switch; played live, before the tracks chain · ✅ plugins on a clip · ✅ clip effect tails past the clip's end (eight seconds)
-- 🟡 **Hosting LV2** ✅ (JUCE's own LV2 host; its lilv is ISC-licensed) and **CLAP** ⬜ (researched: JUCE
-  8.0.14 hosts VST3, AU and LV2 only, and `clap-juce-extensions` is for *making* CLAP plugins, not hosting
-  them, so hosting CLAP means a host of our own on the MIT `clap` headers, or waiting for JUCE), plus a
+- ✅ **Hosting LV2** ✅ (JUCE's own LV2 host; its lilv is ISC-licensed) and **CLAP** ✅: JUCE 8.0.14 hosts VST3,
+  AU and LV2 only, so CLAP is a host of our own on CLAP 1.2.11's MIT headers (`cmake/clap.cmake`), a plugin
+  format JUCE's format manager takes like any other, so the scan (crash-safe), the plugin manager, effect slots,
+  automation, saved state and editors are as they are for VST3 (`engine/ClapFormat.h`). A .clap may hold several
+  plugins, each known as `<path>#<id>`; found where CLAP says and in CLAP_PATH. Each is activated for the rate
+  and block it's prepared for and plays its main ports (the others silent), a mono one in a stereo chain
+  hearing the left and playing to both; its parameters are HostedParameters, changes going to it as events
+  and its own (a meter's) coming back; its state through clap.state, its latency and tail; its GUI embedded
+  in an editor - a Win32 child window, an NSView, an X11 window by XEmbed. As a host it gives clap.log,
+  thread-check, params, state, latency, tail, audio-ports, gui, timer-support and, on Linux, posix-fd-support;
+  a request for a callback runs on the message thread, and a restart reactivates it there with the audio
+  thread kept out. Tested on a CLAP of the tests' own (`tests/clap/TestPlugins.cpp`): found, scanned, played,
+  automated, its state and latency, a track rendering through it in time, and on Windows its editor made, sized,
+  put away and made again; a Mac's and Linux's editors are built by CI but not tried here. Plus a
   **plugin manager** ✅ (File > Plugin Manager: turn plugins off, forget them, unblock them, scan) with a
   blocklist ✅ and crash-safe scanning ✅ (each plugin is probed in a copy of the app, `src/app/PluginProbe.h`;
   one that crashes, hangs or won't load is blocklisted)
@@ -228,9 +243,10 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
   edit, ramp or remove one, drag its flag to move it; the tempo control edits the tempo in force at the
   playhead; audio keeps its time and instrument parts their beats; clip edits, fades, the seconds grid,
   snapping to it (`app::secondsGrid`) and label import/export measure through the map, `model::BeatClock`) · ✅ **warp** (right-click an audio clip: Detect Clip Tempo or Set Clip Tempo, then Warp
-  to Song Tempo; the clip keeps its beats and its audio is stretched, pitch kept, by Signalsmith Stretch, again
-  whenever the tempo where it starts changes; one stretch per clip, so a clip that spans a tempo change follows
-  the first tempo throughout ⬜; `src/model/Warp.h`, `src/engine/TempoDetect.h`)
+  to Song Tempo; the clip keeps its beats and its audio is stretched, pitch kept, by Signalsmith Stretch: its file
+  is laid on the song's beats, so it follows every tempo change and ramp it spans, and it's restretched whenever
+  the tempo under it changes, or it's moved, pasted or razor-moved to another; one stretch is shared by every clip
+  with the same tempo under its file; `src/model/Warp.h`, `src/engine/WarpCurve.h`, `src/engine/TempoDetect.h`)
 
 ### Phase 6 — Audition's "finishing" workflows
 
@@ -302,11 +318,14 @@ integrated LUFS, true peak, LRA): a selection or clip measured into the Analyser
 
 - ✅ WAV/AIFF/FLAC/Ogg/MP3, mix or stems, dither · ✅ **Opus** (resampled to 48 kHz, 64-256 kbps) and
   **WavPack** (16/24/32-bit float, four compression levels), each written by its own BSD library with tags and
-  cover (`src/engine/AudioFormats.cpp`) · ✅ RF64 (JUCE's WAV writer switches to it past 4 GB) · 🟡 M4A/AAC: by the system's
-  own AAC encoder, so nothing is bundled or licensed: Media Foundation on Windows ✅, Core Audio's ExtAudioFile
-  on macOS ✅ (96-192 kbps; neither writer tags, so the tags, cover and chapters are put into the file's moov
-  afterwards, `src/engine/Mp4Tags.h`); not on Linux, which has no system encoder and no BSD-licensed one to
-  bundle · ✅ **BW64** (ITU-R BS.2088, named .wav as it says: JUCE's WAV writer, BWF, iXML
+  cover (`src/engine/AudioFormats.cpp`) · ✅ RF64 (JUCE's WAV writer switches to it past 4 GB) · ✅ M4A/AAC: by the system's
+  own AAC encoder where there is one, so nothing is bundled or licensed: Media Foundation on Windows ✅, Core
+  Audio's ExtAudioFile on macOS ✅ (96-192 kbps; neither writer tags, so the tags, cover and chapters are put
+  into the file's moov afterwards, `src/engine/Mp4Tags.h`); on Linux ✅, which has none, by VisualOn's AAC
+  encoder (vo-aacenc 0.1.3, Apache-2.0 - chosen for this on 2026-12-20, `cmake/voaacenc.cmake`, its notice and
+  licence in the package) in an MP4 of our own: ftyp, the frames in an mdat, a moov whose edit list skips the
+  encoder's 1600 samples of priming (`audioformats::writeM4aPortable`, `src/engine/Mp4Writer.h`), tagged as
+  the others are · ✅ **BW64** (ITU-R BS.2088, named .wav as it says: JUCE's WAV writer, BWF, iXML
   and INFO tags included, then its header made BW64's in place, `pcmcontainer::bw64Patches`; the container,
   without ADM metadata) and **Wave64** (16/24/32-bit float, any rate, no tags; `pcmcontainer::wave64Header`),
   each read back by the app's own readers (`src/engine/PcmContainers.h`), and saved in place from the
@@ -432,7 +451,8 @@ voice, podcast and restoration work:
     not quad; in Multitrack it goes into an ambisonic mix in place and onto speakers decoded, a cardioid at
     each (`speakers::ambisonicDecode`, first order). ✅ **Listening on headphones**: File > Listen on Headphones
     (Binaural) hears a surround or ambisonic mix, and a file of more than two channels in the Waveform editor,
-    as speakers round the listener would sound - Brown and Duda's spherical head, no measured HRTF to license:
+    as speakers round the listener would sound - through MIT's measured KEMAR head by default (below), or
+    Brown and Duda's spherical head (Preferences > Devices > Headphones):
     each ear late by the way round the head and through its shadow, a little less treble from behind,
     and their pinna for height - the sound and five echoes off the outer ear, sooner the higher it comes
     from, so its notches rise with it (about 9.9 kHz from 30 degrees below to 12.7 kHz from 30 above), the
@@ -450,8 +470,36 @@ voice, podcast and restoration work:
     playing them, all of it ITU-R BS.2094's common definitions - mono, stereo, 3.0, 5.0, 5.1, 7.1 and AmbiX's
     HOA, each speaker where the mix puts it - but quad and 7.0, which BS.2094 has no pack for: those get a
     pack of their own, of its speakers (`engine/Adm.h`). A WAV's or BW64's chna is read back too, and says more
-    than its header, as ADM files' masks are often 0. ⬜ A measured HRTF, for the height and the sense of in
-    front a model gives only roughly · ⬜ Tracks of their own channel count, as REAPER has them · ⬜ ADM objects, and reading an axml
+    than its header, as ADM files' masks are often 0. ✅ **A measured HRTF**, for the height and the sense of in
+    front a model gives only roughly: MIT's KEMAR dummy head (Gardner and Martin, 1994; its diffuse-field
+    equalised set, "provided without any usage restrictions"), all 368 of its directions as a table
+    (`engine/KemarHrtf.h`, made by `tools/hrtf/kemar_to_table.py`). Each speaker is heard through the
+    measurement nearest where it stands, both ears, resampled from 44.1 kHz through a windowed sinc to the
+    mix's rate with its level kept; ambisonics folds its decode onto the eighteen virtual speakers into one
+    pair of filters an ACN channel; the LFE is heard by both ears, as before (`BinauralRenderer`). Behind
+    comes out darker above 8 kHz, and 40 degrees up brighter between 4 and 8 kHz, as the ear makes them ·
+    ✅ **Tracks of their own channel count**, as REAPER has them: a track's
+    settings menu > Channels makes it mono, stereo or any of the mix formats rather than as wide as the mix
+    (`model::Track::channels`). Its clips come in as they would to a mix of its speakers, its effects and its
+    clips' run at its width - a plugin on a stereo track in a 5.1 mix gets the track's pair, not the mix's front
+    one - and then it reaches the mix speaker by speaker, by the same rules a clip does (`routeClip`): a mono or
+    stereo track on its speakers, pan balancing them, a wider one in place, to the nearest speaker or folded down;
+    its output, its sends and its key alike (`MixerTrack::renderMapped`). A stem of it is as wide as it is
+    (`AudioEngine::renderLayout`). Buses stay as wide as the mix, and so does a track panned around ·
+    ✅ **ADM objects**: Export Audio's "Tracks panned around: As ADM objects after the mix (BW64)" leaves each
+    track panned around that goes straight to the master out of the bed and puts its source after it, as it
+    leaves its fader (`OfflineRenderOptions::objects`), an audioObject of an Objects pack whose channels'
+    block formats say where it is every tenth of a second its angle is automated - a moment's block where it
+    starts, then each ending where it's got to, as ADM moves an object - or one block while it's still, its
+    height in an ambisonic mix, with the stream and track formats its PCM needs (`app/AdmObjects.h`,
+    `adm::axml`). Importing a BW64 with objects into the Multitrack puts its bed on a track and each object on
+    a track panned around where it is, its angle automated as it moves, each a file of its channels in the
+    edits folder, one undo step (`MainComponent::importAdmObjects`) · ✅ **Reading an axml**: a chna track
+    that isn't one of BS.2094's common definitions is followed through the axml - track format, stream
+    format, channel format, or a channel format named in the chna as BS.2076-2 allows - to a speaker by its
+    label (M+030, or its URN), where it is, or an LFE's low-pass; an ambisonic component by its order and
+    degree, AmbiX only if SN3D; or an object, with its block formats' positions, polar or cartesian, and
+    their times (`engine/AdmRead.h`, on a small XML reader of its own, `engine/AdmXml.h`)
 11. ✅ **Video track for sync**, showing a reference video for dubbing and podcast video (REAPER,
     Audition). Late and optional, since it's a big dependency: not one after all - JUCE's juce_video plays
     through the system's own decoders. File > Load Video keeps a video with the project; the Video pane
@@ -480,16 +528,20 @@ The first five pull requests, all done:
 4. ✅ Label tracks, with selection by label (Phase 1)
 5. ✅ Loudness meter plus loudness normalization, sharing one EBU R128 implementation (Phase 2)
 
-What's left as of 0.8.0 (December 2026): CLAP hosting, and a warped clip following each tempo it spans
-(Phase 5); M4A export on Linux, which waits on a BSD-licensed AAC encoder (Phase 8); and in 9.10, tracks of
-their own channel count, ADM objects and reading an axml, and a measured HRTF.
+Done since 0.8.0 (December 2026): everything that was left - a warped clip following each tempo it spans,
+tracks of their own channel count, ADM objects and reading an axml, a measured HRTF, M4A on Linux and CLAP
+hosting.
 
 Each effect in Phase 2 follows one checklist: DSP header in `src/engine/` → a Catch2 test pinning
 its response → `Processor` descriptor → presets → an entry in the effect menu. Most need no UI code.
 
 ## 4. Licensing notes
 
-The code is MIT. Watch for: **Rubber Band** (GPL, or a commercial license), **FFmpeg** (LGPL if
+SoundSplice's own code is MIT. JUCE is used under the AGPLv3, so the program as distributed is under the
+AGPLv3 as a whole (the README's License section). Every library or data set linked in needs an entry in
+[`cmake/notices.cmake`](../cmake/notices.cmake), which Help > Third-Party Licences and each download's
+`THIRD-PARTY-NOTICES.txt` are made from, and its name in `tests/gui/LicencesTests.cpp`, which fails if
+a listed one goes missing. Watch for: **Rubber Band** (GPL, or a commercial license), **FFmpeg** (LGPL if
 dynamically linked and built without GPL parts), **LAME** (LGPL, already used), and **Élastique**
 (commercial). MIT/BSD options: Signalsmith Stretch, r8brain-free, whisper.cpp, ONNX Runtime (in use),
 libebur128, the Opus codec, Lua (in use), and RNNoise (in use). Model weights are the user's download, not

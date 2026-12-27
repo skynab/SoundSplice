@@ -33,14 +33,14 @@ enum class ExportFormat
     Mp3,
     Opus,
     WavPack,
-    M4a, // Windows and macOS: the system's AAC encoder (see writeM4a)
+    M4a, // the system's AAC encoder on Windows and macOS, VisualOn's on Linux (see writeM4a)
     Wave64,
     Bw64, // JUCE's WAV, its header made BW64's (see convertToBw64)
 };
 
-/** How many formats this platform can export: M4A only where the system has
-    an AAC encoder to write it with. */
-#if JUCE_WINDOWS || JUCE_MAC
+/** How many formats this platform can export: M4A only where there's an AAC
+    encoder to write it with - the system's, or VisualOn's built in. */
+#if JUCE_WINDOWS || JUCE_MAC || SOUNDSPLICE_VOAACENC
 inline constexpr int kNumExportFormats = 10;
 #else
 inline constexpr int kNumExportFormats = 9;
@@ -52,7 +52,7 @@ inline const std::array<ExportFormat, kNumExportFormats>& allExportFormats()
     static const std::array<ExportFormat, kNumExportFormats> formats {
         ExportFormat::Wav, ExportFormat::Aiff, ExportFormat::Bw64, ExportFormat::Wave64,
         ExportFormat::Flac, ExportFormat::WavPack, ExportFormat::OggVorbis, ExportFormat::Opus, ExportFormat::Mp3,
-       #if JUCE_WINDOWS || JUCE_MAC
+       #if JUCE_WINDOWS || JUCE_MAC || SOUNDSPLICE_VOAACENC
         ExportFormat::M4a,
        #endif
     };
@@ -135,6 +135,16 @@ struct ExportOptions
         mix's, or a file's own. Empty means speakers::defaultLayout's for
         that many, which is what every Multitrack mix format is. */
     juce::AudioChannelSet channelLayout;
+
+    /** For BW64: ADM objects after the bed of channelLayout's speakers - the
+        buffer's channels past those, each object's one or two in order -
+        with where each is over time (adm::Object). Empty for the bed alone. */
+    std::vector<adm::Object> admObjects;
+
+    /** What the export asks for: a BW64 mix's tracks panned around written
+        as ADM objects after the bed rather than panned into it, which the
+        export then fills admObjects in for (app/AdmObjects.h). */
+    bool pannedAsObjects = false;
 };
 
 /** Whether @p format can hold @p channels channels as they are: the PCM
@@ -321,7 +331,7 @@ inline juce::Array<int> possibleSampleRates (ExportFormat format)
     if (format == ExportFormat::Opus)
         return { 48000 }; // what Opus always runs at
     if (format == ExportFormat::M4a)
-        return { 44100, 48000 }; // what the system's AAC encoder takes
+        return { 44100, 48000 }; // what the system's AAC encoder takes, and so VisualOn's too
 
     juce::Array<int> rates;
     if (auto codec = detail::audioFormatFor (format))
@@ -497,8 +507,17 @@ inline bool writeAudioFile (const juce::File& file,
     const int  channels   = buffer.getNumChannels();
     // Ambisonics has no WAV speakers to say: AmbiX in a WAV is its channels,
     // numbered, in ACN order.
-    const auto stated     = speakers::layoutFor (options.channelLayout, channels);
-    const auto layout     = stated.getAmbisonicOrder() > 0 ? juce::AudioChannelSet::discreteChannels (channels) : stated;
+    //
+    // With ADM objects after the bed (BW64 only), the bed is channelLayout's
+    // speakers and the file's channels are written numbered, as an ADM file's
+    // header often has them: its chna and axml say what each one is.
+    int objectChannels = 0;
+    for (const auto& object : options.admObjects)
+        objectChannels += (int) object.channels.size();
+    const bool withObjects = options.format == ExportFormat::Bw64 && objectChannels > 0 && channels > objectChannels;
+    const auto stated      = speakers::layoutFor (options.channelLayout, channels - (withObjects ? objectChannels : 0));
+    const auto layout      = withObjects || stated.getAmbisonicOrder() > 0 ? juce::AudioChannelSet::discreteChannels (channels)
+                                                                           : stated;
     const bool sayLayout  = channels > 2 && format->isChannelLayoutSupported (layout);
     const bool markNumbered = sayLayout && layout.isDiscreteLayout()
                            && (options.format == ExportFormat::Wav || options.format == ExportFormat::Bw64);
@@ -568,7 +587,8 @@ inline bool writeAudioFile (const juce::File& file,
     const bool made = ok && (options.format != ExportFormat::Bw64 || audioformats::convertToBw64 (file));
     if (made && options.format == ExportFormat::Bw64)
         audioformats::writeAdm (file, stated, options.sampleRate, resolvedBits,
-                                options.tags.title.isNotEmpty() ? options.tags.title : file.getFileNameWithoutExtension());
+                                options.tags.title.isNotEmpty() ? options.tags.title : file.getFileNameWithoutExtension(),
+                                withObjects ? options.admObjects : std::vector<adm::Object> {});
 
     // The tags the writer had no way to take: FLAC's blocks and MP3's ID3.
     const bool tagged = made && tags::finishFile (file, options.format == ExportFormat::Flac,

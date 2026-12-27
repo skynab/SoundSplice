@@ -174,6 +174,7 @@ MainComponent::MainComponent(bool headless)
     // down to, rather than resizing the region from under them.
     followSystemOutput_ = settings_.getValue("followSystemOutput", "1") != "0";
     engine_.setBinauralMonitoring(settings_.getValue("binauralMonitoring", "0") == "1");
+    engine_.setBinauralHead(engine::binaural::headFrom(settings_.getIntValue("binauralHead", 0)));
     arrangementView_.setSnapToGrid(settings_.getValue("snapClipsToGrid", "1") != "0");
     arrangementView_.setSnapToMarkers(settings_.getValue("snapToMarkers", "1") != "0");
     arrangementView_.setSnapToClipEdges(settings_.getValue("snapToClipEdges", "1") != "0");
@@ -547,9 +548,13 @@ MainComponent::MainComponent(bool headless)
             const double to      = juce::jmax(0.0, newStartBeats);
             const double delta   = to - clips[(size_t) clipIndex].startBeats;
             const auto   aligned = model::groupedit::alignedClips(s, trackIndex, clipIndex);
-            clips[(size_t) clipIndex].startBeats = to;
+            // A warped clip moved to another tempo is restretched to it.
+            model::warpedit::moveClip(s, clips[(size_t) clipIndex], to);
             for (const auto& [t, c] : aligned)
-                s.tracks[(size_t) t].clips[(size_t) c].startBeats += delta;
+            {
+                auto& other = s.tracks[(size_t) t].clips[(size_t) c];
+                model::warpedit::moveClip(s, other, other.startBeats + delta);
+            }
 
             if (crossfade)
             {
@@ -566,6 +571,11 @@ MainComponent::MainComponent(bool headless)
     arrangementView_.onClipMovedToTrack = [this](int srcTrackIndex, int clipIndex, int destTrackIndex, double newStartBeats)
     {
         moveClipToTrack(srcTrackIndex, clipIndex, destTrackIndex, newStartBeats);
+    };
+
+    arrangementView_.onClipsMoved = [this](const std::vector<int>& clipIds, double deltaBeats, int deltaTracks)
+    {
+        moveClipsTogether(clipIds, deltaBeats, deltaTracks);
     };
 
     audioEditor_.onGainChanged   = [this](float gainDb) { setSelectedClipGainDb(gainDb); };
@@ -966,6 +976,8 @@ MainComponent::MainComponent(bool headless)
     if (headless_)
         return;
 
+    crashReportToOffer_ = ! app::crashreports::unseen(app::crashReportsFolder()).isEmpty();
+
     applyTheme();
     startTimerHz(30);
 
@@ -1118,6 +1130,13 @@ void MainComponent::wireUndoableSlider(juce::Slider& slider, juce::String label,
 
 void MainComponent::timerCallback()
 {
+    // After the recovery question, if there was one, and nothing else asking.
+    if (crashReportToOffer_ && ! recoveryPending_ && juce::ModalComponentManager::getInstance()->getNumModalComponents() == 0)
+    {
+        crashReportToOffer_ = false;
+        offerCrashReport();
+    }
+
     // A background render owns the engine right now. pump() frees the objects
     // the audio thread has handed back, and doing that against a render in
     // flight is a use-after-free — so nothing here touches the engine until it

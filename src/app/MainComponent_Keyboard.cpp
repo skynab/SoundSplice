@@ -125,9 +125,17 @@ void MainComponent::selectAdjacentClip(int delta)
     announce(describeClip(selectedTrackIndex_, clip));
 }
 
-/** The selected clip a beat earlier or later, as dragging it would. */
+/** The selected clip a beat earlier or later, as dragging it would; every
+    selected clip, when there are several. */
 void MainComponent::nudgeSelectedClip(double beats)
 {
+    if (const auto selected = arrangementView_.selectedClipIds(); selected.size() > 1)
+    {
+        if (moveClipsTogether(selected, beats, 0))
+            announce("Moved " + juce::String((int) selected.size()) + " clips");
+        return;
+    }
+
     const auto& song = history_.current();
     if (selectedTrackIndex_ < 0 || selectedTrackIndex_ >= (int) song.tracks.size())
         return;

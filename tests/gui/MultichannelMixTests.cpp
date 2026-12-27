@@ -8,12 +8,15 @@
 #include "engine/AudioEngine.h"
 #include "engine/AudioExport.h"
 #include "engine/Binaural.h"
+#include "engine/KemarHrtf.h"
 #include "engine/ClipRouting.h"
 #include "engine/ExportLoudness.h"
 #include "engine/SpeakerLayout.h"
 #include "model/EffectParams.h"
 
+#include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstring>
 
 using namespace soundsplice;
@@ -1036,39 +1039,59 @@ TEST_CASE("The pinna's echoes come sooner from higher up, and move its notches u
 
 TEST_CASE("A 5.1 mix heard binaurally", "[gui][multichannel][binaural]")
 {
+    using engine::binaural::Head;
     std::vector<float> click(256, 0.0f);
     click[16] = 1.0f;
 
-    // The front left reaches the left ear first.
-    auto ears = engine::binaural::render(onChannel(fivePointOne, 0, click), fivePointOne, kRate);
-    REQUIRE(ears.getNumChannels() == 2);
-    const int toLeft = onsetIn(ears, 0), toRight = onsetIn(ears, 1);
-    CHECK(toLeft >= 0);
-    CHECK(toRight > toLeft);
+    // The model's treble is a tone; a real ear's notches put a dip in any
+    // one tone somewhere (KEMAR's near ear, 110 degrees round, is barely
+    // louder at 4 kHz), so the measured head is heard with noise.
+    const auto high  = tone(4000.0, 9600);
+    const auto noise = []
+    {
+        juce::Random       random(11);
+        std::vector<float> out(9600);
+        for (auto& v : out)
+            v = random.nextFloat() - 0.5f;
+        return out;
+    }();
 
-    // The centre, both at once and alike.
-    ears = engine::binaural::render(onChannel(fivePointOne, 2, click), fivePointOne, kRate);
-    for (int i = 0; i < ears.getNumSamples(); ++i)
-        REQUIRE(ears.getSample(0, i) == ears.getSample(1, i));
+    for (const auto head : { Head::Model, Head::Measured })
+    {
+        INFO((head == Head::Model ? "the model" : "the measured head"));
 
-    // The left surround's treble: far louder in the left ear. The LFE in
-    // both, alike.
-    const auto high = tone(4000.0, 9600);
-    ears = engine::binaural::render(onChannel(fivePointOne, 4, high), fivePointOne, kRate);
-    CHECK(juce::Decibels::gainToDecibels(rms(ears, 0) / rms(ears, 1)) > 6.0f);
-    ears = engine::binaural::render(onChannel(fivePointOne, 3, tone(60.0, 9600)), fivePointOne, kRate);
-    CHECK_THAT(rms(ears, 0), WithinAbs(rms(ears, 1), 1.0e-6));
-    CHECK(rms(ears, 0) > 0.2f);
+        // The front left reaches the left ear first.
+        auto ears = engine::binaural::render(onChannel(fivePointOne, 0, click), fivePointOne, kRate, head);
+        REQUIRE(ears.getNumChannels() == 2);
+        const int toLeft = onsetIn(ears, 0), toRight = onsetIn(ears, 1);
+        CHECK(toLeft >= 0);
+        CHECK(toRight > toLeft);
 
-    // And ambisonics: a sound from the left, louder in the left ear.
-    std::array<float, engine::speakers::kMaxMixChannels> gains {};
-    engine::speakers::ambisonicGains(1, -90.0f, 0.0f, gains);
-    juce::AudioBuffer<float> field(4, (int) high.size());
-    for (int acn = 0; acn < 4; ++acn)
-        for (int i = 0; i < field.getNumSamples(); ++i)
-            field.setSample(acn, i, gains[(size_t) acn] * high[(size_t) i]);
-    ears = engine::binaural::render(field, S::ambisonic(1), kRate);
-    CHECK(rms(ears, 0) > 2.0f * rms(ears, 1));
+        // The centre, both at once and alike.
+        ears = engine::binaural::render(onChannel(fivePointOne, 2, click), fivePointOne, kRate, head);
+        for (int i = 0; i < ears.getNumSamples(); ++i)
+            REQUIRE(ears.getSample(0, i) == ears.getSample(1, i));
+
+        // The left surround: far louder in the left ear. The LFE in both, alike.
+        const auto& heard = head == Head::Model ? high : noise;
+        ears              = engine::binaural::render(onChannel(fivePointOne, 4, heard), fivePointOne, kRate, head);
+        CAPTURE(juce::Decibels::gainToDecibels(rms(ears, 0) / rms(ears, 1)));
+        CHECK(juce::Decibels::gainToDecibels(rms(ears, 0) / rms(ears, 1)) > 6.0f);
+        ears = engine::binaural::render(onChannel(fivePointOne, 3, tone(60.0, 9600)), fivePointOne, kRate, head);
+        CHECK_THAT(rms(ears, 0), WithinAbs(rms(ears, 1), 1.0e-6));
+        CHECK(rms(ears, 0) > 0.2f);
+
+        // And ambisonics: a sound from the left, louder in the left ear.
+        std::array<float, engine::speakers::kMaxMixChannels> gains {};
+        engine::speakers::ambisonicGains(1, -90.0f, 0.0f, gains);
+        juce::AudioBuffer<float> field(4, (int) heard.size());
+        for (int acn = 0; acn < 4; ++acn)
+            for (int i = 0; i < field.getNumSamples(); ++i)
+                field.setSample(acn, i, gains[(size_t) acn] * heard[(size_t) i]);
+        ears = engine::binaural::render(field, S::ambisonic(1), kRate, head);
+        CAPTURE(juce::Decibels::gainToDecibels(rms(ears, 0) / rms(ears, 1)));
+        CHECK(rms(ears, 0) > 2.0f * rms(ears, 1));
+    }
 }
 
 TEST_CASE("Listening on headphones hears a 5.1 mix binaurally, and only then", "[gui][multichannel][binaural]")
@@ -1292,4 +1315,210 @@ TEST_CASE("A BW64 export says what its channels are for as ADM", "[gui][multicha
     REQUIRE(engine::audioformats::writeAdm(wav.getFile(), fivePointOne, kRate, 32, "Bed"));
     CHECK(engine::audioformats::channelLayoutOf(wav.getFile()) == fivePointOne);
     CHECK_FALSE(engine::audioformats::writeAdm(wav.getFile(), fivePointOne, kRate, 32, "Bed"));
+}
+
+TEST_CASE("A render with objects puts a track panned around after the mix, its source as it leaves its fader", "[gui][multichannel][adm][objects]")
+{
+    JuceFixture               fixture;
+    const juce::TemporaryFile mono(".wav"), stereo(".wav");
+    engine::AudioEngine       engine(false);
+    engine.setMixChannels(6);
+
+    // A mono track panned around, turned down 6 dB, and a stereo one on the
+    // front pair in the bed.
+    engine.setTrackSpeakers(0, engine::TrackSpeakers::Panned);
+    engine.setTrackSurroundPan(0, -110.0f, 60.0f, 0.0f);
+    engine.setTrackGainDb(0, -6.0f);
+    playFile(engine, writeChannels(mono.getFile(), 1), 0, 1);
+    playFile(engine, writeChannels(stereo.getFile(), 2), 1, 2);
+    engine.setActiveTrackCount(2);
+    REQUIRE(engine.objectTracks() == std::vector<engine::AudioEngine::ObjectTrack> { { 0, 1 } });
+
+    engine::AudioEngine::OfflineRenderOptions options;
+    options.lengthBeats = 8.0;
+    options.sampleRate  = kRate;
+    options.objects     = true;
+    const auto rendered = engine.renderOffline(options);
+    REQUIRE(rendered.getNumChannels() == 7);
+
+    // The bed has the stereo track and nothing of the panned one: its Ls,
+    // where it would have been, is empty.
+    CHECK_THAT(middlePeak(rendered, 0), WithinAbs(levelOf(0), 0.003));
+    CHECK_THAT(middlePeak(rendered, 1), WithinAbs(levelOf(1), 0.003));
+    CHECK(middlePeak(rendered, 4) < 1.0e-4f);
+    CHECK_THAT(middlePeak(rendered, 6), WithinAbs(levelOf(0) * juce::Decibels::decibelsToGain(-6.0f), 0.003));
+
+    // Without objects, it's panned into the bed as ever, and nothing after.
+    options.objects = false;
+    const auto mixed = engine.renderOffline(options);
+    REQUIRE(mixed.getNumChannels() == 6);
+    CHECK(middlePeak(mixed, 4) > 0.01f);
+
+    // Routed to a bus, or as a stem, it's no object.
+    options.objects = true;
+    engine.setTrackRouting(0, false, 2, {});
+    engine.setTrackRouting(2, true, -1, {});
+    engine.setTrackAudioClips(2, {});
+    engine.setActiveTrackCount(3);
+    CHECK(engine.objectTracks().empty());
+    CHECK(engine.renderOffline(options).getNumChannels() == 6);
+}
+
+TEST_CASE("A BW64 with objects says where each is, and reads back as its bed and its objects", "[gui][multichannel][adm][objects]")
+{
+    JuceFixture               fixture;
+    const juce::TemporaryFile temp(".wav");
+    juce::AudioBuffer<float>  audio(8, 4800); // 5.1, then a stereo object
+    for (int ch = 0; ch < 8; ++ch)
+        juce::FloatVectorOperations::fill(audio.getWritePointer(ch), 0.01f * (float) (ch + 1), audio.getNumSamples());
+
+    engine::ExportOptions options;
+    options.format        = engine::ExportFormat::Bw64;
+    options.sampleRate    = kRate;
+    options.bitsPerSample = 32;
+    options.channelLayout = fivePointOne;
+    options.admObjects    = { { "Pad", { { { 0.0, 0.1, 30.0, 0.0, 1.0 } }, { { 0.0, 0.1, -30.0, 0.0, 1.0 } } } } };
+    REQUIRE(engine::writeAudioFile(temp.getFile(), audio, options));
+
+    // All eight channels, the bed's speakers said by the ADM, not the header.
+    juce::AudioFormatManager formats;
+    engine::audioformats::registerAll(formats);
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(temp.getFile()));
+    REQUIRE(reader != nullptr);
+    CHECK(reader->numChannels == 8);
+
+    const auto reading = engine::audioformats::admReadingOf(temp.getFile());
+    REQUIRE(reading);
+    REQUIRE(reading->channels.size() == 8);
+    const auto [mask, bed] = engine::adm::bedOf(*reading);
+    CHECK(mask == 0x3fu);
+    CHECK(bed.size() == 6);
+    REQUIRE(reading->objects.size() == 1);
+    CHECK(reading->objects[0].name == "Pad");
+    CHECK(reading->objectChannels[0] == std::vector<int> { 6, 7 });
+    CHECK(reading->objects[0].channels[1][0].azimuth == Catch::Approx(-30.0));
+
+    // The file's samples are where they were written.
+    juce::AudioBuffer<float> back(8, 4800);
+    reader->read(&back, 0, 4800, 0, true, true);
+    CHECK_THAT(back.getSample(7, 100), WithinAbs(0.08f, 1.0e-6));
+}
+
+namespace
+{
+    /** @p taps' level at @p hz, played at @p rate, in dB. */
+    double gainAt(const std::vector<float>& taps, double rate, double hz)
+    {
+        std::complex<double> sum {};
+        for (size_t n = 0; n < taps.size(); ++n)
+            sum += (double) taps[n] * std::polar(1.0, -2.0 * juce::MathConstants<double>::pi * hz * (double) n / rate);
+        return 20.0 * std::log10(std::abs(sum) + 1.0e-12);
+    }
+
+    /** How much of @p taps' energy, played at @p rate, is between @p lo and
+        @p hi, in dB: its spectrum, summed. */
+    double bandOf(const std::vector<float>& taps, double rate, double lo, double hi)
+    {
+        double total = 0.0;
+        for (double hz = lo; hz < hi; hz += 100.0)
+            total += std::pow(10.0, gainAt(taps, rate, hz) / 10.0);
+        return 10.0 * std::log10(total);
+    }
+}
+
+TEST_CASE("MIT's KEMAR measurements: every direction, both ears, the left the right mirrored", "[gui][multichannel][binaural][kemar]")
+{
+    using namespace engine;
+    int total = 0;
+    for (const auto& level : kemar::kElevations)
+        total += level.count;
+    CHECK(total == kemar::kDirections);
+    CHECK(kemar::kElevations.front().degrees == -40);
+    CHECK(kemar::kElevations.back().degrees == 90);
+
+    // Ahead, both ears alike; a sound to the left is one to the right,
+    // mirrored.
+    const auto ahead = kemar::nearest(0.0f, 0.0f);
+    CHECK(ahead.azimuth == 0.0f);
+    CHECK_FALSE(ahead.mirrored);
+    CHECK(std::equal(kemar::response(ahead, 0), kemar::response(ahead, 0) + kemar::kTaps, kemar::response(ahead, 1)));
+
+    const auto left = kemar::nearest(-30.0f, 0.0f), right = kemar::nearest(30.0f, 0.0f);
+    CHECK(left.mirrored);
+    CHECK(left.azimuth == -30.0f);
+    CHECK(left.index == right.index);
+    CHECK(std::equal(kemar::response(left, 0), kemar::response(left, 0) + kemar::kTaps, kemar::response(right, 1)));
+
+    // The nearest of what was measured, round the sphere and past 180.
+    CHECK(kemar::nearest(0.0f, 90.0f).elevation == 90.0f);
+    CHECK(kemar::nearest(10.0f, -80.0f).elevation == -40.0f); // as low as it goes
+    CHECK(kemar::nearest(190.0f, 0.0f).azimuth == -170.0f);
+    CHECK(kemar::nearest(112.0f, 0.0f).azimuth == 110.0f);
+}
+
+TEST_CASE("The measured head's ears are as loud at any rate", "[gui][multichannel][binaural][kemar]")
+{
+    using namespace engine;
+    const auto measured = binaural::measuredEars(30.0f, 0.0f, kemar::kSampleRate);
+    REQUIRE(measured[1].size() == (size_t) kemar::kTaps);
+    CHECK(measured[1][20] == (float) kemar::response(kemar::nearest(30.0f, 0.0f), 1)[20] * kemar::kScale);
+
+    for (const double rate : { 32000.0, 48000.0, 96000.0 })
+    {
+        INFO(rate);
+        const auto ears = binaural::measuredEars(30.0f, 0.0f, rate);
+        CHECK(ears[0].size() > (size_t) (kemar::kTaps * rate / kemar::kSampleRate) - 2);
+        for (int e = 0; e < 2; ++e)
+            for (const double hz : { 500.0, 2000.0, 6000.0, 12000.0 })
+            {
+                INFO("ear " << e << " at " << hz << " Hz");
+                CHECK_THAT(gainAt(ears[(size_t) e], rate, hz), WithinAbs(gainAt(measured[(size_t) e], kemar::kSampleRate, hz), 0.5));
+            }
+    }
+}
+
+TEST_CASE("The measured head hears what a model only roughly does: behind darker, above brighter", "[gui][multichannel][binaural][kemar]")
+{
+    using namespace engine;
+    const double rate  = kemar::kSampleRate;
+    const auto   ahead = binaural::measuredEars(0.0f, 0.0f, rate);
+    const auto   back  = binaural::measuredEars(180.0f, 0.0f, rate);
+    const auto   above = binaural::measuredEars(0.0f, 40.0f, rate);
+    CHECK(bandOf(ahead[0], rate, 8000.0, 12000.0) - bandOf(back[0], rate, 8000.0, 12000.0) > 2.0);
+    CHECK(bandOf(above[0], rate, 4000.0, 8000.0) - bandOf(ahead[0], rate, 4000.0, 8000.0) > 3.0);
+
+    // And the near ear's the louder, and first.
+    const auto side = binaural::measuredEars(-60.0f, 0.0f, rate);
+    CHECK(bandOf(side[0], rate, 1000.0, 8000.0) - bandOf(side[1], rate, 1000.0, 8000.0) > 6.0);
+}
+
+TEST_CASE("Either head can be chosen, the model as it was", "[gui][multichannel][binaural][kemar]")
+{
+    std::vector<float> click(512, 0.0f);
+    click[16] = 1.0f;
+    const auto signal = onChannel(fivePointOne, 0, click);
+
+    const auto measured = engine::binaural::render(signal, fivePointOne, kRate, engine::binaural::Head::Measured);
+    const auto modelled = engine::binaural::render(signal, fivePointOne, kRate, engine::binaural::Head::Model);
+    for (const auto* ears : { &measured, &modelled })
+    {
+        CHECK(onsetIn(*ears, 0) >= 0);
+        CHECK(onsetIn(*ears, 1) > onsetIn(*ears, 0)); // the front left reaches the left ear first
+    }
+    bool differ = false;
+    for (int i = 0; i < measured.getNumSamples() && ! differ; ++i)
+        differ = std::abs(measured.getSample(0, i) - modelled.getSample(0, i)) > 1.0e-4f;
+    CHECK(differ);
+
+    // Both about as loud: neither head turns a mix up or down.
+    const auto noise = [] { juce::Random random(7); std::vector<float> out(9600); for (auto& v : out) v = 0.5f * (random.nextFloat() - 0.5f); return out; }();
+    const auto a = engine::binaural::render(onChannel(fivePointOne, 2, noise), fivePointOne, kRate, engine::binaural::Head::Measured);
+    const auto b = engine::binaural::render(onChannel(fivePointOne, 2, noise), fivePointOne, kRate, engine::binaural::Head::Model);
+    CHECK(std::abs(juce::Decibels::gainToDecibels(rms(a, 0) / rms(b, 0))) < 4.0f);
+
+    JuceFixture         fixture;
+    engine::AudioEngine engine(false);
+    CHECK(engine.binauralHead() == engine::binaural::Head::Measured);
+    engine.setBinauralHead(engine::binaural::Head::Model);
+    CHECK(engine.binauralHead() == engine::binaural::Head::Model);
 }

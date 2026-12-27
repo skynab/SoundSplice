@@ -3,9 +3,35 @@
 A cross-platform **audio editor** written in C++, in the spirit of Audacity: record, import,
 edit and process audio on a multi-track timeline, then export the result.
 
+![SoundSplice's Multitrack workspace playing a podcast episode: five coloured tracks with clip fades and a music bed dipping under the voices, the mixer, the host's EQ curve and live loudness meters](docs/images/multitrack.png)
+
 > SoundSplice started from Looper-Audio, a loop-centric DAW, and has been stripped down to a
 > focused audio editor: its MIDI, synth and Session view are gone. Looper-Audio's `.looper`
 > project files are not read; [`docs/PLAN.md`](docs/PLAN.md) is its original build plan, kept for reference.
+
+## Download
+
+SoundSplice is free. The [latest release](https://github.com/skynab/SoundSplice/releases/latest) has
+a package for each system, with `SHA256SUMS.txt` to check a download against:
+
+| System | Package | Needs |
+|---|---|---|
+| Windows, x64 | `SoundSplice-v<version>-windows-x64-setup.exe`, an installer; or the `.zip`, to run without installing | The `.zip` needs the [Microsoft Visual C++ 2015–2022 redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), which most machines already have; the installer carries it |
+| macOS 12 or later, Apple Silicon | `SoundSplice-v<version>-macos-arm64.dmg`: open it and drag SoundSplice to Applications | — |
+| Linux, x64 | `SoundSplice-v<version>-linux-x64.tar.gz`: unpack it and run `SoundSplice` in its folder | glibc 2.35 or later (Ubuntu 22.04 and later, or a distribution as recent), with ALSA, FreeType, Fontconfig and the X11 libraries installed |
+
+Each package also has `soundsplice-cli`, the [command line](#command-line) tool.
+
+**The first launch.** The packages aren't code-signed yet, so Windows and macOS ask once before they
+run SoundSplice:
+
+- **Windows**: if SmartScreen says it protected your PC, click *More info*, then *Run anyway*.
+- **macOS 15 or later**: open SoundSplice once and close the message that it couldn't be checked.
+  Then, in System Settings > Privacy & Security, click *Open Anyway* beside SoundSplice and confirm.
+- **macOS 12 to 14**: right-click SoundSplice in Applications, choose *Open*, then *Open* again.
+
+After that it opens as any other app does. SoundSplice is free software under the AGPLv3; see
+[License](#license).
 
 ## Features
 
@@ -13,10 +39,11 @@ edit and process audio on a multi-track timeline, then export the result.
   it back where it came from; *Multitrack* arranges clips on tracks and plays the mix. Panes float
   and dock, with layouts you can save.
 - **Tracks** — up to 32 audio and bus tracks, with folders and edit groups. Clips are trimmed,
-  split, slipped, faded and crossfaded without touching their files.
+  split, slipped, faded and crossfaded without touching their files, and Ctrl-click (Cmd on a
+  Mac) selects several to move or delete together.
 - **Editing** — sample-accurate time selections across tracks, razor areas, ripple delete,
-  markers and ranges, snapping (grid, markers, clip edges, zero crossings), join, duplicate,
-  detach at silences, clip volume curves, redrawing samples, scrubbing, varispeed and looped
+  markers and ranges, snapping (grid, markers, clip edges, zero crossings), join, close gaps,
+  duplicate, detach at silences, clip volume curves, redrawing samples, scrubbing, varispeed and looped
   playback. An edit writes only the samples it changed, so long recordings edit quickly and undo
   costs almost nothing; a saved project keeps its audio in a folder beside it.
 - **Spectral editing** — spectrogram views (log, linear or mel), box, lasso and harmonic-brush
@@ -30,7 +57,7 @@ edit and process audio on a multi-track timeline, then export the result.
   limiter, de-esser and a drawable dynamics curve, delay, echo, reverb and convolution reverb,
   chorus, flanger, phaser, tremolo, wah, ring modulator, vocoder, drive, stereo tools and a channel
   mixer, with presets. They run live on a track, a clip or the master, or offline on a selection;
-  VST3, AU and LV2 plugins too, with a crash-safe plugin manager.
+  VST3, AU, LV2 and CLAP plugins too, with a crash-safe plugin manager.
 - **Time and pitch** — speed, pitch (keeping a voice's character), tempo, sliding stretch,
   Paulstretch and pitch correction, by Signalsmith Stretch.
 - **Generators** — tone, chirp, noise, DTMF, rhythm track, pluck, and room tone from a room you
@@ -54,29 +81,36 @@ edit and process audio on a multi-track timeline, then export the result.
   silence, beats and pitch.
 - **Import** — WAV, RF64, BW64, Wave64, AIFF, CAF, FLAC, Ogg Vorbis, Opus, WavPack, MP3 and raw PCM;
   M4A/AAC and the sound of video files through the system's own decoders on Windows and macOS.
-- **Export** — WAV, BW64, Wave64, AIFF, FLAC, WavPack, Ogg Vorbis, Opus, MP3, M4A (Windows and
-  macOS) and CD images: a mix, stems, or a file per marker range, with tags, cover art and
+- **Export** — WAV, BW64, Wave64, AIFF, FLAC, WavPack, Ogg Vorbis, Opus, MP3, M4A and CD
+  images: a mix, stems, or a file per marker range, with tags, cover art and
   chapters, loudness normalization, noise-shaped dither, render presets, a render queue and an
   HTML render report.
 - **Workflow** — macros, Lua scripting, a command palette, your own keyboard shortcuts, Favorites,
   batch processing, project templates, a History pane that keeps undone steps as branches,
-  auto-save and crash recovery, themes including High Contrast, and full keyboard and
-  screen-reader operation.
+  auto-save and crash recovery, crash reports kept on your computer, themes including High Contrast, full keyboard and
+  screen-reader operation, and Help > Check for Updates, which asks GitHub only when you choose it.
+
+![Noise reduction sweeping across a noisy interview in the Waveform editor: the hiss and mains hum vanish from the waveform and the spectrogram below it](docs/images/noise-reduction.gif)
 
 Projects are saved as `.splice` files. [`docs/ROADMAP.md`](docs/ROADMAP.md) has the detail on
-every feature, and what's still to come.
+every feature, and what's still to come; [`CHANGELOG.md`](CHANGELOG.md) what changed in each version.
 
 ## Tech stack
 
 - **C++20**, **CMake** (≥ 3.24), dependencies via **CPM.cmake**
-- **JUCE 8** for audio I/O, plugin hosting and GUI
-- **LAME** for MP3 export; **libopus/opusfile** and **WavPack** for Opus and WavPack
+- **JUCE 8** for audio I/O, plugin hosting and GUI, and **CLAP**'s headers for a CLAP host of our own
+- **LAME** for MP3 export; **libopus/opusfile** and **WavPack** for Opus and WavPack; VisualOn's
+  **vo-aacenc** (Apache-2.0) for M4A on Linux, where the system has no AAC encoder
 - **Signalsmith Stretch** for time and pitch, **Lua 5.4** for scripting
+- **MIT's KEMAR measurements** (Bill Gardner and Keith Martin, MIT Media Lab, 1994) for the ears
+  binaural listening hears with
 - **whisper.cpp** for transcription, **RNNoise** for speech enhancement, and Microsoft's prebuilt
   **ONNX Runtime** for stem separation (opened at run time; no models are bundled, you pick them in
   Preferences)
 - **Catch2 v3** for unit tests
 - CI on macOS, Windows and Linux via GitHub Actions
+
+Their licences are under [License](#license).
 
 ## Prerequisites
 
@@ -160,6 +194,10 @@ laid out and wired, and renders audio end to end through the engine and measures
 commands and workflows) and `soundsplice_bounce` (renders a demo offline, fails if it's silent,
 and hosts a real plugin if there is one).
 
+The pictures in this README come from a hidden app test, `soundsplice_app_tests "[.marketing]"`,
+which renders the app with demo audio of its own; `tools/marketing/encode.py` turns its frames
+into GIFs and MP4s.
+
 For a fast test-only loop that doesn't pull JUCE:
 
 ```bash
@@ -190,10 +228,12 @@ That leaves `SoundSplice-<version>-win64.msi` and the `.exe` wrapped around it (
 since only an `.exe` can carry the installer's icon) in `build/`. See
 [`cmake/Packaging.cmake`](cmake/Packaging.cmake).
 
-To cut a release, set `project(VERSION)` in `CMakeLists.txt`, commit, and push a matching tag
-beginning with `v`. A tag that doesn't match the version fails the build straight away, since
+To cut a release, set `project(VERSION)` in `CMakeLists.txt`, rename
+[`CHANGELOG.md`](CHANGELOG.md)'s *Unreleased* section to that version and date (`## [0.9.0] -
+2027-01-15`), commit, and push a matching tag beginning with `v`. A tag that doesn't match the version fails the build straight away, since
 that version is what the app reports. The same build runs, then a GitHub Release for the tag is
-created with all three packages and a `SHA256SUMS.txt` attached. A tag with a hyphen, like
+created with all three packages and a `SHA256SUMS.txt` attached, and the version's changelog
+section as its notes (GitHub's list of merged pull requests if it has none). A tag with a hyphen, like
 `v0.2.0-beta1` (matching `0.2.0`), is marked as a pre-release.
 
 ```bash
@@ -201,13 +241,20 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
+A release's Windows build also keeps its debug symbols. `SoundSplice.pdb` and `soundsplice-cli.pdb`,
+with the programs they belong to, are attached to the release as `…-windows-x64-symbols.zip`, which
+its notes say isn't needed to run SoundSplice. To read a crash report's minidump, unzip it and open
+the `.dmp` in Visual Studio or WinDbg with its symbol path set to that folder. The offsets in a
+report's text (`SoundSplice + 0x1a2b3c`) resolve against the same `.pdb` (`ln SoundSplice+0x1a2b3c`
+in WinDbg). Set `-DSOUNDSPLICE_RELEASE_SYMBOLS=OFF` to build without them.
+
 Builds use Ninja and ccache on every platform, so a push rebuilds only what it changed. Docs-only
 changes don't trigger a build.
 
-The macOS app is ad-hoc signed, not notarized, so the first launch needs right-click > Open.
-The Windows `.zip` needs the Microsoft Visual C++ 2015–2022 redistributable, which most machines
-already have; the installer carries it. The Linux build is made on Ubuntu 22.04, so it runs on distributions with glibc
-2.35 or later, and needs ALSA, FreeType, Fontconfig and the X11 libraries installed.
+The packages aren't code-signed yet: the Windows installer is unsigned, and the macOS app is ad-hoc
+signed, not notarized, so each system asks once on the first launch. [Download](#download) says what
+to click, and what each package needs. The Linux build is made on Ubuntu 22.04, which is why it needs
+glibc 2.35 or later.
 
 ## Troubleshooting
 
@@ -238,13 +285,22 @@ src/engine/ Headless audio engine: transport, tracks, effects, export, recording
 src/model/  Project document: Song, Track, Clip, undo history, save/load (no JUCE)
 src/app/    Application shell and UI panes
 tools/      soundsplice-cli — convert, analyze, apply a macro, render a project;
-            soundsplice_bounce — headless offline render and audio smoke test
+            soundsplice_bounce — headless offline render and audio smoke test;
+            marketing/encode.py — GIFs and MP4s from the "[.marketing]" test's frames
 tests/      Unit tests (rt, engine, model, app), GUI tests and whole-app tests
-docs/       ROADMAP.md — the feature roadmap; PLAN.md — the original Looper-Audio build plan
-cmake/      CPM bootstrap, the LAME, codec, Lua, RNNoise and whisper.cpp builds, and
-            ONNX Runtime's prebuilt library
+docs/       ROADMAP.md — the feature roadmap; PLAN.md — the original Looper-Audio build plan;
+            images/ — the screenshots in this README
+cmake/      CPM bootstrap, the LAME, codec, Lua, RNNoise and whisper.cpp builds,
+            ONNX Runtime's prebuilt library, and the third-party notices
+resources/  The app's branding, and licence texts no dependency carries (the AGPLv3)
 ```
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+SoundSplice's own code is MIT — see [`LICENSE`](LICENSE). It's built on JUCE 8, which it uses under the
+[GNU AGPLv3](https://www.gnu.org/licenses/agpl-3.0.html), so the program as distributed — a download, or a
+build of your own — is covered by the AGPLv3 as a whole.
+
+Every library and data set it's built with is listed, with its version and its licence in full, in
+**Help > Third-Party Licences** and in `THIRD-PARTY-NOTICES.txt`, which comes with each download.
+[`cmake/notices.cmake`](cmake/notices.cmake) writes it from the libraries' own licence files.

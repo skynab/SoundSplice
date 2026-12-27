@@ -32,6 +32,8 @@ struct MainComponentTestAccess
 
     static void workspace(MainComponent& m, layouts::Workspace w) { m.applyWorkspaceLayout(w); }
     static void open(MainComponent& m, const juce::File& file)   { m.importAudioFileAtBeat(file, 0.0, -1); }
+    /** A file dropped at @p beat on track @p track (-1: a new one). */
+    static void importAt(MainComponent& m, const juce::File& file, double beat, int track) { m.importAudioFileAtBeat(file, beat, track); }
     static void play(MainComponent& m)                           { m.playPauseButton.onClick(); }
     static void setTimeSelection(MainComponent& m, const model::TimeSelection& s) { m.setTimeSelection(s); }
     static bool modified(MainComponent& m, const model::Track& t) { return m.isWaveformFileModified(t); }
@@ -44,6 +46,8 @@ struct MainComponentTestAccess
     static void closeFile(MainComponent& m, int clipId)          { m.closeOpenFile(clipId); }
     static void addToMultitrack(MainComponent& m, int clipId)    { m.addOpenFileToMultitrack(clipId); }
     static void refreshOpenFiles(MainComponent& m)               { m.updateOpenFilesPane(); }
+    /** The title strip, brought up to date as the timer does. */
+    static auto& titleStrip(MainComponent& m)                    { m.updateShell(); return m.titleStrip_; }
     static juce::File editsFolder(MainComponent& m)              { return m.editsDirectory(); }
     static void closeAll(MainComponent& m)                       { m.closeAllOpenFiles(); }
     static auto& askToCloseModified(MainComponent& m)            { return m.askToCloseModified_; }
@@ -58,12 +62,20 @@ struct MainComponentTestAccess
     /** Edit > Mix Format, and a track's Speakers in its settings menu. */
     static void setMixChannels(MainComponent& m, int channels)          { m.setMixChannels(channels); }
     static void setTrackSpeakers(MainComponent& m, int track, int speakers) { m.setTrackSpeakers(track, speakers); }
+    /** A track's settings menu > Channels. */
+    static void setTrackChannels(MainComponent& m, int track, int channels) { m.setTrackChannels(track, channels); }
     /** The surround panner moved, as a value typed into it does: one edit. */
     static void setSurroundPan(MainComponent& m, int track, float angle, float width, float lfe, float elevation = 0.0f)
     {
         m.moveSurroundPan(m.history_.current().tracks[(size_t) track].id, { angle, width, lfe, elevation });
     }
     static void setMixAmbisonic(MainComponent& m, int order) { m.setMixAmbisonic(order); }
+    /** A clip's menu > Warp to Song Tempo (or off again). */
+    static void toggleWarp(MainComponent& m, int track, int clipId) { m.toggleClipWarp(track, clipId); }
+    /** The ruler's Add or Edit Tempo Change, once its tempo is typed in. */
+    static void setTempoChangeAt(MainComponent& m, double beat, double bpm) { m.setTempoChangeAt(beat, bpm); }
+    /** The ruler's tempo flag menu > Ramp. */
+    static void toggleTempoRamp(MainComponent& m, double beat) { m.toggleTempoRamp(beat); }
     static void setProjectFile(MainComponent& m, const juce::File& f) { m.projectFile_ = f; }
     static void syncEngine(MainComponent& m)                     { m.syncEngineTracks(); }
     static double songEndBeats(MainComponent& m)                 { return m.songEndBeats(); }
@@ -110,6 +122,42 @@ struct MainComponentTestAccess
     /** Runs a command as the menus and the keyboard do - refused when it
         isn't enabled - but at once rather than from the message queue. */
     static bool run(MainComponent& m, int commandId) { return m.commandManager_.invokeDirectly(commandId, false); }
+
+    /** The menu bar's menus, by name, and one of them as it would open. */
+    static juce::StringArray menuBarNames(MainComponent& m) { return m.getMenuBarNames(); }
+    static juce::PopupMenu   menu(MainComponent& m, int index) { return m.getMenuForIndex(index, {}); }
+
+    static bool checkingForUpdates(MainComponent& m) { return m.updateFetcher_.busy(); }
+
+    // For the marketing shots (MarketingShots.cpp).
+    /** An edit to the document, as one undo step, and the app brought up to date with it. */
+    template <typename Fn>
+    static void editSong(MainComponent& m, const juce::String& label, Fn&& fn)
+    {
+        m.history_.edit(label.toStdString(), std::forward<Fn>(fn));
+        m.refreshFromModel();
+    }
+    static void hideStatus(MainComponent& m)                      { m.status_.setVisible(false); }
+    static void setFilesRoot(MainComponent& m, const juce::File& d)
+    {
+        m.fileBrowser_.setProjectRootFolder(d);
+        m.fileBrowser_.showDirectory(d);
+    }
+    /** What the app's 30 Hz timer does, which a headless app never starts. */
+    static void uiTick(MainComponent& m)                          { m.timerCallback(); }
+    static void applyTheme(MainComponent& m)                      { m.applyTheme(); }
+    static void analyse(MainComponent& m)                         { m.analyseSelection(); }
+    static auto& diagnostics(MainComponent& m)                    { return m.diagnosticsPane_; }
+    static void selectDiagnostic(MainComponent& m, const DiagnosticsPane::Row& row) { m.selectDiagnostic(row); }
+    static auto& palette(MainComponent& m)                        { return m.palette_; }
+    /** Normalize's Apply: the editor's selection, or the whole clip, to @p peak. */
+    static void normalize(MainComponent& m, float peak)            { m.normalizeWithOptions(peak, false, false); }
+    /** Runs @p transform over the editor's selection, as its edit buttons do. */
+    static bool editSelection(MainComponent& m, const juce::String& label,
+                              const std::function<void(std::vector<std::vector<float>>&, double)>& transform)
+    {
+        return m.editSelection(label, false, transform);
+    }
 };
 
 struct AppFixture

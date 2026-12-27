@@ -176,7 +176,7 @@ void AudioEngine::startAudition(const juce::AudioBuffer<float>& audio, double sa
     // headphones, heard by the ears.
     auto clip = std::make_unique<ClipData>();
     if (audio.getNumChannels() > 2 && binauralMonitoring())
-        clip->audio = binaural::render(audio, layout, sampleRate);
+        clip->audio = binaural::render(audio, layout, sampleRate, binauralHead_);
     else if (audio.getNumChannels() > 2)
         clip->audio = speakers::foldToStereo(audio, layout);
     else
@@ -215,6 +215,7 @@ void AudioEngine::forgetCachedAudio(const juce::File& file)
 {
     audioDecodeCache_.erase(file.getFullPathName());
     warpCache_.erase(file.getFullPathName());
+    warpFileSeconds_.erase(file.getFullPathName());
 }
 
 std::shared_ptr<ClipData> AudioEngine::decodeOrGetCached(const juce::File& file)
@@ -238,16 +239,37 @@ std::shared_ptr<ClipData> AudioEngine::decodeOrGetCached(const juce::File& file)
     return shared;
 }
 
-std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file, double stretch)
+std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file, const WarpCurve& warp)
 {
-    // Not warped, or by so little that stretching would only cost quality.
-    if (std::abs(stretch - 1.0) < 1.0e-4)
+    if (! warp.warped())
         return decodeOrGetCached(file);
 
-    auto& versions = warpCache_[file.getFullPathName()];
+    // The tempo under the file is what its stretch depends on: its length,
+    // from its header (read once), says how far that reaches.
+    const auto path   = file.getFullPathName();
+    auto       length = warpFileSeconds_.find(path);
+    if (length == warpFileSeconds_.end())
+        length = warpFileSeconds_.emplace(path, probeDurationSeconds(file)).first;
+    if (! (length->second > 0.0))
+        return decodeOrGetCached(file);
+    const auto profile = warp.profile(length->second);
+
+    // One tempo throughout is one stretch, shared by any clip that has it.
+    // Not warped, or by so little that stretching would only cost quality.
+    const bool   uniform = profile.size() == 1;
+    const double stretch = uniform ? warp.sourceBpm() / profile.front().bpm : 0.0;
+    if (uniform && std::abs(stretch - 1.0) < 1.0e-4)
+        return decodeOrGetCached(file);
+
+    auto& versions = warpCache_[path];
     for (const auto& version : versions)
-        if (std::abs(version.stretch - stretch) < 1.0e-9 && version.data != nullptr)
+    {
+        const bool same = uniform ? std::abs(version.stretch - stretch) < 1.0e-9
+                                  : version.stretch == 0.0 && version.sourceBpm == warp.sourceBpm()
+                                        && warpcurve::sameProfile(version.profile, profile);
+        if (same && version.data != nullptr)
             return version.data;
+    }
 
     // The whole file, in memory: a stretch needs all of it, so even a clip
     // long enough to stream from disk is decoded here.
@@ -263,9 +285,21 @@ std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file,
         channels[(size_t) c].assign(read, read + source->lengthSamples);
     }
 
-    hqstretch::Settings settings;
-    settings.lengthFactor = stretch;
-    auto stretched = hqstretch::process(channels, source->sourceSampleRate, settings);
+    std::vector<std::vector<float>> stretched;
+    if (uniform)
+    {
+        hqstretch::Settings settings;
+        settings.lengthFactor = stretch;
+        stretched = hqstretch::process(channels, source->sourceSampleRate, settings);
+    }
+    else
+    {
+        // Laid along the tempo under it: each input sample comes out at the
+        // song's seconds since the file's start, at its own beat.
+        const double                  rate = source->sourceSampleRate;
+        const warpcurve::ProfileClock clock(profile, warp.sourceBpm());
+        stretched = hqstretch::along(channels, rate, [&](double sample) { return clock.stretchedSeconds(sample / rate) * rate; });
+    }
     if (stretched.empty())
         return decodeOrGetCached(file); // too short for the stretcher: play it as it is
 
@@ -281,7 +315,7 @@ std::shared_ptr<ClipData> AudioEngine::warpedOrGetCached(const juce::File& file,
     // A few stretches per file are kept: dragging the tempo makes many.
     if (versions.size() >= 4)
         versions.erase(versions.begin());
-    versions.push_back({ stretch, warped });
+    versions.push_back({ stretch, uniform ? 0.0 : warp.sourceBpm(), uniform ? std::vector<TempoChange> {} : profile, warped });
     return warped;
 }
 
@@ -329,7 +363,7 @@ bool AudioEngine::setTrackAudioClips(int index, const std::vector<AudioClipSpec>
     decoded.reserve(clips.size());
     for (const auto& spec : clips)
     {
-        decoded.push_back(warpedOrGetCached(spec.file, spec.stretch));
+        decoded.push_back(warpedOrGetCached(spec.file, spec.warp));
         allOk = allOk && decoded.back() != nullptr; // a clip that can't be read is skipped; the others still load
     }
 
@@ -343,8 +377,11 @@ bool AudioEngine::setTrackAudioClips(int index, const std::vector<AudioClipSpec>
         if (decoded[c] != nullptr && decoded[c]->numChannels > 1
             && (clips[c].channels == ClipChannels::Both || clips[c].channels == ClipChannels::Swapped))
             monoSource = false;
-    const auto into     = panned ? (monoSource ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo()) : mixLayout_;
-    const auto speakers = panned ? TrackSpeakers::Front : trackSpeakers_[(size_t) index];
+    // A track of its own channel count takes them on its own speakers, the
+    // way a clip of them would; its speakers place it in the mix after.
+    const auto own      = trackLayout(index);
+    const auto into     = panned ? (monoSource ? juce::AudioChannelSet::mono() : juce::AudioChannelSet::stereo()) : own;
+    const auto speakers = panned || own != mixLayout_ ? TrackSpeakers::Front : trackSpeakers_[(size_t) index];
 
     for (size_t c = 0; c < clips.size(); ++c)
     {
@@ -396,12 +433,14 @@ std::shared_ptr<EffectChain> AudioEngine::clipChainFor(int trackIndex, const Aud
     {
         clipPluginChainsChanged_ = clipPluginChainsChanged_ || entry.hasPlugin();
 
-        auto chain = std::make_shared<EffectChain>();
-        chain->setWidth(mixChannels_);
+        const auto layout = trackLayout(trackIndex);
+        const auto groups = speakers::channelGroups(layout);
+        auto       chain  = std::make_shared<EffectChain>();
+        chain->setWidth(layout.size());
         for (const auto& slot : shape)
         {
             // A kind this build can't make keeps its place as a pass-through.
-            auto node = makeChainNode(slot);
+            auto node = makeChainNode(slot, groups);
             chain->add(node != nullptr ? std::move(node) : std::make_unique<PluginNode>(nullptr));
         }
 
@@ -797,6 +836,10 @@ bool AudioEngine::setMixLayout(const juce::AudioChannelSet& requested)
         tracks_[(size_t) i].surroundPanned.store(isPanned(i), std::memory_order_relaxed);
     }
 
+    // Tracks of their own channel count: their clips' chains are as wide as
+    // they are, and kept; their mapping into the mix is made again when
+    // they're prepared.
+
     // Clips' chains were built for the old width: dropped, for their clips'
     // next submission to build again. Until then each runs on the channels
     // it was built for (EffectChain::setWidth).
@@ -811,9 +854,13 @@ bool AudioEngine::setMixLayout(const juce::AudioChannelSet& requested)
         prepareAll(rate, currentBlockSize_);
     else if (deviceManager_.getCurrentAudioDevice() == nullptr)
     {
-        // Not prepared at all yet: the chains at least are made this wide.
+        // Not prepared at all yet: the chains at least are made this wide,
+        // and tracks of their own channel count mapped into it.
         for (int i = 0; i < kMaxTracks; ++i)
+        {
             rebuildTrackEffectChain(i);
+            pushTrackRoutes(i, true);
+        }
         rebuildMasterEffectChain();
     }
 
@@ -833,12 +880,154 @@ bool AudioEngine::setTrackSpeakers(int index, TrackSpeakers speakers)
     const bool panned = isPanned(index);
     tracks_[(size_t) index].surroundPanned.store(panned, std::memory_order_relaxed);
     if (panned == wasPanned)
+    {
+        pushTrackRoutes(index); // a track of its own channel count is placed on them
         return false;
+    }
 
-    // A panned track's effects work on its source, not the whole mix: a
-    // chain built for that.
+    // A panned track's effects work on its source, not the whole mix, and
+    // it's as wide as the mix whatever its own channel count: built again
+    // for that.
+    if (trackChannels_[(size_t) index] > 0)
+    {
+        setTrackChannelsNow(index);
+        return true;
+    }
     rebuildTrackEffectChain(index);
     return true;
+}
+
+namespace
+{
+    /** A track's own channel count's speakers: mono, stereo or a mix
+        format's, or none for anything else (as wide as the mix). */
+    juce::AudioChannelSet ownLayoutFor(int channels)
+    {
+        if (channels == 1)
+            return juce::AudioChannelSet::mono();
+        for (int count : speakers::mixChannelCounts())
+            if (count == channels)
+                return speakers::mixLayoutFor(channels);
+        return {};
+    }
+}
+
+juce::AudioChannelSet AudioEngine::trackLayout(int index) const
+{
+    if (index < 0 || index >= kMaxTracks || isPanned(index))
+        return mixLayout_;
+    const auto own = ownLayoutFor(trackChannels_[(size_t) index]);
+    return own.size() > 0 ? own : mixLayout_;
+}
+
+juce::AudioChannelSet AudioEngine::renderLayout(int soloTrack) const
+{
+    return soloTrack >= 0 && soloTrack < kMaxTracks ? trackLayout(soloTrack) : mixLayout_;
+}
+
+std::vector<AudioEngine::ObjectTrack> AudioEngine::objectTracks() const
+{
+    std::vector<ObjectTrack> objects;
+    for (int i = 0; i < kMaxTracks; ++i)
+    {
+        const auto& track = tracks_[(size_t) i];
+        if (! isPanned(i) || track.isBus.load(std::memory_order_relaxed)
+            || track.outputBus.load(std::memory_order_relaxed) >= 0 || ! trackContributesToMix(i))
+            continue;
+        objects.push_back({ i, track.pannedMono.load(std::memory_order_relaxed) ? 1 : 2 });
+    }
+    return objects;
+}
+
+bool AudioEngine::setTrackChannels(int index, int channels)
+{
+    if (index < 0 || index >= kMaxTracks)
+        return false;
+    channels = ownLayoutFor(channels).size() > 0 ? channels : 0;
+    if (trackChannels_[(size_t) index] == channels)
+        return false;
+
+    const auto before = trackLayout(index);
+    trackChannels_[(size_t) index] = channels;
+    if (trackLayout(index) == before)
+        return false; // panned, or the mix's own: nothing to build again
+
+    setTrackChannelsNow(index);
+    return true;
+}
+
+void AudioEngine::setTrackChannelsNow(int index)
+{
+    // The track's width is read plainly on the audio thread, so it changes
+    // only with the callback out, as the mix's does (setMixLayout).
+    deviceManager_.removeAudioCallback(this);
+
+    // Its clips' chains were built for the old width: dropped, for their
+    // clips' next submission to build again.
+    for (auto it = clipChains_.begin(); it != clipChains_.end();)
+    {
+        if (it->second.track == index)
+        {
+            clipPluginChainsChanged_ = clipPluginChainsChanged_ || it->second.hasPlugin();
+            it = clipChains_.erase(it);
+        }
+        else
+            ++it;
+    }
+
+    // With a device, putting the callback back prepares everything again
+    // (audioDeviceAboutToStart); without one, this track is prepared here.
+    const double rate = sampleRate_.load(std::memory_order_relaxed);
+    if (deviceManager_.getCurrentAudioDevice() == nullptr)
+    {
+        if (rate > 0.0)
+            tracks_[(size_t) index].prepare(rate, currentBlockSize_, MixShape::of(trackLayout(index)), mixChannels_);
+        rebuildTrackEffectChain(index);
+        pushTrackRoutes(index, true);
+    }
+
+    deviceManager_.addAudioCallback(this);
+}
+
+void AudioEngine::pushTrackRoutes(int index, bool now)
+{
+    if (index < 0 || index >= kMaxTracks)
+        return;
+
+    // What the routes depend on, past the mix's own speakers (a change to
+    // those prepares every track, now): the track's speakers and theirs.
+    auto&      track    = tracks_[(size_t) index];
+    const auto own      = trackLayout(index);
+    const bool inPlace  = own == mixLayout_;
+    const auto speakers = trackSpeakers_[(size_t) index];
+    const std::pair<int, int> key { inPlace ? 0 : own.size(), inPlace ? 0 : (int) speakers };
+    if (! now && key == routesKey_[(size_t) index])
+        return;
+    routesKey_[(size_t) index] = key;
+
+    auto* routes = inPlace ? nullptr : new ClipRoutes(routeClip(own, mixLayout_, ClipChannels::Both, speakers));
+    if (now)
+        track.setRoutesNow(routes);
+    else
+    {
+        track.collectRetiredRoutes();
+        track.setRoutes(routes);
+    }
+}
+
+void AudioEngine::setBinauralHead(binaural::Head head)
+{
+    if (head == binauralHead_)
+        return;
+
+    // The renderer is the audio thread's while the callback runs: made again
+    // with it out. With a device, putting it back prepares everything again.
+    deviceManager_.removeAudioCallback(this);
+    binauralHead_      = head;
+    const double rate  = sampleRate_.load(std::memory_order_relaxed);
+    if (deviceManager_.getCurrentAudioDevice() == nullptr && rate > 0.0)
+        binaural_.prepare(rate, mixLayout_, binauralHead_);
+    deviceManager_.addAudioCallback(this);
 }
 
 void AudioEngine::setTrackSurroundPan(int index, float angleDegrees, float widthDegrees, float lfe,
@@ -870,10 +1059,11 @@ void AudioEngine::updatePanPair(int index) noexcept
     track.panSecond.store(first == second ? -1 : second, std::memory_order_relaxed);
 }
 
-std::unique_ptr<EffectProcessor> AudioEngine::makeChainNode(const EffectSlotSpec& spec)
+std::unique_ptr<EffectProcessor> AudioEngine::makeChainNode(const EffectSlotSpec& spec,
+                                                            const std::vector<std::pair<int, int>>& groups)
 {
-    if (spec.kind != EffectKind::Plugin && mixGroups_.size() > 1)
-        return makeBuiltInNode(spec.kind, mixGroups_);
+    if (spec.kind != EffectKind::Plugin && groups.size() > 1)
+        return makeBuiltInNode(spec.kind, groups);
     return makeSlotNode(spec);
 }
 
@@ -892,12 +1082,15 @@ void AudioEngine::rebuildTrackEffectChain(int index, double rate)
     if (index < 0 || index >= kMaxTracks)
         return;
 
-    // As wide as the mix, or for a panned track as its source: a pair.
+    // As wide as the track - the mix, or its own channel count - or for a
+    // panned track as its source: a pair.
     const bool narrow = isPanned(index);
+    const auto layout = trackLayout(index);
+    const auto groups = speakers::channelGroups(layout);
     auto       chain  = std::make_unique<EffectChain>();
-    chain->setWidth(narrow ? 2 : mixChannels_);
+    chain->setWidth(narrow ? 2 : layout.size());
     for (const auto& spec : chainStructure_[(size_t) index])
-        if (auto node = narrow ? makeSlotNode(spec) : makeChainNode(spec))
+        if (auto node = narrow ? makeSlotNode(spec) : makeChainNode(spec, groups))
             chain->add(std::move(node));
 
     // Its settings, as last set (see chainParams_). Before it's submitted,
@@ -998,7 +1191,7 @@ void AudioEngine::rebuildMasterEffectChain(double rate)
     auto chain = std::make_unique<EffectChain>();
     chain->setWidth(mixChannels_);
     for (const auto& spec : masterChainStructure_)
-        if (auto node = makeChainNode(spec))
+        if (auto node = makeChainNode(spec, mixGroups_))
             chain->add(std::move(node));
     for (size_t i = 0; i < masterChainParams_.size(); ++i)
         chain->applyParams(i, masterChainParams_[i]);
@@ -1431,6 +1624,7 @@ void AudioEngine::processBlock(juce::AudioBuffer<float>& output, const ProcessCo
         const auto& node = nodes[(size_t) i];
         MixerTrack::Destinations to;
         to.audible = audible[i];
+        to.inPlace = i == soloTrack && tracks_[(size_t) i].ownLayout();
         to.delay   = mixrouting::compensationFor(nodes.data(), kMaxTracks, i, latest);
 
         // A bus already rendered this block (only inside a loop) can't take
@@ -1473,6 +1667,12 @@ void AudioEngine::processBlock(juce::AudioBuffer<float>& output, const ProcessCo
             ++to.keyCount;
         }
 
+        if (soloTrack < 0 && objectChannel_[(size_t) i] >= 0)
+        {
+            to.objectOutput  = &objectBlock_;
+            to.objectChannel = objectChannel_[(size_t) i];
+        }
+
         tracks_[(size_t) i].renderRouted(context, to);
         rendered[(size_t) i] = true;
     }
@@ -1508,8 +1708,14 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
     const double restoreRate = deviceRate > 0.0 ? deviceRate : sampleRate;
     const double bpm         = transport_.tempoMap().tempo();
 
-    // As many channels as the mix has (setMixChannels).
-    const int                channels = mixChannels_;
+    // As many channels as the mix has (setMixChannels), or a stem of a track
+    // of its own channel count as many as that; with objects, theirs after.
+    const auto objects        = options.objects && options.soloTrack < 0 ? objectTracks() : std::vector<ObjectTrack> {};
+    const int  bedChannels    = renderLayout(options.soloTrack).size();
+    int        objectChannels = 0;
+    for (const auto& object : objects)
+        objectChannels += object.channels;
+    const int                channels = bedChannels + objectChannels;
     juce::AudioBuffer<float> output(channels, 0);
     if (sampleRate <= 0.0 || bpm <= 0.0 || lengthBeats <= 0.0)
         return output;
@@ -1568,6 +1774,14 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
     // std::function call out of the inner loop.
     constexpr int kBlocksPerProgressReport = 16;
 
+    // Where each object's channels start among them, for processBlock; put
+    // back to none once the render's done.
+    for (int ch = 0; const auto& object : objects)
+    {
+        objectChannel_[(size_t) object.track] = ch;
+        ch += object.channels;
+    }
+
     bool cancelled = false;
     int  blockIndex = 0;
 
@@ -1586,8 +1800,15 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
         context.streamEpoch = streamer_.beginBlock();
         context.offline     = true;
 
-        juce::AudioBuffer<float> view(output.getArrayOfWritePointers(), channels, pos, n);
+        juce::AudioBuffer<float> view(output.getArrayOfWritePointers(), bedChannels, pos, n);
+        if (objectChannels > 0)
+        {
+            objectBlock_.setSize(objectChannels, n, false, false, true);
+            objectBlock_.clear();
+        }
         processBlock(view, context, options.soloTrack, options.applyMasterBus);
+        for (int ch = 0; ch < objectChannels; ++ch)
+            output.copyFrom(bedChannels + ch, pos, objectBlock_, ch, 0, n);
 
         if (options.onProgress != nullptr && blockIndex % kBlocksPerProgressReport == 0)
         {
@@ -1598,6 +1819,8 @@ juce::AudioBuffer<float> AudioEngine::renderOffline(const OfflineRenderOptions& 
             }
         }
     }
+
+    objectChannel_.fill(-1);
 
     // Back to the *device* rate, not the render rate: everything above was
     // prepared for the export, and leaving it that way would have live
@@ -1653,12 +1876,16 @@ void AudioEngine::prepareAll(double sampleRate, int blockSize)
     varispeedScratch_.setSize(mixChannels_, juce::jmax(1, blockSize));
     varispeed_.prepare(2, juce::jmax(1, blockSize) * 2, juce::jmax(1, blockSize));
 
-    // Every track and bus as wide as the mix, and the mix itself, for a
-    // device too narrow for it, as long as any block a device hands over.
-    for (auto& track : tracks_)
-        track.prepare(sampleRate, blockSize, MixShape::of(mixLayout_));
+    // Every track and bus as wide as the mix, or a track as wide as its own
+    // channel count and mapped into it, and the mix itself, for a device too
+    // narrow for it, as long as any block a device hands over.
+    for (int i = 0; i < kMaxTracks; ++i)
+    {
+        tracks_[(size_t) i].prepare(sampleRate, blockSize, MixShape::of(trackLayout(i)), mixChannels_);
+        pushTrackRoutes(i, true);
+    }
     mixScratch_.setSize(mixChannels_ > 2 ? mixChannels_ : 0, mixChannels_ > 2 ? juce::jmax(8192, blockSize * 2) : 0);
-    binaural_.prepare(sampleRate, mixLayout_);
+    binaural_.prepare(sampleRate, mixLayout_, binauralHead_);
     binauralScratch_.setSize(2, juce::jmax(1, blockSize));
 
     // A chain must be prepared for the rate it will actually run at, and one

@@ -27,6 +27,7 @@ juce_add_gui_app(SoundSplice
 # Everything but the entry point, as one list: the app tests
 # (tests/app_integration) build the same MainComponent the app does.
 set(SOUNDSPLICE_APP_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/CrashReports.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/DarkTitleBar.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Analyze.cpp
@@ -50,7 +51,10 @@ set(SOUNDSPLICE_APP_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Tracks.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_Transport.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/MainComponent_WaveformFiles.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/ThirdPartyNotices.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/KemarHrtf.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/ClapFormat.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
@@ -85,7 +89,8 @@ target_compile_definitions(SoundSplice PRIVATE
   JUCE_USE_CURL=0
   JUCE_USE_CAMERA=0
   JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:SoundSplice,JUCE_PRODUCT_NAME>"
-  JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:SoundSplice,JUCE_VERSION>")
+  JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:SoundSplice,JUCE_VERSION>"
+  SOUNDSPLICE_HOMEPAGE_URL="${PROJECT_HOMEPAGE_URL}")
 
 # -Wfloat-equal (part of juce_recommended_warning_flags below) flags every
 # `==`/`!=` on a float, but this codebase uses exact float equality
@@ -127,9 +132,14 @@ target_link_libraries(SoundSplice
 if(SOUNDSPLICE_LTO)
   target_link_libraries(SoundSplice PUBLIC juce::juce_recommended_lto_flags)
 endif()
+soundsplice_release_symbols(SoundSplice) # a .pdb, for crash reports' minidumps
 
 # ONNX Runtime beside the app, for stem separation - see cmake/onnxruntime.cmake.
 soundsplice_bundle_onnxruntime(SoundSplice NOTICES)
+soundsplice_use_aac_encoder(SoundSplice NOTICES)
+target_link_libraries(SoundSplice PRIVATE clap::headers) # CLAP hosting: engine/ClapFormat.h
+# The third-party notices, for Help > Third-Party Licences - see cmake/notices.cmake.
+target_link_libraries(SoundSplice PRIVATE soundsplice_notices)
 
 # See cmake/pch.cmake.
 soundsplice_precompile(SoundSplice

@@ -1,8 +1,10 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include "CrashReports.h"
 #include "DarkTitleBar.h"
 #include "MainComponent.h"
 #include "PluginProbe.h"
+#include "SettingsLocation.h"
 
 namespace soundsplice
 {
@@ -112,6 +114,12 @@ public:
             quit();
             return;
         }
+
+        // The app's own window, from here on: a crash leaves a report for the
+        // next launch to offer (app/CrashReports.h). Not for the runs above -
+        // a probe crashing is a scan doing its job.
+        app::crashreports::install(app::crashReportsFolder(), getApplicationVersion(),
+                                   juce::String(SOUNDSPLICE_HOMEPAGE_URL) + "/issues/new");
 
         // Before any window: everything takes its colours from it.
         juce::LookAndFeel::setDefaultLookAndFeel(&lookAndFeel);

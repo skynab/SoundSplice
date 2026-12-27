@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -6,6 +7,7 @@
 #include "AppFixture.h"
 #include "CommandTable.h"
 #include "ExportChoice.h"
+#include "StemNaming.h"
 #include "engine/AudioExport.h"
 #include "engine/AudioFormats.h"
 #include "engine/ClipRouting.h"
@@ -266,4 +268,136 @@ TEST_CASE("An AmbiX clip marked as ambisonics is decoded into a 5.1 mix", "[app]
     CHECK(middlePeak(out, 2) > 0.2f);
     CHECK(middlePeak(out, 3) < 1.0e-3f);                 // ambisonics has no LFE
     CHECK_THAT(middlePeak(out, 0), WithinAbs(middlePeak(out, 1), 0.002)); // and no side
+}
+
+TEST_CASE("A track of its own channel count: mono in a stereo mix, its stem one channel, and undone", "[app][multitrack][multichannel][trackchannels]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    const auto source = writeChannels(app, "stereo take", 2);
+    T::open(*app, source);
+    const int track = trackFor(app, source);
+
+    // Channels > Mono: kept with the project, and heard as one channel in
+    // the middle of the pair.
+    T::setTrackChannels(*app, track, 1);
+    REQUIRE(T::history(*app).current().tracks[(size_t) track].channels == 1);
+    CHECK(T::engine(*app).trackLayout(track) == S::mono());
+    const float mono = 0.5f * (levelOf(0) + levelOf(1));
+    const auto  mix  = readAll(exportAs(app, "mono mix", engine::ExportFormat::Wav));
+    REQUIRE(mix.getNumChannels() == 2);
+    CHECK_THAT(middlePeak(mix, 0), WithinAbs(mono, 0.003));
+    CHECK_THAT(middlePeak(mix, 1), WithinAbs(mono, 0.003));
+
+    // A stem of it is one channel.
+    app::ExportChoice choice;
+    choice.options.format        = engine::ExportFormat::Wav;
+    choice.options.sampleRate    = kRate;
+    choice.options.bitsPerSample = 24;
+    choice.options.dither        = false;
+    choice.options.contents      = engine::ExportContents::StemsOnly;
+    choice.tagging               = app::ExportTagging::None;
+    const auto master            = app.folder.getChildFile("stems only.wav");
+    T::exportTo(*app, master, choice);
+    REQUIRE(T::finishJob(*app));
+    const auto stems = app::stemFolderFor(master).findChildFiles(juce::File::findFiles, false, "*.wav");
+    juce::File ours;
+    for (const auto& file : stems)
+        if (file.getFileName().contains(juce::String(T::history(*app).current().tracks[(size_t) track].name)))
+            ours = file;
+    INFO(stems.size() << " stems");
+    REQUIRE(ours.existsAsFile());
+    const auto stem = readAll(ours);
+    REQUIRE(stem.getNumChannels() == 1);
+    CHECK_THAT(middlePeak(stem, 0), WithinAbs(mono, 0.003));
+
+    const auto project = app.folder.getChildFile("mono track.splice");
+    REQUIRE(T::saveProjectTo(*app, project));
+    CHECK(project.loadFileAsString().contains("TRACKCHANNELS 1"));
+
+    // Undone, it's as wide as the mix again.
+    REQUIRE(T::run(*app, commands::undo));
+    CHECK(T::history(*app).current().tracks[(size_t) track].channels == 0);
+    CHECK(T::engine(*app).trackLayout(track) == S::stereo());
+    const auto again = readAll(exportAs(app, "stereo mix", engine::ExportFormat::Wav));
+    CHECK_THAT(middlePeak(again, 0), WithinAbs(levelOf(0), 0.003));
+    CHECK_THAT(middlePeak(again, 1), WithinAbs(levelOf(1), 0.003));
+}
+
+TEST_CASE("Tracks panned around export as ADM objects, and import back onto tracks panned the same", "[app][multitrack][multichannel][adm][objects]")
+{
+    juce::File exported;
+    {
+        AppFixture app;
+        T::workspace(*app, layouts::Workspace::MusicCreation);
+        T::setMixChannels(*app, 6);
+        const auto bed   = writeChannels(app, "bed", 2);
+        const auto voice = writeChannels(app, "voice", 1);
+        T::open(*app, bed);
+        T::open(*app, voice);
+        const int voiceTrack = trackFor(app, voice);
+
+        // The voice panned around, from 80 degrees left at the start to 80
+        // right two beats (a second) in, past the front.
+        T::setTrackSpeakers(*app, voiceTrack, (int) engine::TrackSpeakers::Panned);
+        T::history(*app).edit("Move the voice", [voiceTrack](model::Song& s)
+        {
+            auto& lane = s.tracks[(size_t) voiceTrack].laneFor(model::TrackParam::SurroundAngle);
+            lane.addPoint(0.0, -80.0f);
+            lane.addPoint(2.0, 80.0f);
+        });
+        T::syncEngine(*app);
+
+        app::ExportChoice choice;
+        choice.options.format          = engine::ExportFormat::Bw64;
+        choice.options.sampleRate      = kRate;
+        choice.options.bitsPerSample   = 24;
+        choice.options.dither          = false;
+        choice.options.pannedAsObjects = true;
+        choice.tagging                 = app::ExportTagging::None;
+        exported                       = app.folder.getParentDirectory().getChildFile("objects export.wav");
+        T::exportTo(*app, exported, choice);
+        REQUIRE(T::finishJob(*app));
+        REQUIRE(exported.existsAsFile());
+
+        // The bed's six and the voice's one; the voice where it is, as ADM
+        // has it - from 80 to the left to 80 to the right - not in the bed.
+        const auto mix = readAll(exported);
+        REQUIRE(mix.getNumChannels() == 7);
+        CHECK_THAT(middlePeak(mix, 6), WithinAbs(levelOf(0), 0.003));
+        CHECK(middlePeak(mix, 4) < 1.0e-4f);
+        const auto reading = engine::audioformats::admReadingOf(exported);
+        REQUIRE(reading);
+        REQUIRE(reading->objects.size() == 1);
+        const auto& blocks = reading->objects[0].channels[0];
+        REQUIRE(blocks.size() > 5);
+        CHECK(blocks.front().azimuth == Catch::Approx(80.0));
+        CHECK(blocks.back().azimuth == Catch::Approx(-80.0));
+    }
+
+    // Brought into another project: the bed on a track, the voice on one
+    // panned around, its angle automated as it was.
+    AppFixture other;
+    T::workspace(*other, layouts::Workspace::MusicCreation);
+    T::setMixChannels(*other, 6);
+    const int before = (int) T::history(*other).current().tracks.size();
+    T::open(*other, exported);
+    const auto& tracks = T::history(*other).current().tracks;
+    REQUIRE((int) tracks.size() == before + 2);
+    const auto& bedTrack   = tracks[(size_t) before];
+    const auto& voiceTrack = tracks[(size_t) before + 1];
+    CHECK(bedTrack.speakers == 0);
+    REQUIRE(bedTrack.clips.size() == 1);
+    CHECK(AppFixture::secondsIn(juce::File(juce::String::fromUTF8(bedTrack.clips[0].audioFile.c_str()))) > 1.0);
+    CHECK(voiceTrack.speakers == (int) engine::TrackSpeakers::Panned);
+    CHECK(voiceTrack.surroundAngle == Catch::Approx(-80.0).margin(0.5));
+    const auto* lane = voiceTrack.lane(model::TrackParam::SurroundAngle);
+    REQUIRE(lane != nullptr);
+    CHECK(lane->valueAt(1.0) == Catch::Approx(0.0).margin(2.0));
+    CHECK(lane->valueAt(3.0) == Catch::Approx(80.0).margin(0.5));
+
+    // One undo takes it all back.
+    REQUIRE(T::run(*other, commands::undo));
+    CHECK((int) T::history(*other).current().tracks.size() == before);
+    exported.deleteFile();
 }

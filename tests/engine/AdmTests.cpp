@@ -1,6 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <catch2/catch_approx.hpp>
+
 #include <engine/Adm.h>
+#include <engine/AdmRead.h>
+#include <engine/AdmXml.h>
 
 #include <algorithm>
 #include <cstring>
@@ -268,4 +272,168 @@ TEST_CASE("ADM's chunks go on the end of a RIFF or a BW64, its size grown to hol
     const Bytes aiff { 'F', 'O', 'R', 'M', 4, 0, 0, 0, 'A', 'I', 'F', 'F' };
     CHECK_FALSE(appendPatches(readerOf(aiff), aiff.size(), chunks));
     CHECK_FALSE(waveChunk(readerOf(aiff), aiff.size(), "chna"));
+}
+
+TEST_CASE("The axml reader takes ADM as tools write it", "[engine][adm][axml]")
+{
+    const auto doc = xml::parse("\xef\xbb\xbf<?xml version=\"1.0\"?>\n<!-- a comment -->\n"
+                                "<adm:ebuCoreMain xmlns:adm=\"urn:x\"><adm:audioObject adm:audioObjectID='AO_1001' "
+                                "audioObjectName=\"Drums &amp; &quot;Bass&quot; &#233;\">"
+                                "<audioTrackUIDRef> ATU_00000001 </audioTrackUIDRef><!-- in the middle -->"
+                                "<note><![CDATA[a < b]]></note><empty/></adm:audioObject></adm:ebuCoreMain>");
+    REQUIRE(doc);
+    CHECK(doc->name == "ebuCoreMain");
+    const auto* object = doc->first("audioObject");
+    REQUIRE(object != nullptr);
+    CHECK(*object->attribute("audioObjectID") == "AO_1001");
+    CHECK(*object->attribute("audioObjectName") == "Drums & \"Bass\" \xc3\xa9");
+    CHECK(object->first("audioTrackUIDRef")->trimmed() == "ATU_00000001");
+    CHECK(object->first("note")->text == "a < b");
+    CHECK(object->first("empty") != nullptr);
+    CHECK(object->all("audioTrackUIDRef").size() == 1);
+
+    CHECK_FALSE(xml::parse("<a><b></a>"));
+    CHECK_FALSE(xml::parse("<a attr=unquoted/>"));
+    CHECK_FALSE(xml::parse(""));
+}
+
+TEST_CASE("ADM times are written to the hundred-thousandth and read either way BS.2076 has them", "[engine][adm][axml]")
+{
+    CHECK(timeText(0.0) == "00:00:00.00000");
+    CHECK(timeText(3725.123456) == "01:02:05.12346");
+    CHECK(*detail::parseTime("01:02:05.12346") == Catch::Approx(3725.12346));
+    CHECK(*detail::parseTime("00:00:01.24000S48000") == Catch::Approx(1.5)); // 24000 of 48000
+    CHECK_FALSE(detail::parseTime("5.0"));
+}
+
+TEST_CASE("Objects go after the bed in a file's chna and axml, and read back where they are", "[engine][adm][objects]")
+{
+    // A 5.1 bed, then a mono object that turns from 30 degrees left to 90
+    // right, and a still stereo one.
+    const auto bed = *layoutFor(0x3f, 6, 0);
+    Object     turning { "Voice & Echo", { { { 0.0, 1.0, 30.0, 0.0, 1.0 }, { 1.0, 1.0, -90.0, 10.0, 0.8 } } } };
+    Object     wide { "Pad", { { { 0.0, 0.0, 45.0, 0.0, 1.0 } }, { { 0.0, 0.0, -45.0, 0.0, 1.0 } } } };
+    const std::vector<Object> objects { turning, wide };
+
+    const auto chna = chnaBody(bed, objects);
+    REQUIRE(chna.size() == 4 + 40 * 9);
+    const auto tracks = parseChna(chna.data(), chna.size());
+    REQUIRE(tracks);
+    CHECK((*tracks)[6].trackFormat == "at_00031001_01");
+    CHECK((*tracks)[6].pack == "ap_00031001");
+    CHECK((*tracks)[8].pack == "ap_00031002");
+    CHECK((*tracks)[8].uid == "atu_00000009");
+
+    const auto text = axml(bed, "Mix", "", 48000, 24, objects);
+    CHECK(text.find("<audioObjectIDRef>AO_1002</audioObjectIDRef>") != std::string::npos);
+    CHECK(text.find("typeDefinition=\"Objects\"") != std::string::npos);
+    CHECK(text.find("audioObjectName=\"Voice &amp; Echo\"") != std::string::npos);
+    CHECK(text.find("rtime=\"00:00:01.00000\" duration=\"00:00:01.00000\"") != std::string::npos);
+    CHECK(text.find("<audioTrackFormat audioTrackFormatID=\"AT_00031003_01\"") != std::string::npos);
+    REQUIRE(xml::parse(text));
+
+    const auto reading = read(*tracks, text, 9);
+    REQUIRE(reading);
+    for (int ch = 0; ch < 6; ++ch)
+        CHECK(reading->channels[(size_t) ch].kind == Meaning::Kind::Speaker);
+    CHECK(reading->channels[6] == Meaning { Meaning::Kind::Object, -1, -1, true, 0 });
+    CHECK(reading->channels[8].object == 1);
+    REQUIRE(reading->objects.size() == 2);
+    CHECK(reading->objects[0].name == "Voice & Echo");
+    CHECK(reading->objectChannels[1] == std::vector<int> { 7, 8 });
+    REQUIRE(reading->objects[0].channels.size() == 1);
+    const auto& blocks = reading->objects[0].channels[0];
+    REQUIRE(blocks.size() == 2);
+    CHECK(blocks[1].start == Catch::Approx(1.0));
+    CHECK(blocks[1].duration == Catch::Approx(1.0));
+    CHECK(blocks[1].azimuth == Catch::Approx(-90.0));
+    CHECK(blocks[1].elevation == Catch::Approx(10.0));
+    CHECK(blocks[1].distance == Catch::Approx(0.8));
+    CHECK(reading->objects[1].channels[1][0].azimuth == Catch::Approx(-45.0));
+
+    // With objects among them, its channels aren't speakers; its bed is.
+    CHECK_FALSE(statedBy(*reading));
+    const auto [mask, channels] = bedOf(*reading);
+    CHECK(mask == 0x3fu);
+    CHECK(channels == std::vector<int> { 0, 1, 2, 3, 4, 5 });
+}
+
+TEST_CASE("A file's own speakers are read from its axml: by label, by where they are, and its LFE by its filter", "[engine][adm][axml]")
+{
+    // Four channels of a pack of its own, as another tool might write them:
+    // a label, a URN label, a position, and an LFE known by its low-pass.
+    const std::string text = R"(<?xml version="1.0"?>
+<ebuCoreMain><coreMetadata><format><audioFormatExtended>
+  <audioChannelFormat audioChannelFormatID="AC_00011001" typeDefinition="DirectSpeakers">
+    <audioBlockFormat audioBlockFormatID="AB_00011001_00000001"><speakerLabel>M+030</speakerLabel></audioBlockFormat>
+  </audioChannelFormat>
+  <audioChannelFormat audioChannelFormatID="AC_00011002" typeLabel="0001">
+    <audioBlockFormat><speakerLabel>urn:itu:bs:2051:0:speaker:M-030</speakerLabel></audioBlockFormat>
+  </audioChannelFormat>
+  <audioChannelFormat audioChannelFormatID="AC_00011003" typeDefinition="DirectSpeakers">
+    <audioBlockFormat><position coordinate="azimuth">1.5</position><position coordinate="elevation">0</position></audioBlockFormat>
+  </audioChannelFormat>
+  <audioChannelFormat audioChannelFormatID="AC_00011004" typeDefinition="DirectSpeakers">
+    <frequency typeDefinition="lowPass">120</frequency>
+    <audioBlockFormat><speakerLabel>SUB</speakerLabel></audioBlockFormat>
+  </audioChannelFormat>
+  <audioStreamFormat audioStreamFormatID="AS_00011001"><audioChannelFormatIDRef>AC_00011001</audioChannelFormatIDRef></audioStreamFormat>
+  <audioTrackFormat audioTrackFormatID="AT_00011001_01"><audioStreamFormatIDRef>AS_00011001</audioStreamFormatIDRef></audioTrackFormat>
+  <audioStreamFormat audioStreamFormatID="AS_00011002"><audioChannelFormatIDRef>AC_00011002</audioChannelFormatIDRef></audioStreamFormat>
+  <audioTrackFormat audioTrackFormatID="AT_00011002_01"><audioStreamFormatIDRef>AS_00011002</audioStreamFormatIDRef></audioTrackFormat>
+</audioFormatExtended></format></coreMetadata></ebuCoreMain>)";
+
+    // Two through track formats, two named by their channel formats, as
+    // BS.2076-2 allows.
+    const std::vector<Track> tracks { { 1, "at_00011001_01", "ap_00011001", "atu_00000001" },
+                                      { 2, "at_00011002_01", "ap_00011001", "atu_00000002" },
+                                      { 3, "ac_00011003_00", "ap_00011001", "atu_00000003" },
+                                      { 4, "ac_00011004_00", "ap_00011001", "atu_00000004" } };
+    const auto reading = read(tracks, text, 4);
+    REQUIRE(reading);
+    CHECK(reading->channels[0].bit == 0);
+    CHECK(reading->channels[1].bit == 1);
+    CHECK(reading->channels[2].bit == 2);
+    CHECK(reading->channels[3].bit == 3);
+    CHECK(statedBy(*reading) == layouttags::Stated { 0xf, 0 });
+
+    // Common definitions need no axml at all.
+    const auto quad = chnaBody(*layoutFor(0x33, 4, 0));
+    CHECK(statedBy(*read(*parseChna(quad.data(), quad.size()), "", 4)) == layouttags::Stated { 0x33, 0 });
+
+    // A track that leads nowhere is a channel it can't tell; a chna short of
+    // a channel, nothing.
+    const auto lost = read({ { 1, "at_00011009_01", "ap_00011001", "" } }, text, 1);
+    REQUIRE(lost);
+    CHECK(lost->channels[0].kind == Meaning::Kind::Unknown);
+    CHECK_FALSE(read({ { 1, "at_00010001_01", "", "" } }, text, 2));
+}
+
+TEST_CASE("A file's own HOA is read by order and degree, and only SN3D in ACN order is AmbiX", "[engine][adm][axml]")
+{
+    std::string text = "<ebuCoreMain>";
+    std::vector<Track> tracks;
+    for (int acn = 0; acn < 4; ++acn)
+    {
+        const int  order = acn == 0 ? 0 : 1, degree = acn == 0 ? 0 : (acn == 1 ? -1 : acn == 2 ? 0 : 1);
+        const auto id    = "AC_0004100" + std::to_string(acn + 1);
+        text += "<audioChannelFormat audioChannelFormatID=\"" + id + "\" typeDefinition=\"HOA\"><audioBlockFormat><order>"
+              + std::to_string(order) + "</order><degree>" + std::to_string(degree) + "</degree></audioBlockFormat></audioChannelFormat>";
+        tracks.push_back({ acn + 1, "ac_0004100" + std::to_string(acn + 1) + "_00", "ap_00041001", "" });
+    }
+    text += "</ebuCoreMain>";
+
+    const auto ambix = read(tracks, text, 4);
+    REQUIRE(ambix);
+    CHECK(ambix->channels[3].acn == 3);
+    CHECK(statedBy(*ambix) == layouttags::Stated { 0, 1 });
+
+    // N3D, said in the pack, isn't.
+    const auto n3d = text.substr(0, text.size() - 14)
+                   + "<audioPackFormat audioPackFormatID=\"AP_00041001\"><normalization>N3D</normalization>"
+                     "<audioChannelFormatIDRef>AC_00041001</audioChannelFormatIDRef></audioPackFormat></ebuCoreMain>";
+    const auto other = read(tracks, n3d, 4);
+    REQUIRE(other);
+    CHECK_FALSE(other->channels[0].sn3d);
+    CHECK_FALSE(statedBy(*other));
 }

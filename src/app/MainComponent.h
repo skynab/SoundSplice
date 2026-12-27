@@ -68,6 +68,7 @@
 #include "AudioEditorPane.h"
 #include "MasteringPane.h"
 #include "WorkspaceLayouts.h"
+#include "UpdateCheck.h"
 #include "FileBrowserPanel.h"
 #include "LevelMeter.h"
 #include "LoudnessReadout.h"
@@ -425,6 +426,7 @@ private:
     std::vector<int>       arrangementEditTracks() const;
     void                   splitClipsAtPlayhead();
     void                   joinArrangementClips();
+    void                   closeArrangementGaps();
     void                   duplicateTimeSelection();
     void                   showDetachAtSilencesDialog();
     void                   detachAtSilences(float thresholdDb, double minSilenceSeconds);
@@ -614,6 +616,7 @@ private:
 
     /** Where destructive edits write their output. */
     juce::File             editsDirectory() const;
+    bool                   importAdmObjects(const juce::File& file, double startBeats);
 
     /** The selected clip's audio as a sample sequence (engine/SampleSequence.h)
         and the samples of it the clip plays. Opening one reads no samples. */
@@ -767,6 +770,16 @@ private:
     int                    pluginStateSyncTicks_ = 0;
     void                   showPluginManager();
     void                   showKeyboardShortcuts();
+
+    // Help: what this build is, and whether there's a newer release - asked
+    // only when the user chooses Check for Updates, never on its own.
+    void                   showAbout();
+    void                   showLicences();
+    void                   offerCrashReport();
+    void                   showCrashReports();
+    void                   checkForUpdates();
+    void                   showUpdateOutcome(int status, const juce::String& body);
+    app::updates::Fetcher  updateFetcher_;
     void                   startProject(const model::Song& song);
     void                   newFromTemplate(model::Song song);
     juce::File             templatesFolder() const;
@@ -806,6 +819,7 @@ private:
     // The plugin manager while it's open, to refresh after a scan.
     juce::Component::SafePointer<class PluginManagerDialog> pluginManager_;
     juce::Component::SafePointer<KeyboardShortcutsDialog>   shortcutsDialog_;
+    juce::Component::SafePointer<class LicencesDialog>      licencesDialog_;
     juce::Component::SafePointer<MacrosDialog>              macrosDialog_;
     juce::Component::SafePointer<PreferencesDialog>         preferencesDialog_;
 
@@ -831,6 +845,7 @@ private:
     juce::Component::SafePointer<RenderQueueDialog> renderQueueDialog_;
     CommandSpy                     commandSpy_;
     void                   setTrackEditGroup(int trackIndex, int group);
+    void                   setTrackChannels(int trackIndex, int channels);
     void                   addBusTrack();
     void                   toggleClipWarp(int trackIndex, int clipId);
     void                   detectClipTempo(int trackIndex, int clipId);
@@ -839,6 +854,7 @@ private:
     double                 tempoAtPlayhead() const;
     void                   afterTempoEdit();
     void                   editTempoChangeAt(double beat);
+    void                   setTempoChangeAt(double beat, double bpm);
     void                   removeTempoChangeAt(double beat);
     void                   toggleTempoRamp(double beat);
     void                   moveTempoChange(double from, double to);
@@ -887,6 +903,10 @@ private:
     void                   endSurroundPanDrag(int trackId);
     PendingDrag<int, SurroundPanner::Position> surroundPanDrag_;
     void                   moveClipToTrack(int srcTrackIndex, int clipIndex, int destTrackIndex, double newStartBeats);
+    // Several clips selected together (ArrangementView::selectedClipIds):
+    // moved as one, and deleted as one.
+    bool                   moveClipsTogether(const std::vector<int>& clipIds, double deltaBeats, int deltaTracks);
+    void                   deleteClips(const std::vector<int>& clipIds);
     void                   setTimeSignature(int numerator, int denominator);
     void                   updateTimeSignatureControls();
     void                   layoutLeftPane();
@@ -987,6 +1007,9 @@ private:
     unsigned long long autosavedStateId_ = 0;
     double             lastAutosaveMs_   = 0.0;
     bool               recoveryPending_  = false;
+    // A crash report the last run left, to tell of once the window is up and
+    // any recovery question answered (offerCrashReport).
+    bool               crashReportToOffer_ = false;
 
     // How time is counted (bars and beats, a clock, samples or timecode) and
     // the timecode frame rate: app preferences, not project data (see the

@@ -10,7 +10,14 @@
 #include <opusfile.h>
 #include <wavpack.h>
 
+#if SOUNDSPLICE_VOAACENC
+ #include <cmnMemory.h>
+ #include <voAAC.h>
+#endif
+
 #include "engine/Adm.h"
+#include "engine/Mp4Writer.h"
+#include "engine/AdmRead.h"
 #include "engine/ChannelLayoutTags.h"
 #include "engine/Dither.h"
 #include "engine/Resample.h"
@@ -1015,11 +1022,20 @@ namespace audioformats
         if (wave)
         {
             // ADM's chna, where there is one, says more than the header can:
-            // an ADM file's mask is often 0, or missing.
+            // an ADM file's mask is often 0, or missing. Its common
+            // definitions are known; what the file defines for itself, its
+            // axml says (adm::read).
             if (const auto chna = adm::waveChunk(read, length, "chna"))
                 if (const auto tracks = adm::parseChna(chna->data(), chna->size()))
+                {
                     if (const auto stated = adm::statedBy(*tracks, channels))
                         return layoutStated(*stated, channels);
+                    const auto axml = adm::waveChunk(read, length, "axml");
+                    const auto text = axml ? std::string(axml->begin(), axml->end()) : std::string();
+                    if (const auto reading = adm::read(*tracks, text, channels))
+                        if (const auto stated = adm::statedBy(*reading))
+                            return layoutStated(*stated, channels);
+                }
             return fromReader;
         }
 
@@ -1090,6 +1106,34 @@ namespace audioformats
     bool writeAdm(const juce::File& file, const juce::AudioChannelSet& layout, double sampleRate, int bitDepth,
                   const juce::String& name)
     {
+        return writeAdm(file, layout, sampleRate, bitDepth, name, {});
+    }
+
+    std::optional<adm::Reading> admReadingOf(const juce::File& file)
+    {
+        juce::FileInputStream in(file);
+        if (in.failedToOpen())
+            return std::nullopt;
+        const auto read   = readerOver(in);
+        const auto length = (std::uint64_t) in.getTotalLength();
+        const auto chna   = adm::waveChunk(read, length, "chna");
+        if (! chna)
+            return std::nullopt;
+        const auto tracks = adm::parseChna(chna->data(), chna->size());
+        if (! tracks)
+            return std::nullopt;
+
+        // As many channels as it lists, the most the chna names.
+        int channels = 0;
+        for (const auto& track : *tracks)
+            channels = juce::jmax(channels, track.index); // not std::max: Windows' headers make max a macro here
+        const auto axml = adm::waveChunk(read, length, "axml");
+        return adm::read(*tracks, axml ? std::string(axml->begin(), axml->end()) : std::string(), channels);
+    }
+
+    bool writeAdm(const juce::File& file, const juce::AudioChannelSet& layout, double sampleRate, int bitDepth,
+                  const juce::String& name, const std::vector<adm::Object>& objects)
+    {
         const int  channels = layout.size();
         const int  order    = layout.getAmbisonicOrder();
         const auto admed    = adm::layoutFor(order > 0 ? 0u : speakers::maskFor(layout), channels, order);
@@ -1100,14 +1144,14 @@ namespace audioformats
         const auto packName = channels >= 4 && channels <= 8 ? speakers::mixFormatName(channels)
                                                              : juce::String(channels) + " speakers";
         const auto xml      = adm::axml(*admed, name.toStdString(), packName.toStdString(),
-                                        (int) std::lround(sampleRate), bitDepth);
+                                        (int) std::lround(sampleRate), bitDepth, objects);
         std::optional<std::vector<pcmcontainer::Patch>> patches;
         {
             juce::FileInputStream in(file);
             if (in.failedToOpen())
                 return false;
             patches = adm::appendPatches(readerOver(in), (std::uint64_t) in.getTotalLength(),
-                                         { { "chna", adm::chnaBody(*admed) },
+                                         { { "chna", adm::chnaBody(*admed, objects) },
                                            { "axml", std::vector<std::uint8_t>(xml.begin(), xml.end()) } });
         }
         return patches && applyPatches(file, *patches);
@@ -1469,6 +1513,96 @@ bool audioformats::writeM4a(const juce::File& file, const juce::AudioBuffer<floa
     }
     ok = ExtAudioFileDispose(out) == noErr && ok;
     return ok;
+   #else
+    // No system encoder: VisualOn's, where it's built in (writeM4aPortable).
+    return writeM4aPortable(file, audio, sampleRate, bitrateKbps);
+   #endif
+}
+
+bool audioformats::writeM4aPortable(const juce::File& file, const juce::AudioBuffer<float>& audio, double sampleRate,
+                                    int bitrateKbps)
+{
+   #if SOUNDSPLICE_VOAACENC
+    const int channels = audio.getNumChannels();
+    const int rate     = (int) std::lround(sampleRate);
+    const int total    = audio.getNumSamples();
+    if (channels < 1 || channels > 2 || total <= 0 || ! mp4writer::sampleRateIndex(rate))
+        return false;
+
+    VO_AUDIO_CODECAPI api {};
+    if (voGetAACEncAPI(&api) != VO_ERR_NONE)
+        return false;
+    VO_MEM_OPERATOR memory {};
+    memory.Alloc = cmnMemAlloc;
+    memory.Copy  = cmnMemCopy;
+    memory.Free  = cmnMemFree;
+    memory.Set   = cmnMemSet;
+    memory.Check = cmnMemCheck;
+    VO_CODEC_INIT_USERDATA user {};
+    user.memflag = VO_IMF_USERMEMOPERATOR;
+    user.memData = &memory;
+    VO_HANDLE handle = nullptr;
+    if (api.Init(&handle, VO_AUDIO_CodingAAC, &user) != VO_ERR_NONE || handle == nullptr)
+        return false;
+    const std::unique_ptr<void, std::function<void(void*)>> release(handle, [&api](void* h) { api.Uninit(h); });
+
+    AACENC_PARAM params {};
+    params.sampleRate = rate;
+    params.bitRate    = juce::jlimit(32, 320, bitrateKbps) * 1000;
+    params.nChannels  = (short) channels;
+    params.adtsUsed   = 0; // raw frames: the MP4 says what they are
+    if (api.SetParam(handle, VO_PID_AAC_ENCPARAM, &params) != VO_ERR_NONE)
+        return false;
+
+    mp4writer::AacStream stream;
+    stream.sampleRate   = rate;
+    stream.channels     = channels;
+    stream.bitrate      = params.bitRate;
+    stream.encoderDelay = kVoAacEncDelay;
+    stream.samples      = total;
+
+    // A frame of 16-bit PCM at a time, then silence until the delay and the
+    // last of the audio have come out.
+    constexpr int                 kFrame = mp4writer::kFrameLength;
+    const int                     feeds  = (total + kVoAacEncDelay + kFrame - 1) / kFrame + 1;
+    std::vector<std::int16_t>     pcm((size_t) (kFrame * channels));
+    std::vector<std::uint8_t>     out(20480);
+    for (int f = 0; f < feeds; ++f)
+    {
+        for (int i = 0; i < kFrame; ++i)
+        {
+            const int at = f * kFrame + i;
+            for (int c = 0; c < channels; ++c)
+            {
+                const float v = at < total ? juce::jlimit(-1.0f, 1.0f, audio.getSample(c, at)) : 0.0f;
+                pcm[(size_t) (i * channels + c)] = (std::int16_t) std::lround(v * 32767.0f);
+            }
+        }
+        VO_CODECBUFFER input {};
+        input.Buffer = reinterpret_cast<VO_PBYTE>(pcm.data());
+        input.Length = (VO_U32) (pcm.size() * sizeof(std::int16_t));
+        if (api.SetInputData(handle, &input) != VO_ERR_NONE)
+            return false;
+
+        // Every frame it has for that input.
+        for (;;)
+        {
+            VO_CODECBUFFER      output {};
+            VO_AUDIO_OUTPUTINFO info {};
+            output.Buffer      = out.data();
+            output.Length      = (VO_U32) out.size();
+            const auto result  = api.GetOutputData(handle, &output, &info);
+            if (result == VO_ERR_INPUT_BUFFER_SMALL)
+                break;
+            if (result != VO_ERR_NONE)
+                return false;
+            if (output.Length > 0)
+                stream.frames.emplace_back(out.begin(), out.begin() + output.Length);
+        }
+    }
+
+    const auto bytes = mp4writer::m4a(stream);
+    return bytes && file.replaceWithData(bytes->data(), bytes->size());
    #else
     juce::ignoreUnused(file, audio, sampleRate, bitrateKbps);
     return false;

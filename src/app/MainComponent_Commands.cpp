@@ -1,6 +1,7 @@
 #include "MainComponentInternal.h"
 
 #include "CommandTable.h"
+#include "LicencesDialog.h"
 #include "model/Templates.h"
 #include "model/Markers.h"
 
@@ -189,6 +190,7 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
 
         case commands::splitAtPlayhead:
         case commands::joinClips:
+        case commands::closeGaps:
         case commands::detachAtSilences:
             info.setActive(! arrangementEditTracks().empty());
             break;
@@ -437,6 +439,14 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
             info.setActive(! openFiles_.isEmpty());
             break;
 
+        case commands::checkForUpdates:
+            info.setActive(! updateFetcher_.busy());
+            break;
+
+        case commands::crashReports:
+            info.setActive(! app::crashreports::reports(app::crashReportsFolder()).isEmpty());
+            break;
+
         default:
             break;
     }
@@ -473,6 +483,12 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::batchProcess:     startBatchProcess(); break;
         case commands::commandPalette:   showCommandPalette(); break;
         case commands::keyboardShortcuts: showKeyboardShortcuts(); break;
+        case commands::aboutApp:         showAbout(); break;
+        case commands::checkForUpdates:  checkForUpdates(); break;
+        case commands::releaseNotes:     juce::URL(homepageUrl() + "/releases").launchInDefaultBrowser(); break;
+        case commands::reportProblem:    juce::URL(homepageUrl() + "/issues/new").launchInDefaultBrowser(); break;
+        case commands::crashReports:     showCrashReports(); break;
+        case commands::thirdPartyLicences: showLicences(); break;
         case commands::recordMacro:      toggleMacroRecording(); break;
         case commands::manageMacros:     showMacros(); break;
         case commands::runMacroOnFiles:  chooseMacroForFiles(); break;
@@ -631,6 +647,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         case commands::duplicateClip:   duplicateClip(); break;
         case commands::splitAtPlayhead: splitClipsAtPlayhead(); break;
         case commands::joinClips:       joinArrangementClips(); break;
+        case commands::closeGaps:       closeArrangementGaps(); break;
         case commands::duplicateSelection: duplicateTimeSelection(); break;
         case commands::detachAtSilences: showDetachAtSilencesDialog(); break;
         case commands::findZeroCrossings: snapTimeSelectionToZeroCrossings(); break;
@@ -889,7 +906,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
 
 juce::StringArray MainComponent::getMenuBarNames()
 {
-    return { "File", "Edit", "View", "Markers", "Transport", "Generate", "Analyze", "Favorites", "Tools" };
+    return { "File", "Edit", "View", "Markers", "Transport", "Generate", "Analyze", "Favorites", "Tools", "Help" };
 }
 
 juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce::String&)
@@ -1007,6 +1024,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addSeparator();
         add(commands::splitAtPlayhead);
         add(commands::joinClips);
+        add(commands::closeGaps);
         add(commands::crossfadeClips);
         add(commands::crossfadeTracks);
         add(commands::duplicateSelection);
@@ -1238,6 +1256,16 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         add(commands::commandPalette);
         add(commands::keyboardShortcuts);
     }
+    else if (topLevelMenuIndex == 9) // Help
+    {
+        add(commands::releaseNotes);
+        add(commands::reportProblem);
+        add(commands::crashReports);
+        menu.addSeparator();
+        add(commands::checkForUpdates);
+        add(commands::thirdPartyLicences);
+        add(commands::aboutApp);
+    }
 
     return menu;
 }
@@ -1339,6 +1367,161 @@ std::vector<palette::Entry> MainComponent::paletteEntries()
     }
 
     return entries;
+}
+
+/** About SoundSplice: the version, what it's built with and under what
+    licences, with the way to Third-Party Licences. */
+void MainComponent::showAbout()
+{
+    if (headless_)
+        return;
+    auto options = juce::MessageBoxOptions()
+                       .withIconType(juce::MessageBoxIconType::InfoIcon)
+                       .withTitle("About SoundSplice")
+                       .withMessage(juce::String("SoundSplice ") + JUCE_APPLICATION_VERSION_STRING + "\n"
+                                    + "An audio editor. Its own code is free under the MIT licence; as distributed, it's "
+                                      "under the AGPLv3, which JUCE comes under.\n\n"
+                                    + "Built with " + juce::SystemStats::getJUCEVersion()
+                                    + " and other open-source libraries and data: Third-Party Licences lists them all, "
+                                      "with their licences.\n\n"
+                                    + homepageUrl())
+                       .withButton("Third-Party Licences...")
+                       .withButton("OK")
+                       .withAssociatedComponent(this);
+
+    juce::AlertWindow::showAsync(options, [safe = juce::Component::SafePointer<MainComponent>(this)](int result)
+    {
+        if (result == 1 && safe != nullptr)
+            safe->showLicences();
+    });
+}
+
+/** Help > Third-Party Licences: what SoundSplice is built with, the licence
+    each comes under, and the licences in full - this build's own notices
+    (cmake/notices.cmake). */
+void MainComponent::showLicences()
+{
+    if (headless_)
+        return;
+    if (licencesDialog_ != nullptr)
+    {
+        if (auto* window = licencesDialog_->findParentComponentOfClass<juce::DialogWindow>())
+            window->toFront(true);
+        return;
+    }
+
+    auto dialog     = std::make_unique<LicencesDialog>(notices::thisBuild());
+    licencesDialog_ = dialog.get();
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(dialog.release());
+    options.dialogTitle                  = "Third-Party Licences";
+    options.dialogBackgroundColour       = getLookAndFeel().findColour(juce::ResizableWindow::backgroundColourId);
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar            = true;
+    options.resizable                    = true;
+    options.launchAsync();
+}
+
+/** The first launch after a crash: says a report was saved, and offers to
+    show it or to report the problem with it. Told once - Help > Crash
+    Reports shows them after. */
+void MainComponent::offerCrashReport()
+{
+    const auto folder = app::crashReportsFolder();
+    const auto fresh  = app::crashreports::unseen(folder);
+    if (headless_ || fresh.isEmpty())
+        return;
+    app::crashreports::markSeen(folder);
+
+    const auto newest = fresh.getLast();
+    auto       options = juce::MessageBoxOptions()
+                       .withIconType(juce::MessageBoxIconType::WarningIcon)
+                       .withTitle("SoundSplice Quit Unexpectedly")
+                       .withMessage((fresh.size() == 1 ? juce::String("SoundSplice crashed the last time it ran. ")
+                                                       : "SoundSplice has crashed " + juce::String(fresh.size()) + " times since you were last told. ")
+                                    + "A report of where was saved on this computer; nothing has been sent.\n\n"
+                                      "To help fix it, report the problem on GitHub and attach the report.")
+                       .withButton("Show Report")
+                       .withButton("Report a Problem...")
+                       .withButton("Close")
+                       .withAssociatedComponent(this);
+
+    juce::AlertWindow::showAsync(options, [newest](int result)
+    {
+        if (result == 1 || result == 2)
+            newest.revealToUser();
+        if (result == 2)
+            juce::URL(homepageUrl() + "/issues/new").launchInDefaultBrowser();
+    });
+}
+
+/** Help > Crash Reports: the newest, picked out among the others. */
+void MainComponent::showCrashReports()
+{
+    const auto folder = app::crashReportsFolder();
+    const auto all    = app::crashreports::reports(folder);
+    if (all.isEmpty())
+        return;
+    app::crashreports::markSeen(folder);
+    if (! headless_)
+        all.getLast().revealToUser();
+}
+
+/** Check for Updates: GitHub's latest release against this build, on a thread
+    so the window doesn't wait on the network. Where this build can't ask over
+    HTTPS (Linux, without curl), the latest release's page instead. */
+void MainComponent::checkForUpdates()
+{
+    if (headless_)
+        return; // a test or a headless render never goes to the network
+
+    if constexpr (! app::updates::canAskHere())
+    {
+        juce::URL(app::updates::latestReleasePage(homepageUrl())).launchInDefaultBrowser();
+        showStatus(juce::String("Opened the latest release's page. This is ") + JUCE_APPLICATION_VERSION_STRING + ".");
+        return;
+    }
+
+    showStatus("Checking for updates...");
+    updateFetcher_.fetch(app::updates::latestReleaseApi(homepageUrl()),
+                         // GitHub's API turns away a request that doesn't name its client.
+                         juce::String("Accept: application/vnd.github+json\r\nUser-Agent: SoundSplice/")
+                             + JUCE_APPLICATION_VERSION_STRING,
+                         [safe = juce::Component::SafePointer<MainComponent>(this)](int status, juce::String body)
+                         {
+                             if (safe != nullptr)
+                                 safe->showUpdateOutcome(status, body);
+                         });
+    commandManager_.commandStatusChanged();
+}
+
+void MainComponent::showUpdateOutcome(int status, const juce::String& body)
+{
+    commandManager_.commandStatusChanged();
+    const juce::String running = JUCE_APPLICATION_VERSION_STRING;
+    const auto outcome = app::updates::judge(running, status, body);
+    const auto message = app::updates::describe(outcome, running);
+    showStatus(message.title);
+
+    auto options = juce::MessageBoxOptions()
+                       .withIconType(outcome.kind == app::updates::Outcome::Kind::Failed ? juce::MessageBoxIconType::WarningIcon
+                                                                                       : juce::MessageBoxIconType::InfoIcon)
+                       .withTitle(message.title)
+                       .withMessage(message.text)
+                       .withAssociatedComponent(this);
+    if (! message.offerDownload)
+    {
+        juce::AlertWindow::showAsync(options.withButton("OK"), nullptr);
+        return;
+    }
+
+    juce::AlertWindow::showAsync(options.withButton("Download...").withButton("Later"),
+                                 [page = outcome.latest->page](int result)
+                                 {
+                                     if (result == 1)
+                                         page.launchInDefaultBrowser();
+                                 });
 }
 
 /** Keyboard Shortcuts: changes take effect at once and are saved as they're

@@ -124,6 +124,7 @@ enum Id : int
     duplicateClip,
     splitAtPlayhead,
     joinClips,
+    closeGaps,
     duplicateSelection,
     detachAtSilences,
     findZeroCrossings,
@@ -239,6 +240,14 @@ enum Id : int
     separateStems,
     ambisonicChannels,
     binauralMonitoring,
+
+    // Help
+    aboutApp,
+    checkForUpdates,
+    releaseNotes,
+    reportProblem,
+    crashReports,
+    thirdPartyLicences,
 };
 
 /** One command's fixed description. */
@@ -246,7 +255,7 @@ struct Definition
 {
     Id                          id;
     const char*                 name;        // as the menu shows it
-    const char*                 category;    // File, Edit, Transport, Markers or View
+    const char*                 category;    // File, Edit, View, Markers, Transport, Generate, Analyze, Tools or Help
     const char*                 description; // one sentence saying what it does
     std::vector<juce::KeyPress> keys;        // default shortcuts, all from Shortcuts.h
 };
@@ -276,7 +285,7 @@ inline const std::vector<Definition>& all()
         { audioSettings,    "Audio Settings...",    "File", "Choose the audio devices.", {} },
         { keyboardShortcuts, "Keyboard Shortcuts...", "File", "Change the key for any command, and import or export a set of shortcuts.", {} },
         { followSystemOutput, "Follow System Output Device", "File", "Switch output when the system's default device changes.", {} },
-        { binauralMonitoring, "Listen on Headphones (Binaural)", "File", "Hear a surround or ambisonic mix, and a file of more than two channels, as it would sound from speakers all round you, on headphones - a model of a head, not a measured one. Exports are as they were.", {} },
+        { binauralMonitoring, "Listen on Headphones (Binaural)", "File", "Hear a surround or ambisonic mix, and a file of more than two channels, as it would sound from speakers all round you, on headphones - through the ears of MIT's KEMAR dummy head, or a model of one (Preferences > Devices > Headphones). Exports are as they were.", {} },
         { recordingFormat,  "Recording Format...",  "File", "Choose the bit depth, mono or stereo, and which inputs takes are recorded from.", {} },
         { measureLatency,   "Measure Recording Latency...", "File", "Time a click through a cable from an output to an input, so recordings line up exactly.", {} },
         { batchProcess,     "Batch Process...",     "File", "Run a chain of effects, and a loudness target if you like, over every audio file in a folder, writing new files.", {} },
@@ -359,10 +368,11 @@ inline const std::vector<Definition>& all()
         { duplicateClip,    "Duplicate Clip",       "Edit", "Put a copy of the selected clip straight after it.", { keys::duplicate } },
         { splitAtPlayhead,  "Split at Playhead",    "Edit", "Split the audio clips under the playhead on the selected tracks.", { keys::splitAtPlayhead } },
         { joinClips,        "Join Clips",           "Edit", "Join clips that carry straight on from each other, within the time selection or across the selected tracks.", { keys::joinClips } },
+        { closeGaps,        "Close Gaps",           "Edit", "Close up the empty time between clips, so each follows the last, within the time selection or across the selected tracks.", {} },
         { duplicateSelection, "Duplicate Selection", "Edit", "Put a copy of the time selection straight after it.", {} },
         { detachAtSilences, "Detach at Silences...", "Edit", "Split audio clips where they fall silent, leaving the silence out.", {} },
         { findZeroCrossings, "Find Zero Crossings", "Edit", "Move the time selection's edges to the nearest places the audio crosses zero, so edits there don't click.", { keys::findZeroCrossings } },
-        { deleteClip,       "Delete Clip",          "Edit", "Remove the selected clip.", { keys::deleteClip } },
+        { deleteClip,       "Delete Clip",          "Edit", "Remove the selected clip, or all of them when several are selected (Ctrl-click, Cmd on a Mac, selects more).", { keys::deleteClip } },
         { deleteSelectedClip, "Delete Selected Clip", "Edit", "Remove the selected clip, if there is one.", { keys::deleteTrack, keys::deleteTrackAlt } },
         { copyTrack,        "Copy Track",           "Edit", "Copy the selected track and everything on it.", { keys::copyTrack } },
         { pasteTrack,       "Paste Track",          "Edit", "Paste the copied track after the selected one.", { keys::pasteTrack } },
@@ -447,6 +457,13 @@ inline const std::vector<Definition>& all()
         { runMacroOnFiles,  "Apply Macro to Files...", "Tools", "Run a macro of effects over every audio file in a folder, writing new files.", {} },
         { runScript,        "Run Script...",        "Tools", "Run a Lua script file: it can run commands and macros, and read and change the tracks.", {} },
         { commandPalette,   "Command Palette...",   "View", "Find any command by typing part of its name, and run it.", { keys::commandPalette } },
+
+        { aboutApp,         "About SoundSplice",    "Help", "Which version of SoundSplice this is, and what it's built with.", {} },
+        { checkForUpdates,  "Check for Updates...", "Help", "Ask GitHub whether there's a newer release of SoundSplice. Nothing is checked unless you choose this.", {} },
+        { releaseNotes,     "Release Notes",        "Help", "Open the page of SoundSplice's releases, with what changed in each.", {} },
+        { reportProblem,    "Report a Problem...",  "Help", "Open a new issue on SoundSplice's GitHub page, to report a bug or ask for something.", {} },
+        { crashReports,     "Crash Reports...",     "Help", "Show the reports SoundSplice saved when it crashed, to attach to an issue. They stay on this computer; none is ever sent.", {} },
+        { thirdPartyLicences, "Third-Party Licences...", "Help", "Every library and data set SoundSplice is built with, the licence each comes under, and the licences in full.", {} },
     };
 
     return table;

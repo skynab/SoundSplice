@@ -66,6 +66,8 @@ add_executable(soundsplice_tests
   engine/MixRoutingTests.cpp
   engine/DiagnosticsTests.cpp
   engine/TempoDetectTests.cpp
+  engine/WarpCurveTests.cpp
+  engine/Mp4WriterTests.cpp
   model/HistoryTests.cpp
   model/SongTests.cpp
   model/SerializationTests.cpp
@@ -124,7 +126,8 @@ add_executable(soundsplice_tests
   app/SnapTargetsTests.cpp
   app/OpenFilesTests.cpp
   app/TakeLanesTests.cpp
-  app/LoudnessMatchTests.cpp)
+  app/LoudnessMatchTests.cpp
+  app/AdmObjectsTests.cpp)
 
 target_link_libraries(soundsplice_tests
   PRIVATE
@@ -164,6 +167,9 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/RetroRecorderTests.cpp
     gui/ShortcutsTests.cpp
     gui/CommandTableTests.cpp
+    gui/UpdateCheckTests.cpp
+    gui/CrashReportsTests.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/CrashReports.cpp
     gui/WaveformCacheTests.cpp
     gui/RowWrapLayoutTests.cpp
     gui/StemNamingTests.cpp
@@ -192,6 +198,9 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/MacrosTests.cpp
     gui/ScriptingTests.cpp
     gui/OfflineRenderTests.cpp
+    gui/TrackChannelsTests.cpp
+    gui/PortableAacTests.cpp
+    gui/ClapHostingTests.cpp
     gui/PreferencesDialogTests.cpp
     gui/ThemeTests.cpp
     gui/ScreensetsTests.cpp
@@ -209,8 +218,12 @@ if (SOUNDSPLICE_BUILD_APP)
     gui/FormDialogTests.cpp
     gui/RenderChecksTests.cpp
     gui/MediaFoundationTests.cpp
+    gui/LicencesTests.cpp
+    ${PROJECT_SOURCE_DIR}/src/app/ThirdPartyNotices.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/AudioEngine.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/KemarHrtf.cpp
+    ${PROJECT_SOURCE_DIR}/src/engine/ClapFormat.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/Transcriber.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/StemSeparator.cpp)
@@ -254,6 +267,31 @@ if (SOUNDSPLICE_BUILD_APP)
     <catch2/catch_approx.hpp>
     <catch2/matchers/catch_matchers_floating_point.hpp>)
   soundsplice_bundle_onnxruntime(soundsplice_gui_tests)
+  # Everywhere, so Windows checks what it writes with the system's decoder.
+  soundsplice_use_aac_encoder(soundsplice_gui_tests ALWAYS)
+  target_link_libraries(soundsplice_gui_tests PRIVATE clap::headers soundsplice_notices)
+
+  # A CLAP of the tests' own to host (gui/ClapHostingTests.cpp): two plugins
+  # in one file, built beside the tests and named to them.
+  add_library(soundsplice_test_clap MODULE clap/TestPlugins.cpp)
+  target_link_libraries(soundsplice_test_clap PRIVATE clap::headers)
+  target_compile_features(soundsplice_test_clap PRIVATE cxx_std_20)
+  set_target_properties(soundsplice_test_clap PROPERTIES PREFIX "" SUFFIX ".clap" OUTPUT_NAME "SoundSpliceTestPlugins")
+  add_dependencies(soundsplice_gui_tests soundsplice_test_clap)
+  target_compile_definitions(soundsplice_gui_tests PRIVATE SOUNDSPLICE_TEST_CLAP="$<TARGET_FILE:soundsplice_test_clap>")
+  # A program that installs the crash reports and crashes, as it's told to
+  # (gui/CrashReportsTests.cpp): a crash has to happen in a process of its own.
+  add_executable(soundsplice_crash_probe crash/CrashProbe.cpp ${PROJECT_SOURCE_DIR}/src/app/CrashReports.cpp)
+  target_include_directories(soundsplice_crash_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  # Without JUCE_USE_CURL=0 juce_core includes curl/curl.h on Linux, which CI doesn't install.
+  target_compile_definitions(soundsplice_crash_probe PRIVATE JUCE_STANDALONE_APPLICATION=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+  target_link_libraries(soundsplice_crash_probe PRIVATE juce::juce_core juce::juce_recommended_config_flags)
+  target_compile_features(soundsplice_crash_probe PRIVATE cxx_std_20)
+  # The tests check a report names the probe's own functions, which on Windows
+  # needs its .pdb, so a Release build gets one even when the app's are off (CI's).
+  soundsplice_release_symbols(soundsplice_crash_probe ALWAYS)
+  add_dependencies(soundsplice_gui_tests soundsplice_crash_probe)
+  target_compile_definitions(soundsplice_gui_tests PRIVATE SOUNDSPLICE_CRASH_PROBE="$<TARGET_FILE:soundsplice_crash_probe>")
   catch_discover_tests(soundsplice_gui_tests)
 
   # The whole app, headless: a MainComponent built from the app's own sources
@@ -269,6 +307,11 @@ if (SOUNDSPLICE_BUILD_APP)
     app_integration/StemSeparationTests.cpp
     app_integration/MultichannelFileTests.cpp
     app_integration/MultichannelMixTests.cpp
+    app_integration/WarpTempoTests.cpp
+    app_integration/ClipArrangementTests.cpp
+    app_integration/HelpMenuTests.cpp
+    app_integration/CrashReportTests.cpp
+    app_integration/MarketingShots.cpp
     ${SOUNDSPLICE_APP_SOURCES})
   if (APPLE)
     target_sources(soundsplice_app_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/app/MicrophonePermission_mac.mm)
@@ -290,7 +333,8 @@ if (SOUNDSPLICE_BUILD_APP)
     JUCE_STANDALONE_APPLICATION=1
     JUCE_MODAL_LOOPS_PERMITTED=1
     JUCE_APPLICATION_NAME_STRING="SoundSplice"
-    JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
+    JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}"
+    SOUNDSPLICE_HOMEPAGE_URL="${PROJECT_HOMEPAGE_URL}")
 
   target_link_libraries(soundsplice_app_tests
     PRIVATE
@@ -317,5 +361,7 @@ if (SOUNDSPLICE_BUILD_APP)
     <juce_video/juce_video.h>
     <catch2/catch_test_macros.hpp>)
   soundsplice_bundle_onnxruntime(soundsplice_app_tests)
+  soundsplice_use_aac_encoder(soundsplice_app_tests)
+  target_link_libraries(soundsplice_app_tests PRIVATE clap::headers soundsplice_notices)
   catch_discover_tests(soundsplice_app_tests)
 endif()

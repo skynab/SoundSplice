@@ -9,6 +9,7 @@ set_target_properties(soundsplice_cli PROPERTIES OUTPUT_NAME "soundsplice-cli")
 target_sources(soundsplice_cli PRIVATE
   main.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/AudioFormats.cpp
+  ${PROJECT_SOURCE_DIR}/src/engine/ClapFormat.cpp
   ${PROJECT_SOURCE_DIR}/src/engine/Mp3Encoder.cpp)
 
 target_include_directories(soundsplice_cli PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -35,9 +36,14 @@ target_link_libraries(soundsplice_cli
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags
     soundsplice_no_float_equal_warning)
+soundsplice_release_symbols(soundsplice_cli) # a .pdb, as the app has (see the root CMakeLists.txt)
 
 # See cmake/pch.cmake.
 soundsplice_precompile(soundsplice_cli
   <juce_audio_formats/juce_audio_formats.h>
   <juce_audio_processors_headless/juce_audio_processors_headless.h>
   <juce_data_structures/juce_data_structures.h>)
+
+# VisualOn's AAC encoder where M4A has no other (cmake/voaacenc.cmake).
+soundsplice_use_aac_encoder(soundsplice_cli)
+target_link_libraries(soundsplice_cli PRIVATE clap::headers) # CLAP hosting

@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "model/Song.h"
 #include "model/TimeSelection.h"
+#include "model/Warp.h"
 
 namespace soundsplice::model
 {
@@ -553,6 +555,141 @@ namespace arrangeedit
         const auto at = track->clips.erase(found);
         track->clips.insert(at, pieces.begin(), pieces.end());
         return (int) pieces.size();
+    }
+
+    /** Close Gaps (REAPER's "remove spaces between items"): on each audio
+        track in @p trackIds, the empty time between one clip and the next is
+        taken out where it falls inside [@p fromBeats, @p toBeats], each clip
+        after it moving back by that much, and everything after it on the track
+        with it. Clips keep their order, the first stays where it is, and clips
+        that overlap keep their overlap. A warped clip is restretched to the
+        tempo it lands on. Returns how many gaps were closed. */
+    inline int closeGaps(Song& song, const std::vector<int>& trackIds, double fromBeats, double toBeats)
+    {
+        int closed = 0;
+
+        for (auto& track : song.tracks)
+        {
+            if (std::find(trackIds.begin(), trackIds.end(), track.id) == trackIds.end()
+                || ! rangeedit::appliesTo(track) || track.clips.size() < 2)
+                continue;
+
+            // In timeline order, by index: the clips stay where they are in
+            // the track's list, which is what the selection refers to them by.
+            std::vector<size_t> order(track.clips.size());
+            std::iota(order.begin(), order.end(), size_t { 0 });
+            std::stable_sort(order.begin(), order.end(), [&track](size_t a, size_t b)
+                             { return track.clips[a].startBeats < track.clips[b].startBeats; });
+
+            std::vector<double> to(track.clips.size());
+            double reach = 0.0; // where the clips so far end, as they were
+            double shift = 0.0; // how far back everything from here on goes
+            for (size_t n = 0; n < order.size(); ++n)
+            {
+                const auto& clip = track.clips[order[n]];
+                if (n > 0)
+                {
+                    const double gapFrom = std::max(reach, fromBeats);
+                    const double gapTo   = std::min(clip.startBeats, toBeats);
+                    if (gapTo - gapFrom > rangeedit::kEpsilonBeats)
+                    {
+                        shift += gapTo - gapFrom;
+                        ++closed;
+                    }
+                }
+                const double end = clip.startBeats + clip.lengthBeats;
+                reach            = n == 0 ? end : std::max(reach, end);
+                to[order[n]]     = clip.startBeats - shift;
+            }
+
+            for (size_t i = 0; i < track.clips.size(); ++i)
+                if (std::abs(to[i] - track.clips[i].startBeats) > rangeedit::kEpsilonBeats)
+                    warpedit::moveClip(song, track.clips[i], to[i]);
+        }
+
+        return closed;
+    }
+
+    /** Moves the clips with the ids in @p clipIds together, as one: each
+        @p deltaBeats along, and @p deltaTracks tracks down the list (up when
+        negative). They keep their ids, so a selection of them still holds.
+        The move along stops where the earliest of them would pass the start;
+        the move across is made only if every one of them lands on an audio
+        track, and otherwise they stay on their own tracks. A warped clip is
+        restretched to the tempo it lands on. Returns whether anything moved. */
+    inline bool moveClips(Song& song, const std::vector<int>& clipIds, double deltaBeats, int deltaTracks)
+    {
+        struct Found { size_t track; size_t clip; };
+        std::vector<Found> found;
+        double             earliest = 0.0;
+        for (size_t t = 0; t < song.tracks.size(); ++t)
+        {
+            const auto& track = song.tracks[t];
+            if (track.waveformOnly)
+                continue; // not on the arrangement
+            for (size_t c = 0; c < track.clips.size(); ++c)
+                if (std::find(clipIds.begin(), clipIds.end(), track.clips[c].id) != clipIds.end())
+                {
+                    earliest = found.empty() ? track.clips[c].startBeats : std::min(earliest, track.clips[c].startBeats);
+                    found.push_back({ t, c });
+                }
+        }
+        if (found.empty())
+            return false;
+
+        const double delta = std::max(deltaBeats, -earliest);
+        for (const auto& at : found)
+        {
+            const int to = (int) at.track + deltaTracks;
+            if (to < 0 || to >= (int) song.tracks.size() || song.tracks[(size_t) to].type != TrackType::Audio
+                || song.tracks[(size_t) to].waveformOnly)
+            {
+                deltaTracks = 0;
+                break;
+            }
+        }
+        if (std::abs(delta) <= rangeedit::kEpsilonBeats && deltaTracks == 0)
+            return false;
+
+        if (deltaTracks == 0)
+        {
+            for (const auto& at : found)
+            {
+                auto& clip = song.tracks[at.track].clips[at.clip];
+                warpedit::moveClip(song, clip, clip.startBeats + delta);
+            }
+            return true;
+        }
+
+        // Across: taken off their tracks first, so a clip landing on a track
+        // another is leaving isn't mistaken for one still to move.
+        std::vector<std::pair<size_t, Clip>> moving;
+        for (const auto& at : found)
+            moving.emplace_back((size_t) ((int) at.track + deltaTracks), song.tracks[at.track].clips[at.clip]);
+        for (auto& track : song.tracks)
+            std::erase_if(track.clips, [&clipIds](const Clip& clip)
+                          { return std::find(clipIds.begin(), clipIds.end(), clip.id) != clipIds.end(); });
+        for (auto& [to, clip] : moving)
+        {
+            warpedit::moveClip(song, clip, clip.startBeats + delta);
+            song.tracks[to].clips.push_back(std::move(clip));
+        }
+        return true;
+    }
+
+    /** Removes the clips with the ids in @p clipIds from the arrangement.
+        Returns how many were removed. */
+    inline int removeClips(Song& song, const std::vector<int>& clipIds)
+    {
+        int removed = 0;
+        for (auto& track : song.tracks)
+        {
+            if (track.waveformOnly)
+                continue; // the Waveform editor's file, not an arrangement clip
+            removed += (int) std::erase_if(track.clips, [&clipIds](const Clip& clip)
+                                           { return std::find(clipIds.begin(), clipIds.end(), clip.id) != clipIds.end(); });
+        }
+        return removed;
     }
 } // namespace arrangeedit
 

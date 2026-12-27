@@ -5,8 +5,9 @@ name: CI
 #   - Every push to dev/main and every pull request: build + test, and upload
 #     each platform's package as a workflow artifact (Actions run > Artifacts).
 #   - A pushed tag named v* (e.g. v0.1.0): the same, then a GitHub Release is
-#     created for the tag with all three packages and their checksums. The tag
-#     must match project(VERSION) in CMakeLists.txt, which is what the app shows.
+#     created for the tag with all three packages, the Windows build's debug
+#     symbols and their checksums. The tag must match project(VERSION) in
+#     CMakeLists.txt, which is what the app shows.
 #   - Run workflow (workflow_dispatch): a manual build of any branch.
 
 on:
@@ -133,23 +134,30 @@ jobs:
           restore-keys: cpm-${{ runner.os }}-
 
       # Compiled objects, so a push rebuilds only what it changed rather than
-      # all of JUCE and whisper.cpp. PR builds start from dev's cache.
+      # all of JUCE and whisper.cpp. PR builds start from dev's cache. A release
+      # tag's own objects (link-time optimised, with debug symbols on Windows)
+      # are no use to any other build, so it doesn't save them over dev's.
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@v1.2.26
         with:
           key: ${{ matrix.platform }}
           max-size: 1G
+          save: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       # Ninja on every platform: it schedules every file of every target across
       # the cores, where the Visual Studio generator parallelises only within
       # targets that ask for /MP (JUCE's do; the tests and libraries don't).
       # Link-time optimisation only for release tags: it makes the app's link
       # take minutes and can't be cached, and a dev build doesn't need it.
+      # The same for the Windows programs' debug symbols, which make their
+      # objects several times the size, too much for the cache to keep.
       - name: Configure
         run: |
+          release=${{ startsWith(github.ref, 'refs/tags/') && 'ON' || 'OFF' }}
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DSOUNDSPLICE_LTO=${{ startsWith(github.ref, 'refs/tags/') && 'ON' || 'OFF' }} \
+            -DSOUNDSPLICE_LTO=$release \
+            -DSOUNDSPLICE_RELEASE_SYMBOLS=$release \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
@@ -224,7 +232,9 @@ jobs:
           app=build/src/app/SoundSplice_artefacts/Release
           cli=build/tools/cli/soundsplice_cli_artefacts/Release
           mkdir -p dist "stage/$pkg"
-          cp LICENSE README.md "stage/$pkg/"
+          # The third-party notices too: what the programs are built with, and
+          # each licence in full (cmake/notices.cmake).
+          cp LICENSE README.md build/notices/THIRD-PARTY-NOTICES.txt "stage/$pkg/"
 
           case "$RUNNER_OS" in
             Windows)
@@ -236,16 +246,30 @@ jobs:
               cpack --config build/CPackConfig.cmake -B build
               pwsh -NoProfile -File scripts/build-msi-bundle.ps1 -BuildDir build
               cp build/SoundSplice-*-win64.exe "dist/$pkg-setup.exe"
+              # A release's debug symbols, for reading the minidumps crash
+              # reports leave: the .pdb files beside the programs they belong
+              # to, in a zip of their own on the release, so they're kept as
+              # long as it is. To read a minidump, open the .dmp in a debugger
+              # with its symbol path set to the unzipped folder. The offsets in
+              # a report's text ("SoundSplice + 0x1a2b3c") resolve against it too.
+              if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+                mkdir -p "stage/$pkg-symbols"
+                cp "$app/SoundSplice.exe" "$app/SoundSplice.pdb" \
+                   "$cli/soundsplice-cli.exe" "$cli/soundsplice-cli.pdb" "stage/$pkg-symbols/"
+                (cd stage && 7z a -tzip "../dist/$pkg-symbols.zip" "$pkg-symbols")
+              fi
               ;;
             Linux)
-              cp "$app/SoundSplice" "$app/libonnxruntime.so" "$app"/onnxruntime-*.txt "$cli/soundsplice-cli" "stage/$pkg/"
+              # VisualOn's AAC encoder's notice and licence too (cmake/voaacenc.cmake).
+              cp "$app/SoundSplice" "$app/libonnxruntime.so" "$app"/onnxruntime-*.txt "$app"/vo-aacenc-*.txt \
+                 "$cli/soundsplice-cli" "stage/$pkg/"
               strip --strip-unneeded "stage/$pkg/SoundSplice" "stage/$pkg/soundsplice-cli"
               tar -C stage -czf "dist/$pkg.tar.gz" "$pkg"
               ;;
             macOS)
               cp -R "$app/SoundSplice.app" "$cli/soundsplice-cli" "stage/$pkg/"
               # Apple Silicon refuses to run unsigned code; an ad-hoc signature
-              # is enough to launch (after right-click > Open, as it isn't
+              # is enough to launch (once the user allows it, as it isn't
               # notarized). --deep signs ONNX Runtime in Frameworks too.
               codesign --force --deep --sign - "stage/$pkg/SoundSplice.app"
               codesign --force --sign - "stage/$pkg/soundsplice-cli"
@@ -278,10 +302,46 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Only the changelog, for the release's notes.
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      # The tag's section of CHANGELOG.md ("## [0.9.0]" for v0.9.0; for a
+      # pre-release like v0.9.0-beta1 its own section if it has one, else
+      # 0.9.0's), without the link definitions at the file's foot, and a line
+      # on what the symbols zip is for. With no section, GitHub's list of
+      # merged pull requests instead.
+      - name: Release notes
+        id: notes
+        run: |
+          section() {
+            awk -v v="$1" '
+              /^## / { if (found) exit; if (index($0, "## [" v "]") == 1) { found = 1; next } }
+              /^\[[^]]+\]: / { next }
+              found { print }' CHANGELOG.md
+          }
+          version="${GITHUB_REF_NAME#v}"
+          section "$version" > notes.md
+          grep -q '[^[:space:]]' notes.md || section "${version%%-*}" > notes.md
+          if grep -q '[^[:space:]]' notes.md; then
+            {
+              echo
+              echo "\`SoundSplice-$GITHUB_REF_NAME-windows-x64-symbols.zip\` holds the Windows build's debug symbols," \
+                   "for reading crash reports. It isn't needed to run SoundSplice."
+            } >> notes.md
+            echo "args=--notes-file notes.md" >> "$GITHUB_OUTPUT"
+            cat notes.md
+          else
+            echo "::warning::CHANGELOG.md has no section for $version; using GitHub's generated notes"
+            echo "args=--generate-notes" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Checksums
         working-directory: dist
@@ -298,6 +358,6 @@ jobs:
             gh release create "$GITHUB_REF_NAME" dist/* \
               --repo "$GITHUB_REPOSITORY" \
               --title "SoundSplice $GITHUB_REF_NAME" \
-              --generate-notes \
+              ${{ steps.notes.outputs.args }} \
               $([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease)
           fi

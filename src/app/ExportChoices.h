@@ -30,6 +30,7 @@ namespace exportchoices
         e.setAttribute("quality", o.qualityIndex);
         e.setAttribute("dither", o.dither);
         e.setAttribute("noiseShaping", o.noiseShaping);
+        e.setAttribute("objects", o.pannedAsObjects);
         e.setAttribute("loudness", o.loudnessLufs);
         e.setAttribute("ceiling", o.truePeakCeilingDb);
         e.setAttribute("range", (int) c.range);
@@ -51,6 +52,7 @@ namespace exportchoices
         o.qualityIndex      = e.getIntAttribute("quality", 3);
         o.dither            = e.getBoolAttribute("dither", true);
         o.noiseShaping      = e.getBoolAttribute("noiseShaping", false);
+        o.pannedAsObjects   = e.getBoolAttribute("objects", false);
         o.loudnessLufs      = juce::jmin(0.0, e.getDoubleAttribute("loudness", 0.0));
         o.truePeakCeilingDb = e.getDoubleAttribute("ceiling", -1.0);
         c.range                = (ExportRange) juce::jlimit(0, 3, e.getIntAttribute("range"));

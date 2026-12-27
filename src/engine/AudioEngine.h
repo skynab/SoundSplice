@@ -35,6 +35,7 @@
 #include "engine/RetroRecorder.h"
 #include "engine/LatencyProbe.h"
 #include "engine/Transport.h"
+#include "engine/WarpCurve.h"
 
 #include "model/Effects.h"
 
@@ -62,10 +63,11 @@ struct AudioClipSpec
     int                            clipId = 0;
     std::vector<EffectParamValues> effects;
 
-    /** A warped clip's time stretch (model::warpFactor): its file played
-        this many times as long, pitch kept. 1 for an ordinary clip. Its
+    /** A warped clip's stretch (model/Warp.h): its file laid along the
+        song's tempo map from the beat its start falls on, pitch kept, so it
+        follows every tempo it spans. Not warped for an ordinary clip. Its
         offset, fades and curve are already in the stretched time. */
-    double stretch = 1.0;
+    WarpCurve warp;
 
     /** Each slot's shape, in the same order as @c effects: its kind and, for
         a plugin, which one and its saved state, from which the chain is
@@ -429,6 +431,12 @@ public:
         speakers. Only what's heard: an export is as it was. */
     void setBinauralMonitoring(bool on) noexcept { binauralMonitoring_.store(on, std::memory_order_relaxed); }
     bool binauralMonitoring() const noexcept { return binauralMonitoring_.load(std::memory_order_relaxed); }
+
+    /** Which head that's heard with (binaural::Head): MIT's measured KEMAR,
+        the default, or Brown and Duda's model. The renderer is made again
+        for it, with the callback out. Message thread. */
+    void setBinauralHead(binaural::Head head);
+    binaural::Head binauralHead() const noexcept { return binauralHead_; }
     int  mixChannels() const noexcept { return mixChannels_; }
     const juce::AudioChannelSet& mixLayout() const noexcept { return mixLayout_; }
 
@@ -440,6 +448,41 @@ public:
         another width - so a plugin editor open on it has to close. Message
         thread. */
     bool setTrackSpeakers(int index, TrackSpeakers speakers);
+
+    /** Gives track @p index a channel count of its own (model::Track::
+        channels): 0 for as wide as the mix, else 1, 2 or a mix format's 4
+        to 8. Its clips and effects are that wide, it reaches the mix speaker
+        by speaker, and a stem of it is that wide. A track panned around is as
+        wide as the mix whatever this says; buses always are, so the app gives
+        them 0. Reaches its clips at their next submission. True if its effect
+        chain was built again, so a plugin editor open on it has to close.
+        Message thread. */
+    bool setTrackChannels(int index, int channels);
+
+    /** The speakers track @p index renders on: its own channel count's, or
+        the mix's. */
+    juce::AudioChannelSet trackLayout(int index) const;
+
+    /** What renderOffline of @p soloTrack comes out as: a stem of a track of
+        its own channel count is that track's speakers, anything else the
+        mix's. */
+    juce::AudioChannelSet renderLayout(int soloTrack) const;
+
+    /** A track a render with OfflineRenderOptions::objects puts after the
+        mix, and how many channels its source is: one, or a stereo pair. */
+    struct ObjectTrack
+    {
+        int track    = 0;
+        int channels = 1;
+
+        bool operator==(const ObjectTrack&) const = default;
+    };
+
+    /** The tracks that render as objects, in the order their channels come
+        after the mix: each panned around a surround or ambisonic mix,
+        sounding, and going straight to the master rather than a bus.
+        Message thread. */
+    std::vector<ObjectTrack> objectTracks() const;
 
     /** Where a track panned around a surround mix (TrackSpeakers::Panned)
         is: @p angleDegrees around the listener (0 ahead, negative left, 180
@@ -601,6 +644,13 @@ public:
             summing to something quite unlike the mix — stems are pre-master by
             definition, and the master file is where that processing belongs. */
         bool applyMasterBus = true;
+
+        /** For a mix: the tracks panned around that go straight to the master
+            (objectTracks) left out of it and put after it instead, each its
+            source as it leaves its fader - one channel or two - as ADM objects
+            carry them. They skip the master bus; their sends still feed the
+            buses. Nothing changes when no track is one. */
+        bool objects = false;
 
         /** Called periodically from whichever thread is rendering, with
             progress in 0..1. Return false to cancel.
@@ -808,18 +858,23 @@ private:
     // (it's muted, left out of a stem, or caught in a loop): silence.
     juce::AudioBuffer<float> silentKey_;
 
-    /** @p file decoded and stretched by @p stretch, pitch kept, for a warped
+    /** @p file decoded and stretched along @p warp, pitch kept, for a warped
         clip: made once per file and stretch and cached, since stretching a
-        file is far too slow to repeat on every edit. A stretch of (almost) 1
-        is the file as decoded. */
-    std::shared_ptr<ClipData> warpedOrGetCached(const juce::File& file, double stretch);
+        file is far too slow to repeat on every edit. What it depends on is
+        the tempo under the file (WarpCurve::profile), so moving a clip or
+        changing the tempo elsewhere reuses it. One tempo throughout that
+        stretches by (almost) 1 is the file as decoded. */
+    std::shared_ptr<ClipData> warpedOrGetCached(const juce::File& file, const WarpCurve& warp);
 
     struct WarpedClip
     {
-        double                    stretch = 1.0;
+        double                    stretch = 1.0;  // under one tempo; 0 under several
+        double                    sourceBpm = 0.0; // under several, with their profile
+        std::vector<TempoChange>  profile;
         std::shared_ptr<ClipData> data;
     };
     std::map<juce::String, std::vector<WarpedClip>> warpCache_; // by path, a few stretches each
+    std::map<juce::String, double>                  warpFileSeconds_; // by path: how long a warped file is
 
     // Tempo maps on their way to the audio thread, and back to be freed.
     rt::SpscRingBuffer<TempoMap*> tempoInbox_   { 8 };
@@ -883,6 +938,7 @@ private:
     // played at speed. binauralWasOn_ is the audio thread's, to start the
     // renderer from silence when it's switched on.
     std::atomic<bool>        binauralMonitoring_ { false };
+    binaural::Head           binauralHead_ = binaural::Head::Measured; // the message thread's
     BinauralRenderer         binaural_;
     juce::AudioBuffer<float> binauralScratch_;
     bool                     binauralWasOn_ = false;
@@ -892,6 +948,14 @@ private:
     void mixForDevice(const juce::AudioBuffer<float>& mix, juce::AudioBuffer<float>& device, int numSamples) noexcept;
 
     std::array<TrackSpeakers, kMaxTracks> trackSpeakers_ {};
+    std::array<int, kMaxTracks>           trackChannels_ {}; // setTrackChannels's: 0 as the mix
+
+    // Rendering objects (OfflineRenderOptions::objects): where each track's
+    // channels start in objectBlock_ (-1 for one that isn't an object), set
+    // only while a render has the callback out.
+    std::array<int, kMaxTracks> objectChannel_ = [] { std::array<int, kMaxTracks> a {}; a.fill(-1); return a; }();
+    juce::AudioBuffer<float>    objectBlock_;
+    std::array<std::pair<int, int>, kMaxTracks> routesKey_ {};  // what each track's routes were made for
 
     /** Whether track @p index is panned around the mix: on Panned, in a
         mix wider than stereo. */
@@ -899,6 +963,16 @@ private:
 
     /** Sets track @p index's pan pair from its speakers in this mix. */
     void updatePanPair(int index) noexcept;
+
+    /** Hands track @p index how its channels reach the mix's: none for a
+        track as wide as it, which goes in place. Only when that's changed,
+        through its queue; or with @p now, at once, which is only for while
+        the audio thread isn't running (when tracks are prepared). */
+    void pushTrackRoutes(int index, bool now = false);
+
+    /** Prepares track @p index for the channel count trackLayout now gives
+        it, with the callback out: its chain and its clips' built again. */
+    void setTrackChannelsNow(int index);
 
     /** Adds @p mix folded down (foldGains_) into @p device's first two
         channels. Audio thread. */
@@ -908,9 +982,10 @@ private:
     /** Folds @p block down into its own first two channels. Audio thread. */
     void foldInPlace(juce::AudioBuffer<float>& block, int numSamples) const noexcept;
 
-    /** makeSlotNode for a chain in this mix: a built-in made wide
-        (WideNode) for a mix of more than one channel group. */
-    std::unique_ptr<EffectProcessor> makeChainNode(const EffectSlotSpec& spec);
+    /** makeSlotNode for a chain of @p groups (speakers::channelGroups): a
+        built-in made wide (WideNode) for more than one. */
+    std::unique_ptr<EffectProcessor> makeChainNode(const EffectSlotSpec& spec,
+                                                   const std::vector<std::pair<int, int>>& groups);
 
     juce::String loadedClipName_;
     double       loadedClipSeconds_ = 0.0;

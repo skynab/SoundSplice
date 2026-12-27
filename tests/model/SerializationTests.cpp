@@ -1055,6 +1055,30 @@ TEST_CASE("A surround mix keeps its format and each track its speakers", "[model
     REQUIRE(guarded.tracks.front().speakers == 0);
 }
 
+TEST_CASE("A track keeps a channel count of its own", "[model][io]")
+{
+    // As the mix, it writes none.
+    const Song plain = makeSampleSong();
+    REQUIRE(serialize(plain).find("TRACKCHANNELS") == std::string::npos);
+
+    Song original                    = makeSampleSong();
+    original.tracks.front().channels = 1; // mono
+    original.tracks.back().channels  = 6; // 5.1
+
+    Song restored;
+    REQUIRE(deserialize(serialize(original), restored));
+    REQUIRE(restored.tracks.front().channels == 1);
+    REQUIRE(restored.tracks.back().channels == 6);
+    REQUIRE(restored == original);
+
+    // A count no track can have reads as the mix's.
+    auto odd = serialize(original);
+    odd.replace(odd.find("TRACKCHANNELS 1"), 15, "TRACKCHANNELS 3");
+    Song guarded;
+    REQUIRE(deserialize(odd, guarded));
+    REQUIRE(guarded.tracks.front().channels == 0);
+}
+
 TEST_CASE("A surround-panned track keeps where it is", "[model][io]")
 {
     Song original        = makeSampleSong();

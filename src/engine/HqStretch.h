@@ -175,6 +175,92 @@ inline std::vector<std::vector<float>> slide(const std::vector<std::vector<float
     return output;
 }
 
+/**
+    @p channels stretched along a curve, pitch kept: what's at input sample
+    i comes out at output sample @p outputAt(i), a position that rises
+    from 0 at the input's start. This lays a warped clip's file along a
+    tempo map that changes under it (engine/WarpCurve.h). As in slide(), the
+    rate moves block by block, read at the place in the sound the processing
+    has reached. That trails the input it's fed by the stretcher's latency,
+    whose output part is longer in input the faster it goes: so it's worked
+    out at the rate there, or a clip slowed down halfway would come out
+    early by that part (at half speed, 60 ms) from then on.
+    Empty if too short to take in.
+*/
+template <typename Curve>
+std::vector<std::vector<float>> along(const std::vector<std::vector<float>>& channels, double sampleRate,
+                                      Curve&& outputAt)
+{
+    if (channels.empty() || channels[0].empty() || sampleRate <= 0.0)
+        return {};
+
+    constexpr int kBlock      = 256;
+    const int     inputLength = (int) channels[0].size();
+    const int     count       = (int) channels.size();
+    if (inputLength < 2 * kBlock)
+        return {};
+    const int outputLength = std::max(1, (int) std::lround(outputAt((double) inputLength)));
+
+    // Input samples per output sample over the block from @p at.
+    const auto rateAt = [&](double at)
+    {
+        const double from = std::clamp(at, 0.0, (double) (inputLength - kBlock));
+        const double span = outputAt(from + kBlock) - outputAt(from);
+        return span > 1.0e-9 ? kBlock / span : 1.0;
+    };
+
+    signalsmith::stretch::SignalsmithStretch<float> stretch;
+    stretch.presetDefault(count, (float) sampleRate);
+
+    const int seekLength = stretch.outputSeekLength((float) rateAt(0.0));
+    if (inputLength < seekLength + kBlock)
+        return {};
+
+    std::vector<std::vector<float>> output((size_t) count, std::vector<float>((size_t) outputLength, 0.0f));
+    std::vector<const float*>       in((size_t) count);
+    std::vector<float*>             out((size_t) count);
+    const auto point = [&](int inputAt, int outputAt_)
+    {
+        for (int c = 0; c < count; ++c)
+        {
+            in[(size_t) c]  = channels[(size_t) c].data() + inputAt;
+            out[(size_t) c] = output[(size_t) c].data() + outputAt_;
+        }
+    };
+
+    point(0, 0);
+    stretch.outputSeek(in.data(), seekLength);
+
+    // How far behind the input fed @p fed the sound being put out is: the
+    // seek length at the rate there, found from a first guess at where
+    // "there" is, which is near enough even at a step in the rate.
+    const auto behind = [&](double fed)
+    {
+        const int guess = stretch.outputSeekLength((float) rateAt(fed - seekLength));
+        return (double) stretch.outputSeekLength((float) rateAt(fed - guess));
+    };
+
+    // The last of the input comes out of the flush; the body is the rest, and
+    // after each block's input the output has reached where the sound that
+    // far behind it belongs.
+    const double tail    = behind((double) inputLength);
+    const int    body    = std::clamp((int) std::lround(outputAt(inputLength - tail)), 0, outputLength);
+    int          written = 0;
+    for (int at = seekLength; at < inputLength; at += kBlock)
+    {
+        const int n        = std::min(kBlock, inputLength - at);
+        const int reached  = std::clamp((int) std::lround(outputAt(at + n - behind((double) (at + n)))), 0, body);
+        const int outCount = std::max(0, reached - written);
+        point(at, written);
+        stretch.process(in.data(), n, out.data(), outCount);
+        written += outCount;
+    }
+
+    point(0, written);
+    stretch.flush(out.data(), outputLength - written, (float) rateAt(inputLength - tail));
+    return output;
+}
+
 /** @p channels with their pitch moved by @p semitonesAt(sample) semitones
     around each input sample, the length kept: pitch correction's pass. The
     curve is read at the stretcher's processing position, which trails what

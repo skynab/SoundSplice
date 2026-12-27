@@ -134,6 +134,49 @@ TEST_CASE("A Waveform edit changes the open file, not Multitrack's time selectio
     REQUIRE(std::abs(AppFixture::secondsIn(juce::File(juce::String::fromUTF8(after->audioFile.c_str()))) - 1.5) < 0.01);
 }
 
+TEST_CASE("An edited Waveform file is named as the file it was opened from", "[app][waveform]")
+{
+    AppFixture app;
+    T::workspace(*app, layouts::Workspace::AudioEditing);
+    const auto file = app.writeTone("Interview (raw)", 2.0);
+    T::open(*app, file);
+    REQUIRE(T::titleStrip(*app).document() == "Interview (raw).wav");
+
+    // A cut, then a few quieter passes: after each the clip plays a sequence
+    // of the edits in the edits folder rather than the file.
+    T::editor(*app).selectRange({ 0.5, 1.0 });
+    REQUIRE(T::run(*app, commands::deleteAudio));
+    for (int i = 0; i < 3; ++i)
+    {
+        T::editor(*app).selectRange({ 0.1 * i, 0.1 * i + 0.05 });
+        REQUIRE(T::editSelection(*app, "Quieter", [](std::vector<std::vector<float>>& channels, double)
+        {
+            for (auto& channel : channels)
+                for (auto& sample : channel)
+                    sample *= 0.5f;
+        }));
+    }
+    const juce::File playing(juce::String::fromUTF8(T::selectedClip(*app)->audioFile.c_str()));
+    REQUIRE(playing != file);
+    REQUIRE(playing.hasFileExtension(".sseq"));
+
+    REQUIRE(T::titleStrip(*app).document() == "Interview (raw).wav");
+    REQUIRE(T::titleStrip(*app).isDirty());
+    T::refreshOpenFiles(*app);
+    REQUIRE(T::openFilesPane(*app).entries().size() == 1);
+    REQUIRE(T::openFilesPane(*app).entries().front().name == juce::String::fromUTF8("\xe2\x80\xa2 ") + "Interview (raw)");
+
+    // Saved, it's the same name, no longer marked as changed.
+    REQUIRE(T::canSaveInPlace(*app));
+    T::save(*app);
+    REQUIRE(T::titleStrip(*app).document() == "Interview (raw).wav");
+    REQUIRE(T::openFilesPane(*app).entries().front().name == "Interview (raw)");
+
+    // Multitrack's title is the project's, as it was.
+    T::workspace(*app, layouts::Workspace::MusicCreation);
+    REQUIRE(T::titleStrip(*app).document() == "Untitled");
+}
+
 TEST_CASE("Delete with nothing selected in the Waveform editor leaves the file be", "[app][waveform]")
 {
     AppFixture app;

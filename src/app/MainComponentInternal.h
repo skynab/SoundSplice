@@ -38,6 +38,7 @@
 #include "model/TrackChannels.h"
 #include "model/MasteringPresets.h"
 #include "model/Serialization.h"
+#include "app/CrashReports.h"
 
 #include <algorithm>
 #include <cmath>
@@ -89,12 +90,38 @@ inline constexpr int kSaveTrackFavoriteMenuId   = 0x1FFF;
 inline constexpr int kFirstColourMenuId = 200;
 inline constexpr int kFirstEditGroupMenuId = 300; // None, then each group
 inline constexpr int kFirstSpeakersMenuId  = 400; // each engine::TrackSpeakers
+inline constexpr int kFirstChannelsMenuId  = 500; // As the Mix, then + each model::Track::channels
+
+/** The project's home page, project(HOMEPAGE_URL): where Help's commands
+    and the update check go. */
+inline juce::String homepageUrl()
+{
+#ifdef SOUNDSPLICE_HOMEPAGE_URL
+    return SOUNDSPLICE_HOMEPAGE_URL;
+#else
+    return "https://github.com/skynab/SoundSplice";
+#endif
+}
 
 /** The Multitrack mix's channels and what they're for: a mix format's
     speakers, or ambisonics (model::Song::mixAmbisonicOrder). */
 inline juce::AudioChannelSet mixLayoutOf(const model::Song& song)
 {
     return engine::speakers::mixLayoutFor(song.mixChannels, song.mixAmbisonicOrder);
+}
+
+/** What the mix's format is called: "Stereo", "5.1", "First-order ambisonics"... */
+inline juce::String mixFormatName(const juce::AudioChannelSet& mix)
+{
+    if (const int order = mix.getAmbisonicOrder(); order > 0)
+        return engine::speakers::ambisonicFormatName(order);
+    return engine::speakers::mixFormatName(mix.size());
+}
+
+/** What a track of @p channels of its own is called: "Mono", "Stereo", "5.1"... */
+inline juce::String trackChannelsName(int channels)
+{
+    return channels == 1 ? juce::String("Mono") : engine::speakers::mixFormatName(channels);
 }
 
 /** Whether the mix is wider than stereo: surround or ambisonic. */
