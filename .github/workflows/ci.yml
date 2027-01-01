@@ -138,7 +138,7 @@ jobs:
       # tag's own objects (link-time optimised, with debug symbols on Windows)
       # are no use to any other build, so it doesn't save them over dev's.
       - name: Set up ccache
-        uses: hendrikmuhs/ccache-action@v1.2.26
+        uses: hendrikmuhs/ccache-action@v1.2.28
         with:
           key: ${{ matrix.platform }}
           max-size: 1G
